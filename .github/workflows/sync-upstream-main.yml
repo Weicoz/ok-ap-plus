@@ -1,0 +1,190 @@
+name: Sync Upstream Main
+
+on:
+  schedule:
+    - cron: "15 */6 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: sync-upstream-main
+  cancel-in-progress: false
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+          fetch-tags: true
+          token: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Configure git and upstream remote
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          if git remote get-url upstream >/dev/null 2>&1; then
+            git remote set-url upstream https://github.com/longer-sausage/ok-ap.git
+          else
+            git remote add upstream https://github.com/longer-sausage/ok-ap.git
+          fi
+          git fetch --no-tags origin \
+            +refs/heads/main:refs/remotes/origin/main \
+            +refs/heads/plus:refs/remotes/origin/plus \
+            +refs/heads/local-dev:refs/remotes/origin/local-dev || true
+          git fetch --no-tags upstream +refs/heads/main:refs/remotes/upstream/main
+
+      - name: Fast-forward main and sync upstream release tags
+        id: sync
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          before_sha="$(git rev-parse origin/main)"
+          upstream_sha="$(git rev-parse upstream/main)"
+
+          git checkout -B main origin/main
+          git merge --ff-only upstream/main
+          after_sha="$(git rev-parse HEAD)"
+
+          if [ "$before_sha" != "$after_sha" ]; then
+            git push origin main
+            main_status="fast-forwarded"
+          else
+            main_status="up_to_date"
+          fi
+
+          # Collect upstream release tags (v*, excluding *-plus.*) not yet on origin
+          mapfile -t upstream_tags < <(
+            git ls-remote --tags --refs upstream 'refs/tags/v*' \
+              | awk '{print $2}' \
+              | sed 's#^refs/tags/##' \
+              | grep -v -- '-plus\.' \
+              | sort -V
+          )
+          mapfile -t origin_tags < <(
+            git ls-remote --tags --refs origin 'refs/tags/v*' \
+              | awk '{print $2}' \
+              | sed 's#^refs/tags/##' \
+              | sort -u
+          )
+
+          declare -A origin_tag_set=()
+          for tag in "${origin_tags[@]}"; do
+            [ -n "$tag" ] && origin_tag_set["$tag"]=1
+          done
+
+          new_tags=()
+          for tag in "${upstream_tags[@]}"; do
+            [ -z "$tag" ] && continue
+            if [ -z "${origin_tag_set[$tag]+x}" ]; then
+              git fetch --no-tags upstream "refs/tags/${tag}:refs/tags/${tag}"
+              new_tags+=("$tag")
+            fi
+          done
+
+          if [ "${#new_tags[@]}" -gt 0 ]; then
+            git push origin "${new_tags[@]}"
+          fi
+
+          latest_upstream_tag="none"
+          if [ "${#upstream_tags[@]}" -gt 0 ]; then
+            latest_upstream_tag="${upstream_tags[-1]}"
+          fi
+
+          {
+            echo "before_sha=$before_sha"
+            echo "after_sha=$after_sha"
+            echo "upstream_sha=$upstream_sha"
+            echo "main_status=$main_status"
+            echo "latest_upstream_tag=$latest_upstream_tag"
+            echo "new_tag_count=${#new_tags[@]}"
+            echo "new_tags=${new_tags[*]:-none}"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Write workflow summary
+        shell: bash
+        env:
+          BEFORE_SHA: ${{ steps.sync.outputs.before_sha }}
+          AFTER_SHA: ${{ steps.sync.outputs.after_sha }}
+          UPSTREAM_SHA: ${{ steps.sync.outputs.upstream_sha }}
+          MAIN_STATUS: ${{ steps.sync.outputs.main_status }}
+          LATEST_TAG: ${{ steps.sync.outputs.latest_upstream_tag }}
+          NEW_TAG_COUNT: ${{ steps.sync.outputs.new_tag_count }}
+          NEW_TAGS: ${{ steps.sync.outputs.new_tags }}
+        run: |
+          set -euo pipefail
+
+          {
+            echo "## Upstream Sync Summary (\`longer-sausage/ok-ap\`)"
+            echo ""
+            echo "- **main 状态**: \`${MAIN_STATUS}\`"
+            echo "- **origin/main 变更前**: \`${BEFORE_SHA:0:7}\`"
+            echo "- **origin/main 变更后**: \`${AFTER_SHA:0:7}\`"
+            echo "- **upstream/main**: \`${UPSTREAM_SHA:0:7}\`"
+            echo "- **最新上游 Tag**: \`${LATEST_TAG}\`"
+            echo "- **本次同步新 Tag (${NEW_TAG_COUNT})**: \`${NEW_TAGS}\`"
+            echo ""
+          } >> "$GITHUB_STEP_SUMMARY"
+
+          if git show-ref --verify --quiet refs/remotes/origin/local-dev; then
+            behind="$(git rev-list --count origin/local-dev..upstream/main)"
+            ahead="$(git rev-list --count upstream/main..origin/local-dev)"
+            merge_base="$(git merge-base origin/local-dev upstream/main)"
+
+            mapfile -t upstream_files < <(git diff --name-only "${merge_base}..upstream/main" | sort -u)
+            mapfile -t local_files < <(git diff --name-only "${merge_base}..origin/local-dev" | sort -u)
+
+            overlap_files=()
+            if [ "${#upstream_files[@]}" -gt 0 ] && [ "${#local_files[@]}" -gt 0 ]; then
+              mapfile -t overlap_files < <(
+                comm -12 <(printf '%s\n' "${upstream_files[@]}") <(printf '%s\n' "${local_files[@]}")
+              )
+            fi
+
+            {
+              echo "### \`origin/local-dev\` 与 \`upstream/main\` 对比"
+              echo ""
+              echo "- **落后上游提交数**: ${behind}"
+              echo "- **本地领先提交数**: ${ahead}"
+              echo "- **潜在重叠文件数**: ${#overlap_files[@]}"
+              echo ""
+              if [ "${#overlap_files[@]}" -gt 0 ]; then
+                echo "#### 潜在文件重叠清单"
+                echo ""
+                for f in "${overlap_files[@]}"; do
+                  echo "- \`${f}\`"
+                done
+                echo ""
+              else
+                echo "当前无文件重叠风险。"
+                echo ""
+              fi
+            } >> "$GITHUB_STEP_SUMMARY"
+          else
+            {
+              echo "### \`origin/local-dev\` 与 \`upstream/main\` 对比"
+              echo ""
+              echo "未检测到 \`origin/local-dev\` 分支，跳过重叠分析。"
+              echo ""
+            } >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+          if git show-ref --verify --quiet refs/remotes/origin/plus; then
+            plus_behind="$(git rev-list --count origin/plus..upstream/main)"
+            plus_ahead="$(git rev-list --count upstream/main..origin/plus)"
+            {
+              echo "### \`origin/plus\` 与 \`upstream/main\` 对比"
+              echo ""
+              echo "- **落后上游提交数**: ${plus_behind}"
+              echo "- **本地领先提交数**: ${plus_ahead}"
+              echo ""
+            } >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+          echo "> 本工作流仅 fast-forward 更新 \`main\` 与上游 release tags，绝不修改或强推 \`plus\` / \`local-dev\`。" >> "$GITHUB_STEP_SUMMARY"

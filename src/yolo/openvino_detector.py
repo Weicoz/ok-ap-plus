@@ -3,16 +3,12 @@ from threading import Lock
 
 import cv2
 import numpy as np
-from ok import Box, Logger, og, sort_boxes
-
-from src.core.inference import WindowsMLBackend, WindowsMLInferenceError, WindowsMLSession, windows_ml_backend
+from ok import Box, Logger, sort_boxes
 
 logger = Logger.get_logger(__name__)
 
 
 class OpenVinoYolo8Detect:
-    """YOLO with Windows ML and an OpenVINO fallback."""
-
     def __init__(
         self,
         weights="echo.onnx",
@@ -24,60 +20,24 @@ class OpenVinoYolo8Detect:
         input_size: tuple[int, int] | None = None,
         cpu_threads: int | None = None,
     ):
+        from openvino import Core
+
         self.dic_labels = labels or {0: "battle_end"}
         self.weights = weights
         self.model_size = (model_w, model_h)
         self.iou_threshold = iou_thres
-        self._input_size = input_size
-        self._cpu_threads = cpu_threads
         self._lock = Lock()
-        self._windows_ml_session: WindowsMLSession | None = None
-        self._released = False
-        self.core = None
-        self.compiled_model = None
-        self.input_layer = None
-        self.output_layer = None
-
-        backend = windows_ml_backend(og.global_config)
-        self._allow_npu = backend is not WindowsMLBackend.CPU
-        if backend is not None:
-            try:
-                self._load_windows_ml(backend)
-                return
-            except Exception as exc:
-                logger.warning(f"Windows ML YOLO unavailable for {weights}, using OpenVINO: {exc}")
-        self._load_openvino()
-
-    def _load_windows_ml(self, backend: WindowsMLBackend):
-        width, height = self._input_size or self.model_size
-        session = WindowsMLSession(
-            self.weights,
-            backend=backend,
-            free_dimensions={"batch": 1, "height": height, "width": width},
-            cpu_threads=self._cpu_threads or 2,
-        )
-        _, _, model_h, model_w = session.get_inputs()[0].shape
-        self.input_width = model_w if isinstance(model_w, int) else width
-        self.input_height = model_h if isinstance(model_h, int) else height
-        if self._input_size is not None and (self.input_width, self.input_height) != self._input_size:
-            raise ValueError(f"YOLO model does not accept the requested input size {self._input_size}")
-        self._windows_ml_session = session
-
-    def _load_openvino(self):
-        from openvino import Core
-
         self.core = Core()
-        cpu_threads = self._cpu_threads
         try:
             model = self.core.read_model(model=self.weights)
-            if self._input_size is not None or model.input().partial_shape.is_dynamic:
-                width, height = self._input_size or self.model_size
+            if input_size is not None or model.input().partial_shape.is_dynamic:
+                width, height = input_size or self.model_size
                 model.reshape([1, 3, height, width])
 
             device_used = "CPU"
             compiled_model = None
 
-            if cpu_threads is None and self._allow_npu:
+            if cpu_threads is None:
                 try:
                     if self.core.get_property("NPU", "AVAILABLE_DEVICES"):
                         compiled_model = self.core.compile_model(
@@ -103,6 +63,7 @@ class OpenVinoYolo8Detect:
             output_layer = compiled_model.output(0)
             self.input_height, self.input_width = input_layer.shape[2], input_layer.shape[3]
             self.input_layer, self.output_layer = input_layer, output_layer
+            self._request = compiled_model.create_infer_request()
             self.compiled_model = compiled_model
             logger.info(
                 f"OpenVINO model compiled successfully for {device_used} {self.input_width}x{self.input_height}."
@@ -184,30 +145,13 @@ class OpenVinoYolo8Detect:
         return results
 
     def _infer(self, image):
-        if self._released:
-            return None
-        if self._windows_ml_session is not None:
-            img_data, pad = self._preprocess(image)
-            input_name = self._windows_ml_session.get_inputs()[0].name
-            try:
-                outputs = self._windows_ml_session.run(None, {input_name: img_data})
-            except WindowsMLInferenceError as exc:
-                self._windows_ml_session = None
-                logger.warning(f"Windows ML YOLO failed for {self.weights}, retrying with OpenVINO: {exc}")
-            else:
-                return outputs[0], pad
-
-        if self.compiled_model is None:
-            self._load_openvino()
-
-        if self.compiled_model is None or self.input_layer is None or self.output_layer is None:
+        if self._request is None or self.input_layer is None or self.output_layer is None:
             return None
         img_data, pad = self._preprocess(image)
-        results = self.compiled_model.infer_new_request({self.input_layer: img_data})
+        results = self._request.infer({self.input_layer: img_data}, share_inputs=True)
         return results[self.output_layer], pad
 
     def detect(self, image, threshold=0.7, label=-1):
-        # Protect the model and its fallback from concurrent release.
         with self._lock:
             try:
                 result = self._infer(image)
@@ -221,14 +165,13 @@ class OpenVinoYolo8Detect:
 
     def release(self):
         with self._lock:
+            self._request = None
             if self.compiled_model is not None and hasattr(self.compiled_model, "release_memory"):
                 try:
                     self.compiled_model.release_memory()
                 except Exception as e:
                     logger.debug(f"OpenVINO compiled_model release_memory failed: {e}")
 
-            self._released = True
-            self._windows_ml_session = None
             self.compiled_model = None
             self.input_layer = None
             self.output_layer = None

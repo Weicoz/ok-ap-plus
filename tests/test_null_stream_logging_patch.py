@@ -18,7 +18,10 @@ class TestNullStreamLoggingPatch(unittest.TestCase):
         self.patches = ExitStack()
         self.addCleanup(self.patches.close)
         self.patches.enter_context(patch.object(null_stream_logging_patch, "_PATCH_INSTALLED", False))
-        self.patches.enter_context(patch.object(logging.StreamHandler, "emit", logging.StreamHandler.emit))
+        raw_emit = logging.StreamHandler.emit
+        while hasattr(raw_emit, "__wrapped__"):
+            raw_emit = raw_emit.__wrapped__
+        self.patches.enter_context(patch.object(logging.StreamHandler, "emit", raw_emit))
 
     def test_install_is_idempotent(self):
         null_stream_logging_patch.install_null_stream_logging_patch()

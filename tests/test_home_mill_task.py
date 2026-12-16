@@ -205,7 +205,15 @@ class MillScreenTests(unittest.TestCase):
             with self.subTest(text=text):
                 task._words = Mock(return_value=[Box(0, 0, 10, 10, name=text)])
                 self.assertEqual(task._unit_ingredient("product_moon_potato"), (owned, 3))
-        for text, expected in (("609|1", (609, 1)), ("609l2", (609, 2)), ("1.5万|1", (15000, 1))):
+        for text, expected in (
+            ("609|1", (609, 1)),
+            ("609l2", (609, 2)),
+            ("1.5万|1", (15000, 1)),
+            ("60|13", (60, 13)),
+            ("60l13", (60, 13)),
+            ("1.5万|13", (15000, 13)),
+            ("1.5万l13", (15000, 13)),
+        ):
             with self.subTest(text=text):
                 task._words = Mock(return_value=[Box(0, 0, 10, 10, name=text)])
                 self.assertEqual(task._unit_ingredient("product_salt"), expected)
@@ -282,14 +290,40 @@ class MillScreenTests(unittest.TestCase):
     def test_interrupted_detail_popup_is_closed_before_leaving_mill(self):
         detail = fixture("home_orders/ja_ingot_detail.jpg", 365, 321)
         mill_frame = fixture("home_mill/ja_mill.jpg", 176, 144)
+        fading = np.zeros_like(mill_frame)
         task = self.task
-        task.next_frame = Mock(side_effect=[detail, mill_frame])
-        task.loop = Mock(return_value=[mill_frame])
+        task.next_frame = Mock(return_value=detail)
+        # 首帧为遮罩淡出中的过渡暗帧（既不满足 is_detail 也不满足 _in_mill），需短暂轮询后再退场。
+        task.loop = Mock(side_effect=[[fading], [fading, mill_frame]])
         task.ui_ensure = Mock()
         task._leave_interrupted_mill()
         task.click.assert_called_once_with(*mill._DETAIL_CLOSE)
         task.send_key.assert_called_once_with("esc", after_sleep=1)
         task.ui_ensure.assert_called_once_with(page_home_building)
+
+    def test_close_detail_does_not_send_esc_on_none_frames_or_non_mill_exit(self):
+        detail = fixture("home_orders/ja_ingot_detail.jpg", 365, 321)
+        mail = cv2.imread(str(ROOT / "ok_templates/screenshot_20260925_123443.png"))
+        assert mail is not None
+        task = self.task
+        task.logger = Mock()
+        task.loop = Mock(return_value=[None, None])
+        with self.assertRaisesRegex(RuntimeError, "生产·盐"):
+            task._close_detail(checked=True, require_mill=True, key="product_salt")
+        task.click.assert_called_once_with(*mill._DETAIL_CLOSE)
+        task.send_key.assert_not_called()
+        self.assertIn("in_detail=None, in_mill=None", task.logger.warning.call_args.args[0])
+
+        task.click.reset_mock()
+        task.send_key.reset_mock()
+        task.logger.reset_mock()
+        task.loop = Mock(return_value=[mail])
+        with self.assertRaisesRegex(RuntimeError, "生产·盐"):
+            task._close_detail(checked=True, require_mill=True, key="product_salt")
+        task.click.assert_called_once_with(*mill._DETAIL_CLOSE)
+        task.send_key.assert_not_called()
+        self.assertIn("in_detail=False, in_mill=False", task.logger.warning.call_args.args[0])
+        self.assertTrue(task._in_detail(detail))
 
 
 class MillProductionTests(unittest.TestCase):
@@ -556,6 +590,7 @@ class MillProductionTests(unittest.TestCase):
         self.assertIn("金麦面粉", task.logger.warning.call_args.args[0])
 
         task.logger.reset_mock()
+        task.ocr.reset_mock()
         task._detail_matches = Mock(return_value=True)
         task._quantity = Mock(return_value=1)
         task.ocr.return_value = [Box(1260, 390, 40, 22, name="无法识别")]
@@ -563,3 +598,25 @@ class MillProductionTests(unittest.TestCase):
             task._unit_ingredient("product_salt")
         task.logger.warning.assert_called_once()
         self.assertIn("无法识别", task.logger.warning.call_args.args[0])
+        # 单帧读取失败时仅执行一次原料区域 OCR，复用同次结果写入诊断日志。
+        self.assertEqual(task.ocr.call_count, 1)
+
+    def test_run_entry_cleanup_failure_logs_warning_and_continues(self):
+        task = self.task
+        task.config["先执行家园每日收菜"] = False
+        task._leave_interrupted_mill = Mock(side_effect=RuntimeError("false positive detail"))
+        task.log_warning = Mock()
+        task.ui_ensure = Mock()
+        task.wait_click_feature = Mock()
+        task._find_row_buildings = Mock(return_value={(1, 0): Box(249, 484, 87, 82)})
+        task.wait_until = Mock()
+        task._collect = Mock(return_value=ALL_IDLE)
+        task._produce = Mock(return_value=0)
+        task.run()
+        task.log_warning.assert_called_once()
+        self.assertIn("false positive detail", task.log_warning.call_args.args[0])
+        self.assertEqual(task.ui_ensure.call_args_list[-1], call(page_main))
+
+        task._leave_interrupted_mill = Mock(side_effect=TaskDisabledException())
+        with self.assertRaises(TaskDisabledException):
+            task.run()

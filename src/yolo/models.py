@@ -3,6 +3,7 @@ from __future__ import annotations
 from typing import TypedDict
 
 DEFAULT_MODEL_KEY = "battle_end_default"
+SHINY_MODEL_KEY = "shiny"
 
 
 class YoloModelSpec(TypedDict):

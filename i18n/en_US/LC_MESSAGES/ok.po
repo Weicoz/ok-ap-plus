@@ -119,8 +119,14 @@ msgstr "Home Daily"
 msgid "完成家园每日任务"
 msgstr "Complete home daily tasks"
 
-msgid "执行家园每日：收菜、做饭、喂饭"
-msgstr "Run home daily: harvest crops, cook, and feed"
+msgid "收菜并领取已孵化的奇波。可在「家园每日」中开启自动买种子。"
+msgstr "Harvest crops and collect hatched Kibo. You can enable seed purchases in Home Daily."
+
+msgid "在「自动买种子」任务中勾选种子。每种买到当日上限，未勾选时跳过。"
+msgstr "Select seeds in the “Buy seeds” task. Each selected seed is bought up to its daily limit. If none are selected, the shop is skipped."
+
+msgid "未找到自动买种子任务"
+msgstr "Could not find the “Buy seeds” task."
 
 #: src/tasks/trigger/auto_minigame_task.py
 msgid "自动小游戏"
@@ -1071,6 +1077,18 @@ msgstr "Installed. Open Manage to review the source and confirm trust before run
 msgid "取消信任"
 msgstr "Revoke trust"
 
+msgid "管理已安装"
+msgstr "Manage installed"
+
+msgid "返回浏览"
+msgstr "Back to browsing"
+
+msgid "正在检查更新…"
+msgstr "Checking for updates…"
+
+msgid "{count} 项可更新"
+msgstr "Updates available ({count})"
+
 msgid "未能同步更新和撤销状态。{error}"
 msgstr "Could not sync updates and revocations. {error}"
 
@@ -1692,3 +1710,27 @@ msgstr "Seeds not found or unavailable"
 
 msgid "进出家园后未检测到加载画面，已停止移动。"
 msgstr "No loading screen appeared after confirming travel. Movement stopped."
+
+#: src/tasks/trigger/auto_flash_defense_task.py
+msgid "独立检测敌人红光/黄光招式提示并自动闪避或弹反，无需开启自动战斗。"
+msgstr "Independently detects red/yellow attack flash cues and dodges or parries without enabling Auto Combat."
+
+#: src/tasks/trigger/auto_flash_defense_task.py
+msgid "启用红光闪避"
+msgstr "Enable Red Flash Dodge"
+
+#: src/tasks/trigger/auto_flash_defense_task.py
+msgid "启用黄光弹反"
+msgstr "Enable Yellow Flash Parry"
+
+#: src/tasks/trigger/auto_flash_defense_task.py
+msgid "检测到红光招式提示时自动按下闪避键。"
+msgstr "Automatically presses the dodge key when a red flash cue is detected."
+
+#: src/tasks/trigger/auto_flash_defense_task.py
+msgid "检测到黄光招式提示时自动按下弹反键。"
+msgstr "Automatically presses the parry key when a yellow flash cue is detected."
+
+#: cloud/launcher.py
+msgid "官方云游戏"
+msgstr "Official Cloud Game"

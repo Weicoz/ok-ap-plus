@@ -119,8 +119,14 @@ msgstr "家園每日"
 msgid "完成家园每日任务"
 msgstr "完成家園每日任務"
 
-msgid "执行家园每日：收菜、做饭、喂饭"
-msgstr "執行家園每日：收菜、做飯、餵飯"
+msgid "收菜并领取已孵化的奇波。可在「家园每日」中开启自动买种子。"
+msgstr "收菜並領取已孵化的奇波。可在「家園每日」中開啟自動買種子。"
+
+msgid "在「自动买种子」任务中勾选种子。每种买到当日上限，未勾选时跳过。"
+msgstr "在「自動買種子」任務中勾選種子。每種買到當日上限，未勾選時跳過。"
+
+msgid "未找到自动买种子任务"
+msgstr "找不到「自動買種子」任務"
 
 #: src/tasks/trigger/auto_minigame_task.py
 msgid "自动小游戏"
@@ -1071,6 +1077,18 @@ msgstr "安裝完成。請在管理中檢視原始碼，確認可信後再執行
 msgid "取消信任"
 msgstr "取消信任"
 
+msgid "管理已安装"
+msgstr "管理已安裝"
+
+msgid "返回浏览"
+msgstr "返回瀏覽"
+
+msgid "正在检查更新…"
+msgstr "正在檢查更新…"
+
+msgid "{count} 项可更新"
+msgstr "{count} 項可更新"
+
 msgid "未能同步更新和撤销状态。{error}"
 msgstr "無法同步更新和撤銷狀態。{error}"
 
@@ -1692,3 +1710,27 @@ msgstr "未找到可購買的種子"
 
 msgid "进出家园后未检测到加载画面，已停止移动。"
 msgstr "進出家園後未偵測到載入畫面，已停止移動。"
+
+#: src/tasks/trigger/auto_flash_defense_task.py
+msgid "独立检测敌人红光/黄光招式提示并自动闪避或弹反，无需开启自动战斗。"
+msgstr "獨立偵測敵人紅光/黃光招式提示並自動閃避或彈反，無需開啟自動戰鬥。"
+
+#: src/tasks/trigger/auto_flash_defense_task.py
+msgid "启用红光闪避"
+msgstr "啟用紅光閃避"
+
+#: src/tasks/trigger/auto_flash_defense_task.py
+msgid "启用黄光弹反"
+msgstr "啟用黃光彈反"
+
+#: src/tasks/trigger/auto_flash_defense_task.py
+msgid "检测到红光招式提示时自动按下闪避键。"
+msgstr "偵測到紅光招式提示時自動按下閃避鍵。"
+
+#: src/tasks/trigger/auto_flash_defense_task.py
+msgid "检测到黄光招式提示时自动按下弹反键。"
+msgstr "偵測到黃光招式提示時自動按下彈反鍵。"
+
+#: cloud/launcher.py
+msgid "官方云游戏"
+msgstr "官方雲端遊戲"

@@ -1,6 +1,10 @@
 version = 1
 revision = 3
 requires-python = "==3.12.*"
+resolution-markers = [
+    "sys_platform == 'win32'",
+    "sys_platform != 'win32'",
+]
 
 [manifest]
 overrides = [{ name = "pywin32", marker = "sys_platform == 'win32'", specifier = "==311" }]
@@ -894,6 +898,7 @@ dev = [
 ]
 train = [
     { name = "onnx" },
+    { name = "pyyaml" },
     { name = "torch" },
 ]
 
@@ -927,6 +932,7 @@ dev = [
 ]
 train = [
     { name = "onnx", specifier = "==1.18.0" },
+    { name = "pyyaml", specifier = ">=6.0,<7" },
     { name = "torch", specifier = "==2.11.0" },
 ]
 

@@ -4,12 +4,12 @@ from __future__ import annotations
 
 import re
 import unicodedata
-from enum import Enum, auto
 
 import cv2
 import numpy as np
 from ok import Box, TaskDisabledException
 
+from src.core.detector.ocr_detector import restore_ocr_slash
 from src.data.feature_list import FeatureList
 from src.data.page import page_home_building
 from src.icons import Icons
@@ -22,6 +22,7 @@ _RECIPE_GRID = (0.24, 0.14, 0.63, 0.82)
 _DETAIL_TITLE = (0.655, 0.186, 0.765, 0.225)
 _INGREDIENT = (0.676, 0.334)
 _INGREDIENT_COUNT = (0.633, 0.342, 0.716, 0.432)
+_MIN_BATCH_SIZE = 2
 _QUANTITY_MAX = (0.866, 0.770)
 _QUANTITY_MIN = (0.665, 0.770)
 _QUANTITY = (0.730, 0.747, 0.797, 0.789)
@@ -29,9 +30,10 @@ _START_BUTTON = (0.766, 0.839)
 _PICKER_COUNTS = (0.28, 0.422, 0.72, 0.485)
 _PICKER_CONFIRM = (0.729, 0.694)
 _PICKER_CLOSE = (0.822, 0.264)
+# 与家园订单共用物品详情弹窗关闭按钮（见 src/tasks/home_orders/interface.py）。
+_DETAIL_CLOSE = (0.823, 0.326)
 _PICKER_BUTTON_BOX = (0.640, 0.665, 0.820, 0.725)
-_QUEUE_BOX = (0.149, 0.500, 0.237, 0.874)
-_QUEUE_CENTERS = (0.553, 0.645, 0.737, 0.829)
+_FIRST_CLAIM_BOX = (0.21, 0.49, 0.248, 0.555)
 _CARD_DIM_LEVEL = 215
 _CARD_DIM_DELTA = 10
 
@@ -51,12 +53,6 @@ PRODUCT_LABELS = {key: label for label, key in PRODUCTS}
 def normalize(text) -> str:
     """OCR 文本归一化：全角转半角、去掉空白、忽略大小写。"""
     return "".join(unicodedata.normalize("NFKC", text or "").split()).casefold()
-
-
-class Slot(Enum):
-    IDLE = auto()
-    BUSY = auto()
-    READY = auto()
 
 
 def _amounts(text: str, *, unit_cost: int | None = None) -> tuple[float, int] | None:
@@ -105,6 +101,9 @@ class HomeMillTask(HomeBuildingTask):
     MAX_BUILDINGS = 1
     building_feature = FeatureList.home_building_mill
 
+    IDLE_SLOT_BOX = (0.105, 0.510, 0.165, 0.866)
+    QUEUE_CAPACITY = 4
+
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
         self.name = "磨坊生产"
@@ -115,7 +114,6 @@ class HomeMillTask(HomeBuildingTask):
             {
                 "优先高品质食材": False,
                 "先执行家园每日收菜": True,
-                "生产数量取最大": True,
                 "循环执行": False,
                 "循环间隔(秒)": 0,
                 "灰卡用相对亮度判定": False,
@@ -127,8 +125,6 @@ class HomeMillTask(HomeBuildingTask):
             {
                 "优先高品质食材": "配方原料可替换时，从左往右（低品质→高品质）挑哪一端。",
                 "先执行家园每日收菜": "开始生产前先跑一次「家园每日」的收菜，保证原料入账。",
-                "生产数量取最大": "点「MAX」按现有原料尽量排满；关闭时每次只排 1 个（同一种产物可能占多格），"
-                "方便把多种产物都排上去。",
                 "循环执行": "排满 4 个队列后不结束，等队列空出位置再排下一轮（每轮从下一个产物开始试，顺序会轮转）；"
                 "没有可排产物且队列已空时自动结束，其余情况一直运行到手动停止。",
                 "循环间隔(秒)": "两轮之间等多久；0 表示自动等队列空出位置（推荐），填正数就固定等这么多秒。",
@@ -136,18 +132,6 @@ class HomeMillTask(HomeBuildingTask):
                 "改成与同帧其它卡片比亮度：只有明显更暗才算灰卡；同帧其它产物卡片不足 2 张时不判灰卡。",
             }
         )
-
-    def is_building_open(self) -> bool:
-        # 翻书动画可能超过基类点击后的等待时间。等图标落位，避免基类再次点击详情页。
-        if self._in_mill(self.frame):
-            return True
-        for frame in self.loop(1.5, raise_if_time_out=False):
-            if self._in_mill(frame):
-                return True
-            if frame is not None and self._ui_page_appear_in_frame(page_home_building, frame):
-                break
-            self.sleep(0.1)
-        return False
 
     def _in_mill(self, frame) -> bool:
         # 网格滚动时同一图标也可能经过详情页左侧，需排除建筑管理页。
@@ -160,6 +144,9 @@ class HomeMillTask(HomeBuildingTask):
             frame=frame,
         )
         return icon is not None and not self._ui_page_appear_in_frame(page_home_building, frame)
+
+    def _in_detail(self, frame) -> bool:
+        return frame is not None and bool(is_detail(frame))
 
     def _in_picker(self, frame) -> bool:
         if frame is None:
@@ -215,9 +202,30 @@ class HomeMillTask(HomeBuildingTask):
         if self.click(*args) is False:
             raise RuntimeError(self.tr("磨坊操作未确认，请检查游戏画面和生产队列。"))
 
+    def _wait_after_popup_close(self, frame, *, check_picker: bool):
+        """等待弹窗淡出遮罩消退，避免单帧过渡画面导致漏判底层选料框或磨坊。"""
+        if frame is not None and ((check_picker and self._in_picker(frame)) or self._in_mill(frame)):
+            return frame
+        last_frame = frame
+        for next_frame in self.loop(1.2, raise_if_time_out=False):
+            if next_frame is None:
+                self.sleep(0.15)
+                continue
+            last_frame = next_frame
+            if (check_picker and self._in_picker(next_frame)) or self._in_mill(next_frame):
+                return next_frame
+            self.sleep(0.15)
+        return last_frame
+
     def _leave_interrupted_mill(self):
-        self._close_picker()
-        if self._in_mill(self.next_frame()):
+        frame = self.next_frame()
+        if self._in_detail(frame):
+            closed = self._close_detail(checked=True)
+            frame = self._wait_after_popup_close(closed, check_picker=True)
+        if self._in_picker(frame):
+            closed = self._close_picker(checked=True)
+            frame = self._wait_after_popup_close(closed, check_picker=False)
+        if self._in_mill(frame):
             self.send_key("esc", after_sleep=1)
             self.ui_ensure(page_home_building)
 
@@ -226,7 +234,12 @@ class HomeMillTask(HomeBuildingTask):
         self._product_offset = 0
         self._mill_found = False
         self.info_set(self.tr("已排产"), 0)
-        self._leave_interrupted_mill()
+        try:
+            self._leave_interrupted_mill()
+        except TaskDisabledException:
+            raise
+        except Exception as exc:
+            self.log_warning(f"Could not clean up interrupted mill before run: {exc}")
         if self.config.get("先执行家园每日收菜", True):
             self._claim_home_daily()
         super().run()
@@ -239,14 +252,14 @@ class HomeMillTask(HomeBuildingTask):
         keys = [key for label, key in PRODUCTS if self.config.get(label, True)]
         try:
             while True:
-                queue = self._collect()
-                started = self._produce(keys, queue.count(Slot.IDLE))
+                free = self._collect()
+                started = self._produce(keys, free)
                 after = self._collect()
                 if not self.config.get("循环执行", False) or not keys:
                     break
-                if not started and queue == after and all(slot is Slot.IDLE for slot in after):
+                if not started and free == after == self.QUEUE_CAPACITY:
                     break
-                self._wait_next_round(after, started or queue != after)
+                self._wait_next_round(after, started or free != after)
         except TaskDisabledException:
             raise
         except Exception:
@@ -270,7 +283,7 @@ class HomeMillTask(HomeBuildingTask):
         except Exception as exc:
             self.log_warning(f"Home daily claim failed, continue with the mill: {exc}")
 
-    def _wait_next_round(self, queue, made_progress):
+    def _wait_next_round(self, free, made_progress):
         try:
             interval = self.config_float("循环间隔(秒)")
         except ValueError:
@@ -279,61 +292,71 @@ class HomeMillTask(HomeBuildingTask):
             self.sleep(interval)
             return
         # 有空位却无料时等一格完成，避免反复点同一批灰卡。
-        if made_progress and Slot.IDLE in queue:
+        if made_progress and free:
             return
         for frame in self.loop(6 * 3600, raise_if_time_out=False):
             if not self._in_mill(frame):
                 return
-            current = self._queue(frame)
-            if current is None or Slot.READY in current or current != queue:
+            if self._count_idle_slots(frame) != free or self.find_one(
+                FeatureList.home_hatch_collect, box=self.box_of_screen(*_FIRST_CLAIM_BOX), frame=frame
+            ):
                 return
             self.sleep(3)
 
-    def _queue(self, frame, *, enlarge=False) -> tuple[Slot, ...] | None:
-        """按固定槽位合并进度和状态。任一格缺失或矛盾时整帧待复核。"""
+    def _count_idle_slots(self, frame) -> int | None:
+        """统计生产队列中的空位图标。
+
+        Args:
+            frame: 当前磨坊画面。没有可用画面时传 None。
+
+        Returns:
+            命中的空位数，范围为 0 到 QUEUE_CAPACITY（含）。
+            没有可用画面时返回 None。
+        """
         if frame is None:
             return None
-        rows: list[set[Slot]] = [set() for _ in _QUEUE_CENTERS]
-        for word in self._words(frame, _QUEUE_BOX, enlarge=enlarge):
-            y = word.center()[1] / frame.shape[0]
-            index = min(range(len(rows)), key=lambda i: abs(y - _QUEUE_CENTERS[i]))
-            if abs(y - _QUEUE_CENTERS[index]) > 0.043:
-                continue
-            states = rows[index]
-            if amounts := _amounts(word.name):
-                done, total = amounts
-                if done <= total and done.is_integer():
-                    states.add(Slot.READY if done == total else Slot.BUSY)
-            elif self._matches("queue_idle", word.name):
-                states.add(Slot.IDLE)
-            elif self._matches("crafted", word.name) or self._matches("ready", word.name):
-                states.add(Slot.READY)
-            elif self._matches("working", word.name):
-                states.add(Slot.BUSY)
-        if any(len(states) != 1 for states in rows):
-            return None
-        return tuple(next(iter(states)) for states in rows)
+        return len(
+            self.find_feature(
+                FeatureList.home_production_idle,
+                box=self.box_of_screen(*self.IDLE_SLOT_BOX),
+                frame=frame,
+                limit=self.QUEUE_CAPACITY,
+            )
+        )
 
-    def _wait_queue(self, accept_idle=None):
-        enlarge = False
-        for frame in self.loop(5, raise_if_time_out=False):
+    def _wait_idle_count(self, accept_idle=None, settle_time: float = 0, raise_on_timeout: bool = True) -> int | None:
+        """等待可用的空位计数，可要求结果持续符合条件。"""
+
+        def match_idle_count():
+            frame = self.frame
             if self._in_mill(frame):
-                queue = self._queue(frame, enlarge=enlarge)
-                if queue is not None and (accept_idle is None or accept_idle(queue.count(Slot.IDLE))):
-                    return queue
-                enlarge = queue is None and not enlarge
-            self.sleep(0.15)
-        # 点击结果不明时不能重发，避免重复消耗原料。
-        raise RuntimeError(self.tr("磨坊操作未确认，请检查游戏画面和生产队列。"))
+                free = self._count_idle_slots(frame)
+                if free is not None and (accept_idle is None or accept_idle(free)):
+                    # 0 个空位也是有效计数，包装后 wait_until 不会当成未命中。
+                    return (free,)
+            return None
 
-    def _collect(self):
-        queue = self._wait_queue()
-        # 一次点击可能领取多份，余下队列会上移。确认空位增加后再按新画面操作。
-        while Slot.READY in queue:
-            free = queue.count(Slot.IDLE)
-            self._tap(0.132, _QUEUE_CENTERS[queue.index(Slot.READY)])
-            queue = self._wait_queue(lambda count, free=free: count > free)
-        return queue
+        match = self.wait_until(match_idle_count, time_out=5, settle_time=settle_time)
+        if match is not None:
+            return match[0]
+        if raise_on_timeout:
+            raise RuntimeError(self.tr("磨坊操作未确认，请检查游戏画面和生产队列。"))
+        return None
+
+    def _collect(self) -> int:
+        free = self._wait_idle_count()
+        assert free is not None
+        area = self.box_of_screen(*_FIRST_CLAIM_BOX)
+
+        for attempt in range(2):
+            if not self._wait_click_claim(area) and attempt == 0:
+                return free
+            updated = self._wait_idle_count(lambda count: count > free, settle_time=1, raise_on_timeout=False)
+            if updated is not None:
+                self.logger.info(f"磨坊领取已确认，空位 {free} → {updated}")
+                return updated
+            self.logger.info(f"磨坊第 {attempt + 1} 次领取未确认，领取前有 {free} 个空位")
+        raise RuntimeError(self.tr("磨坊操作未确认，请检查游戏画面和生产队列。"))
 
     def _produce(self, keys, free):
         """每轮从上次成功排产的下一项继续。满队列等待期间不推进起点。"""
@@ -367,28 +390,22 @@ class HomeMillTask(HomeBuildingTask):
         _, unit_cost = self._unit_ingredient(key)
         if not self._pick_material(key, unit_cost):
             return False
-        owned, cost = self._unit_ingredient(key)
-        if cost != unit_cost:
-            raise self._recipe_error(key)
-        if owned < cost:
-            return False
-        use_max = self.config.get("生产数量取最大", True)
-        if use_max:
-            self._tap(*_QUANTITY_MAX)
-            self.sleep(0.3)
-        enlarge = False
+        self._tap(*_QUANTITY_MAX)
+        self.sleep(0.3)
+        quantity = None
         for frame in self.loop(3, raise_if_time_out=False):
-            if self._in_mill(frame) and self._detail_matches(frame, key):
-                if self._batch_matches(frame, unit_cost, use_max, enlarge=enlarge):
-                    queue = self._queue(frame, enlarge=enlarge)
-                    if queue is not None and queue.count(Slot.IDLE) == free:
-                        break
-                enlarge = not enlarge
+            if self._in_mill(frame) and self._detail_matches(frame, key) and self._count_idle_slots(frame) == free:
+                quantity = self._quantity(frame)
+                if quantity is not None and quantity >= _MIN_BATCH_SIZE:
+                    break
             self.sleep(0.15)
         else:
-            raise self._recipe_error(key)
+            self.logger.info(f"磨坊跳过 {key}，MAX 后未确认可排产，最后读到的数量为 {quantity}")
+            return False
+        self.logger.info(f"磨坊开始生产 {key} × {quantity}，排产前有 {free} 个空位")
         self._tap(*_START_BUTTON)
-        self._wait_queue(lambda count: count == free - 1)
+        # 连续命中 1 秒后才确认，避免单帧漏检被误判为排产成功。
+        self._wait_idle_count(lambda count: count == free - 1, settle_time=1)
         return True
 
     def _recipe_error(self, key):
@@ -398,12 +415,19 @@ class HomeMillTask(HomeBuildingTask):
 
     def _select_recipe(self, card, key):
         x, y = card.center()
+        last_in_mill = False
+        last_titles: list[str] = []
         for dx in (0.09, 0.0):
             self._tap(int(x + dx * self.width), int(y))
             for frame in self.loop(1.5, raise_if_time_out=False):
-                if self._in_mill(frame) and self._detail_matches(frame, key):
-                    return True
+                last_in_mill = self._in_mill(frame)
+                if last_in_mill:
+                    words = self._words(frame, _DETAIL_TITLE)
+                    last_titles = [word.name for word in words]
+                    if any(self._matches(key, word.name, suffix=True) for word in words):
+                        return True
                 self.sleep(0.15)
+        self.logger.warning(f"磨坊选中配方 {key} 未确认（in_mill={last_in_mill}, 详情标题={last_titles}）")
         return False
 
     def _detail_matches(self, frame, key):
@@ -418,32 +442,40 @@ class HomeMillTask(HomeBuildingTask):
     def _unit_ingredient(self, key):
         # 点击 MIN 或切换品质后，等数量和原料栏都可读再计算可用库存。
         enlarge = False
+        last_in_mill = False
+        last_in_detail = False
+        last_detail_match = False
+        last_quantity = None
+        last_ingredients: list[str] = []
         for frame in self.loop(3, raise_if_time_out=False):
-            if self._in_mill(frame) and self._detail_matches(frame, key):
-                if self._quantity(frame, enlarge=enlarge) == 1 and (
-                    amounts := self._ingredient_amounts(frame, enlarge=enlarge)
-                ):
-                    return amounts
+            last_in_mill = self._in_mill(frame)
+            last_in_detail = self._in_detail(frame)
+            last_detail_match = last_in_mill and self._detail_matches(frame, key)
+            if last_detail_match:
+                last_quantity = self._quantity(frame, enlarge=enlarge)
+                if last_quantity == 1:
+                    ingredient_words = self._words(frame, _INGREDIENT_COUNT, enlarge=enlarge)
+                    if amounts := self._ingredient_amounts(frame, enlarge=enlarge, words=ingredient_words):
+                        return amounts
+                    last_ingredients = [word.name for word in ingredient_words]
                 enlarge = not enlarge
             self.sleep(0.15)
+        self.logger.warning(
+            f"磨坊读取单份原料超时 {key}（in_mill={last_in_mill}, in_detail={last_in_detail}, "
+            f"detail_match={last_detail_match}, quantity={last_quantity}, 原料文本={last_ingredients}）"
+        )
         raise self._recipe_error(key)
 
-    def _batch_matches(self, frame, unit_cost, use_max, *, enlarge=False):
-        quantity = self._quantity(frame, enlarge=enlarge)
-        amounts = self._ingredient_amounts(frame, enlarge=enlarge)
-        if not quantity or not amounts:
-            return False
-        owned, required = amounts
-        if required != quantity * unit_cost or owned < required:
-            return False
-        # MAX 有游戏上限。库存够做多份时，数量仍为 1 说明还不能确认切换成功。
-        if use_max:
-            return quantity > 1 or owned < 2 * unit_cost
-        return quantity == 1
-
-    def _ingredient_amounts(self, frame, *, enlarge=False):
-        for word in self._words(frame, _INGREDIENT_COUNT, enlarge=enlarge):
-            if amounts := _amounts(word.name):
+    def _ingredient_amounts(self, frame, *, enlarge=False, words=None):
+        if words is None:
+            words = self._words(frame, _INGREDIENT_COUNT, enlarge=enlarge)
+        for word in words:
+            normalized = normalize(word.name)
+            # 先恢复明确的非数字斜杠误读 l/|（避免把 60|13 尾部 13 误拆成 /3），再回退 /3 修正。
+            candidate = re.sub(r"(?<=[\dkm万萬])[l|](?=\d)", "/", normalized, count=1)
+            if "/" not in candidate:
+                candidate = restore_ocr_slash(candidate, 3)
+            if amounts := _amounts(candidate):
                 return amounts
         return None
 
@@ -496,47 +528,59 @@ class HomeMillTask(HomeBuildingTask):
 
     def _find_recipe(self, key):
         enlarge = False
+        last_in_mill = False
+        last_candidates: list[str] = []
         for frame in self.loop(3, raise_if_time_out=False):
-            if self._in_mill(frame):
+            last_in_mill = self._in_mill(frame)
+            if last_in_mill:
                 words = self._words(frame, _RECIPE_GRID, enlarge=enlarge)
+                last_candidates = [word.name for word in words]
                 for word in words:
                     if self._matches(key, word.name):
                         return None if self._card_dimmed(frame, word, key, words) else word
                 enlarge = True
             self.sleep(0.15)
+        self.logger.warning(f"磨坊未找到配方 {key}（in_mill={last_in_mill}, 配方候选={last_candidates}）")
         raise self._recipe_error(key)
 
     def _pick_material(self, key, unit_cost):
         self._tap(*_INGREDIENT)
+        last_in_mill = False
         for frame in self.loop(2, raise_if_time_out=False):
             if self._in_picker(frame):
                 break
-            # 盐等固定原料打开物品详情。未识别到任何弹窗时不能默认选料成功。
-            if frame is not None and is_detail(frame):
-                self.send_key("esc", after_sleep=0.4)
+            # 盐等固定原料打开物品详情。必须确认关闭并回到磨坊，避免后续点击被弹窗拦截。
+            if self._in_detail(frame):
+                self._close_detail(checked=True, require_mill=True, key=key)
                 return True
+            last_in_mill = self._in_mill(frame)
             self.sleep(0.15)
         else:
+            self.logger.warning(f"磨坊点击原料后未识别选料或详情弹窗 {key}（in_mill={last_in_mill}）")
             raise self._recipe_error(key)
 
         # 不同配方的选项数和起点不同。按实际库存文字定位，跳过库存不足的品质。
         enlarge = False
+        last_picker_words: list[str] = []
         for frame in self.loop(2, raise_if_time_out=False):
             if not self._in_picker(frame):
                 continue
+            words = self._words(frame, _PICKER_COUNTS, enlarge=enlarge)
+            last_picker_words = [word.name for word in words]
             slots = [
-                (word.center(), amounts)
-                for word in self._words(frame, _PICKER_COUNTS, enlarge=enlarge)
-                if (amounts := _amounts(word.name, unit_cost=unit_cost))
+                (word.center(), amounts) for word in words if (amounts := _amounts(word.name, unit_cost=unit_cost))
             ]
             if slots:
                 break
             enlarge = not enlarge
             self.sleep(0.15)
         else:
+            self.logger.warning(f"磨坊选料弹窗未读到可用库存 {key}（候选文本={last_picker_words}）")
             raise self._recipe_error(key)
-        available = [center for center, (owned, cost) in slots if owned >= cost]
+        minimum_stock = unit_cost * _MIN_BATCH_SIZE
+        available = [center for center, (owned, cost) in slots if owned >= max(cost, minimum_stock)]
         if not available:
+            self.logger.info(f"磨坊跳过 {key}，没有品质满足最低库存 {minimum_stock}")
             self._close_picker()
             return False
         x, y = max(available) if self.config.get("优先高品质食材", False) else min(available)
@@ -546,12 +590,14 @@ class HomeMillTask(HomeBuildingTask):
                 break
             self.sleep(0.15)
         else:
+            self.logger.warning(f"磨坊选料槽位未确认高亮 {key}（target={(x, y)}, slots={len(slots)}）")
             raise self._recipe_error(key)
         self._tap(*_PICKER_CONFIRM)
         for frame in self.loop(3, raise_if_time_out=False):
             if self._in_mill(frame) and not self._in_picker(frame):
                 return True
             self.sleep(0.15)
+        self.logger.warning(f"磨坊确认选料后未返回磨坊界面 {key}")
         raise self._recipe_error(key)
 
     @staticmethod
@@ -563,12 +609,43 @@ class HomeMillTask(HomeBuildingTask):
         gold = cv2.inRange(hsv, np.array([12, 32, 190]), np.array([35, 255, 255]))
         return bool((gold > 0).mean(axis=1).max() > 0.5)
 
-    def _close_picker(self):
-        if not self._in_picker(self.next_frame()):
-            return
+    def _close_detail(self, *, checked: bool = False, require_mill: bool = False, key: str | None = None):
+        if not checked and not self._in_detail(self.next_frame()):
+            return None
+        self._tap(*_DETAIL_CLOSE)
+        last_in_detail: bool | None = None
+        last_in_mill: bool | None = None
+        for next_frame in self.loop(2, raise_if_time_out=False):
+            if next_frame is not None:
+                last_in_detail = self._in_detail(next_frame)
+                last_in_mill = self._in_mill(next_frame)
+                if not last_in_detail and (not require_mill or last_in_mill):
+                    return next_frame
+            self.sleep(0.15)
+        # 仅在观测到有效帧且弹窗仍在时补发一次 Esc 兜底，避免无有效帧时盲发按键。
+        if last_in_detail is True:
+            self.send_key("esc", after_sleep=0.4)
+            for next_frame in self.loop(1.5, raise_if_time_out=False):
+                if next_frame is not None:
+                    last_in_detail = self._in_detail(next_frame)
+                    last_in_mill = self._in_mill(next_frame)
+                    if not last_in_detail and (not require_mill or last_in_mill):
+                        return next_frame
+                self.sleep(0.15)
+        self.logger.warning(
+            f"磨坊关闭物品详情弹窗未确认（key={key}, require_mill={require_mill}, "
+            f"in_detail={last_in_detail}, in_mill={last_in_mill}）"
+        )
+        if key is not None:
+            raise self._recipe_error(key)
+        raise RuntimeError(self.tr("磨坊操作未确认，请检查游戏画面和生产队列。"))
+
+    def _close_picker(self, *, checked: bool = False):
+        if not checked and not self._in_picker(self.next_frame()):
+            return None
         self._tap(*_PICKER_CLOSE)
-        for frame in self.loop(3, raise_if_time_out=False):
-            if frame is not None and not self._in_picker(frame):
-                return
+        for next_frame in self.loop(3, raise_if_time_out=False):
+            if next_frame is not None and not self._in_picker(next_frame):
+                return next_frame
             self.sleep(0.15)
         raise RuntimeError(self.tr("磨坊操作未确认，请检查游戏画面和生产队列。"))

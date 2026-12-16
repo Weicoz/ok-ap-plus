@@ -119,8 +119,14 @@ msgstr "Diario del hogar"
 msgid "完成家园每日任务"
 msgstr "Completa las tareas diarias del hogar"
 
-msgid "执行家园每日：收菜、做饭、喂饭"
-msgstr "Ejecutar el diario del hogar: cosechar, cocinar y alimentar"
+msgid "收菜并领取已孵化的奇波。可在「家园每日」中开启自动买种子。"
+msgstr "Cosecha los cultivos y recoge los Kibo que han nacido. Puedes activar la compra de semillas en «Diario del hogar»."
+
+msgid "在「自动买种子」任务中勾选种子。每种买到当日上限，未勾选时跳过。"
+msgstr "Elige las semillas en la tarea «Comprar semillas». Se comprará cada tipo hasta el límite diario. Si no eliges ninguna, se omitirá la tienda."
+
+msgid "未找到自动买种子任务"
+msgstr "No se encontró la tarea «Comprar semillas»."
 
 #: src/tasks/trigger/auto_minigame_task.py
 msgid "自动小游戏"
@@ -1071,6 +1077,18 @@ msgstr "Instalación completada. Abre Gestionar y revisa el código antes de aut
 msgid "取消信任"
 msgstr "Retirar confianza"
 
+msgid "管理已安装"
+msgstr "Gestionar instalados"
+
+msgid "返回浏览"
+msgstr "Volver a explorar"
+
+msgid "正在检查更新…"
+msgstr "Buscando actualizaciones…"
+
+msgid "{count} 项可更新"
+msgstr "Actualizaciones disponibles ({count})"
+
 msgid "未能同步更新和撤销状态。{error}"
 msgstr "No se pudieron sincronizar las actualizaciones y revocaciones. {error}"
 
@@ -1692,3 +1710,27 @@ msgstr "Semillas no encontradas o no disponibles"
 
 msgid "进出家园后未检测到加载画面，已停止移动。"
 msgstr "No apareció la pantalla de carga al entrar o salir del hogar. Se ha detenido el movimiento."
+
+#: src/tasks/trigger/auto_flash_defense_task.py
+msgid "独立检测敌人红光/黄光招式提示并自动闪避或弹反，无需开启自动战斗。"
+msgstr "Detecta de forma independiente los destellos rojos/amarillos y esquiva o hace parry sin activar el combate automático."
+
+#: src/tasks/trigger/auto_flash_defense_task.py
+msgid "启用红光闪避"
+msgstr "Activar esquiva con destello rojo"
+
+#: src/tasks/trigger/auto_flash_defense_task.py
+msgid "启用黄光弹反"
+msgstr "Activar parry con destello amarillo"
+
+#: src/tasks/trigger/auto_flash_defense_task.py
+msgid "检测到红光招式提示时自动按下闪避键。"
+msgstr "Pulsa automáticamente la tecla de esquiva al detectar un destello rojo."
+
+#: src/tasks/trigger/auto_flash_defense_task.py
+msgid "检测到黄光招式提示时自动按下弹反键。"
+msgstr "Pulsa automáticamente la tecla de parry al detectar un destello amarillo."
+
+#: cloud/launcher.py
+msgid "官方云游戏"
+msgstr "Juego en la nube oficial"

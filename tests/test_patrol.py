@@ -24,11 +24,11 @@ from PySide6.QtWidgets import QApplication, QLineEdit
 from src.core.config_migration import migrate_config_file_keys
 from src.core.game_window import ManualCaptureError
 from src.gui.patrol_tab import PatrolTab
-from src.image.kibo_hunt import hunt_view
+from src.image.kibo_hunt import ShinyBadge, hunt_view
 from src.image.route_navigation import MinimapLocator
 from src.patches import cascade_dropdown_patch
 from src.patrol import PatrolPoint, PatrolScheduler, PatrolStore, PatrolSubroute
-from src.patrol.progress import Discoveries, Progress, marker_position
+from src.patrol.progress import Discoveries, Progress, discovery_markers, marker_position
 from src.route.navigation import RouteNavigationMixin
 from src.tasks.onetime.run_patrol_task import RunPatrolTask
 from src.workshop import installer, package
@@ -213,13 +213,104 @@ class PatrolTest(unittest.TestCase):
         items.add((pos[0] + 15, pos[1]), source, 2, 10)
         self.assertEqual(len(items.items), 2)
 
+    def test_distant_pinned_badge_is_one_sighting_during_flight(self):
+        locator = SimpleNamespace(area=self.plan.area, position=self.plan.origin, ratio=0.25, scale=0.4)
+        items = Discoveries()
+        # Consecutive observed directions on the same APAP flight.
+        for i, ear in enumerate(((106, 46), (108, 61), (107, 72), (101, 81), (92, 88))):
+            locator.position = self.plan.origin[0] + 14 * i, self.plan.origin[1]
+            items.add(*marker_position(locator, *ear), 4, 2 * i)
+        self.assertEqual([item.source for item in items.items], ["sighting"])
+        self.assertEqual(items.items[0].xz, self.plan.origin)
+
+    def test_two_pinned_badges_share_a_sighting_position_but_refine_separately(self):
+        task = Mock(tr=str, paused=True)
+        scheduler = PatrolScheduler(task, self.plan)
+        scheduler._started = 0.0
+        locator = MinimapLocator(self.plan.area, self.plan.origin)
+        locator.scale = 1.6 * locator.ratio
+        scheduler.locator = locator
+        frame = np.zeros((540, 960, 3), np.uint8)
+
+        def observe(seconds, *ears):
+            task.active_time.return_value = seconds
+            task.executor.method.frame_timestamp = seconds
+            badges = [ShinyBadge(x - 8, y - 4, 12.5, 13.5, 0.9, True) for x, y in ears]
+            # The same pair is also visible in the field.
+            badges.extend(ShinyBadge(x, 411, 19, 21, 0.9, False) for x in (309, 353))
+            with patch("src.image.kibo_hunt.special_kibo_badges", return_value=badges):
+                scheduler.observe(frame.copy(), locator.position)
+            return task.progress.discoveries
+
+        # R1124, two different bearings at radii 63.95 and 67.81 pixels.
+        first, second = observe(1, (96, 36), (108, 52))
+        self.assertEqual(first.xz, second.xz)
+        self.assertEqual(first.xz, self.plan.origin)
+        self.assertNotEqual(first.bearing, second.bearing)
+        self.assertEqual(discovery_markers((first, second), self.plan.area_id), {(first.xz, "sighting"): [1, 2]})
+        with patch.object(scheduler, "mark", wraps=scheduler.mark) as mark:
+            self.assertEqual(observe(1.2, (96, 36), (108, 52)), (first, second))
+            self.assertEqual(mark.call_count, 4)  # Two map pins and two confirmed field boxes.
+        locator.position = self.x + 14, self.z
+        self.assertEqual(observe(3, (108, 52), (96, 36)), (first, second))
+        left, right = observe(4, (94, 55), (96, 36))
+        self.assertEqual(left, first)
+        self.assertEqual(right.xz, marker_position(locator, 94, 55)[0])
+        left, right = observe(5, (87, 46), (94, 55))
+        self.assertEqual((left.source, right.source), ("minimap", "minimap"))
+        self.assertEqual(left.xz, marker_position(locator, 87, 46)[0])
+        self.assertEqual(right.xz, marker_position(locator, 94, 55)[0])
+        task.screenshot.assert_called_once()
+        self.assertIsNone(scheduler._shiny_evidence)
+
+    def test_nearby_field_badges_moving_together_remain_two_discoveries(self):
+        task = Mock(tr=str, paused=True)
+        scheduler = PatrolScheduler(task, self.plan)
+        scheduler._started = 0.0
+        scheduler.locator = MinimapLocator(self.plan.area, self.plan.origin)
+        frame = cv2.imread(str(FIXTURES / "kibo/shiny_separate_pair.png"))
+        assert frame is not None
+        # Both move 30 px per scan. The new left badge is closest to the old right badge.
+        for index in range(5):
+            task.active_time.return_value = task.executor.method.frame_timestamp = 1 + index * 0.2
+            scheduler.observe(np.roll(frame, 30 * index, axis=1), self.plan.origin)
+        self.assertEqual(len(scheduler.discoveries.items), 2)
+        self.assertTrue(all(item.source == "sighting" for item in scheduler.discoveries.items))
+
+    def test_only_confirmed_field_badges_are_registered_and_drawn(self):
+        task = Mock(tr=str, paused=True)
+        scheduler = PatrolScheduler(task, self.plan)
+        scheduler._started = 0.0
+        scheduler.locator = MinimapLocator(self.plan.area, self.plan.origin)
+        frame = np.zeros((540, 960, 3), np.uint8)
+        first, second = (ShinyBadge(x, 411, 19, 21, 0.99, False) for x in (309, 353))
+        with (
+            patch("src.image.kibo_hunt.special_kibo_badges", side_effect=[[first], [], [first, second]]),
+            patch("src.patrol.scheduler.draw_shiny_badges", return_value=frame) as draw,
+        ):
+            for seconds in (1.0, 1.2):
+                task.active_time.return_value = seconds
+                task.executor.method.frame_timestamp = seconds
+                scheduler.observe(frame.copy(), self.plan.origin)
+                self.assertFalse(scheduler.discoveries.items)
+                task.screenshot.assert_not_called()
+            task.active_time.return_value = 1.4
+            task.executor.method.frame_timestamp = 1.4
+            scheduler.observe(frame, self.plan.origin)
+            self.assertEqual(len(scheduler.discoveries.items), 1)
+            task.screenshot.assert_called_once()
+            draw.assert_called_once_with(frame, (first,))
+
     def test_actual_hud_terrain_and_badge_feed_the_same_discovery(self):
         plan = self.store.create("Forest", 100000, 1000003)
         frame = np.zeros((1080, 1920, 3), np.uint8)
         frame[35:211, 56:233] = cv2.imread(str(FIXTURES / "map/forest_node_minimap.png"))
         badge = hunt_view(cv2.imread(str(FIXTURES / "kibo/shiny_field.jpg")))[268:325, 315:377]
         frame[56:122, 149:215] = cv2.resize(badge, (66, 66))
-        scheduler = PatrolScheduler(Mock(), plan)
+        task = Mock(tr=str)
+        task.active_time.return_value = 1.0
+        scheduler = PatrolScheduler(task, plan)
+        scheduler._started = 0.0
         scheduler.locator = MinimapLocator(plan.area, plan.origin)
         here = scheduler.locator.locate(frame)
         self.assertIsNotNone(here)
@@ -227,6 +318,16 @@ class PatrolTest(unittest.TestCase):
         self.assertEqual(source, "minimap")
         self.assertGreater(math.dist(position, here), 5)
         self.assertLess(math.dist(position, here), 60)
+
+        scheduler.observe(frame, here)
+        task.active_time.return_value = 2.0
+        scheduler.observe(frame, here)
+        task.screenshot.assert_called_once()
+        self.assertEqual(task.screenshot.call_args.args, ("shiny/patrol",))
+        annotated = task.screenshot.call_args.kwargs["frame"]
+        self.assertEqual(annotated.shape, frame.shape)
+        self.assertTrue(np.any(np.any(annotated != frame, axis=2) & np.all(annotated == (60, 255, 60), axis=2)))
+        self.assertIsNone(scheduler._shiny_evidence)
 
     def test_editor_click_pan_zoom_reorder_height_and_reload(self):
         app = QApplication.instance() or QApplication(["test", "-platform", "offscreen"])

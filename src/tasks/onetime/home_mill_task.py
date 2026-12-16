@@ -30,6 +30,8 @@ _START_BUTTON = (0.766, 0.839)
 _PICKER_COUNTS = (0.28, 0.422, 0.72, 0.485)
 _PICKER_CONFIRM = (0.729, 0.694)
 _PICKER_CLOSE = (0.822, 0.264)
+# 与家园订单共用物品详情弹窗关闭按钮（见 src/tasks/home_orders/interface.py）。
+_DETAIL_CLOSE = (0.823, 0.326)
 _PICKER_BUTTON_BOX = (0.640, 0.665, 0.820, 0.725)
 _FIRST_CLAIM_BOX = (0.21, 0.49, 0.248, 0.555)
 _CARD_DIM_LEVEL = 215
@@ -143,6 +145,9 @@ class HomeMillTask(HomeBuildingTask):
         )
         return icon is not None and not self._ui_page_appear_in_frame(page_home_building, frame)
 
+    def _in_detail(self, frame) -> bool:
+        return frame is not None and is_detail(frame)
+
     def _in_picker(self, frame) -> bool:
         if frame is None:
             return False
@@ -198,8 +203,14 @@ class HomeMillTask(HomeBuildingTask):
             raise RuntimeError(self.tr("磨坊操作未确认，请检查游戏画面和生产队列。"))
 
     def _leave_interrupted_mill(self):
-        self._close_picker()
-        if self._in_mill(self.next_frame()):
+        frame = self.next_frame()
+        if self._in_detail(frame):
+            self._close_detail(checked=True)
+            frame = self.next_frame()
+        if self._in_picker(frame):
+            self._close_picker(checked=True)
+            frame = self.next_frame()
+        if self._in_mill(frame):
             self.send_key("esc", after_sleep=1)
             self.ui_ensure(page_home_building)
 
@@ -384,12 +395,19 @@ class HomeMillTask(HomeBuildingTask):
 
     def _select_recipe(self, card, key):
         x, y = card.center()
+        last_in_mill = False
+        last_titles: list[str] = []
         for dx in (0.09, 0.0):
             self._tap(int(x + dx * self.width), int(y))
             for frame in self.loop(1.5, raise_if_time_out=False):
-                if self._in_mill(frame) and self._detail_matches(frame, key):
-                    return True
+                last_in_mill = self._in_mill(frame)
+                if last_in_mill:
+                    words = self._words(frame, _DETAIL_TITLE)
+                    last_titles = [word.name for word in words]
+                    if any(self._matches(key, word.name, suffix=True) for word in words):
+                        return True
                 self.sleep(0.15)
+        self.logger.warning(f"磨坊选中配方 {key} 未确认（in_mill={last_in_mill}, 详情标题={last_titles}）")
         return False
 
     def _detail_matches(self, frame, key):
@@ -404,20 +422,38 @@ class HomeMillTask(HomeBuildingTask):
     def _unit_ingredient(self, key):
         # 点击 MIN 或切换品质后，等数量和原料栏都可读再计算可用库存。
         enlarge = False
+        last_in_mill = False
+        last_in_detail = False
+        last_detail_match = False
+        last_quantity = None
+        last_ingredients: list[str] = []
         for frame in self.loop(3, raise_if_time_out=False):
-            if self._in_mill(frame) and self._detail_matches(frame, key):
-                if self._quantity(frame, enlarge=enlarge) == 1 and (
-                    amounts := self._ingredient_amounts(frame, enlarge=enlarge)
-                ):
-                    return amounts
+            last_in_mill = self._in_mill(frame)
+            last_in_detail = self._in_detail(frame)
+            last_detail_match = last_in_mill and self._detail_matches(frame, key)
+            if last_detail_match:
+                last_quantity = self._quantity(frame, enlarge=enlarge)
+                if last_quantity == 1:
+                    amounts = self._ingredient_amounts(frame, enlarge=enlarge)
+                    if amounts:
+                        return amounts
+                    last_ingredients = [word.name for word in self._words(frame, _INGREDIENT_COUNT, enlarge=enlarge)]
                 enlarge = not enlarge
             self.sleep(0.15)
+        self.logger.warning(
+            f"磨坊读取单份原料超时 {key}（in_mill={last_in_mill}, in_detail={last_in_detail}, "
+            f"detail_match={last_detail_match}, quantity={last_quantity}, 原料文本={last_ingredients}）"
+        )
         raise self._recipe_error(key)
 
     def _ingredient_amounts(self, frame, *, enlarge=False):
         for word in self._words(frame, _INGREDIENT_COUNT, enlarge=enlarge):
-            # 点 MAX 前数量已确认为 1，可以按已知的 /3 修正 OCR。
-            if amounts := _amounts(restore_ocr_slash(normalize(word.name), 3)):
+            normalized = normalize(word.name)
+            # 先按已知 /3 修正数字 1 误读；对非数字斜杠误读 l/| 通用恢复以兼容其它单份用量。
+            candidate = restore_ocr_slash(normalized, 3)
+            if "/" not in candidate:
+                candidate = re.sub(r"(?<=[\dkm万萬])[l|](?=\d)", "/", candidate, count=1)
+            if amounts := _amounts(candidate):
                 return amounts
         return None
 
@@ -470,44 +506,54 @@ class HomeMillTask(HomeBuildingTask):
 
     def _find_recipe(self, key):
         enlarge = False
+        last_in_mill = False
+        last_candidates: list[str] = []
         for frame in self.loop(3, raise_if_time_out=False):
-            if self._in_mill(frame):
+            last_in_mill = self._in_mill(frame)
+            if last_in_mill:
                 words = self._words(frame, _RECIPE_GRID, enlarge=enlarge)
+                last_candidates = [word.name for word in words]
                 for word in words:
                     if self._matches(key, word.name):
                         return None if self._card_dimmed(frame, word, key, words) else word
                 enlarge = True
             self.sleep(0.15)
+        self.logger.warning(f"磨坊未找到配方 {key}（in_mill={last_in_mill}, 配方候选={last_candidates}）")
         raise self._recipe_error(key)
 
     def _pick_material(self, key, unit_cost):
         self._tap(*_INGREDIENT)
+        last_in_mill = False
         for frame in self.loop(2, raise_if_time_out=False):
             if self._in_picker(frame):
                 break
-            # 盐等固定原料打开物品详情。未识别到任何弹窗时不能默认选料成功。
-            if frame is not None and is_detail(frame):
-                self.send_key("esc", after_sleep=0.4)
+            # 盐等固定原料打开物品详情。必须确认关闭并回到磨坊，避免后续点击被弹窗拦截。
+            if self._in_detail(frame):
+                self._close_detail(checked=True, require_mill=True, key=key)
                 return True
+            last_in_mill = self._in_mill(frame)
             self.sleep(0.15)
         else:
+            self.logger.warning(f"磨坊点击原料后未识别选料或详情弹窗 {key}（in_mill={last_in_mill}）")
             raise self._recipe_error(key)
 
         # 不同配方的选项数和起点不同。按实际库存文字定位，跳过库存不足的品质。
         enlarge = False
+        last_picker_words: list[str] = []
         for frame in self.loop(2, raise_if_time_out=False):
             if not self._in_picker(frame):
                 continue
+            words = self._words(frame, _PICKER_COUNTS, enlarge=enlarge)
+            last_picker_words = [word.name for word in words]
             slots = [
-                (word.center(), amounts)
-                for word in self._words(frame, _PICKER_COUNTS, enlarge=enlarge)
-                if (amounts := _amounts(word.name, unit_cost=unit_cost))
+                (word.center(), amounts) for word in words if (amounts := _amounts(word.name, unit_cost=unit_cost))
             ]
             if slots:
                 break
             enlarge = not enlarge
             self.sleep(0.15)
         else:
+            self.logger.warning(f"磨坊选料弹窗未读到可用库存 {key}（候选文本={last_picker_words}）")
             raise self._recipe_error(key)
         minimum_stock = unit_cost * _MIN_BATCH_SIZE
         available = [center for center, (owned, cost) in slots if owned >= max(cost, minimum_stock)]
@@ -522,12 +568,14 @@ class HomeMillTask(HomeBuildingTask):
                 break
             self.sleep(0.15)
         else:
+            self.logger.warning(f"磨坊选料槽位未确认高亮 {key}（target={(x, y)}, slots={len(slots)}）")
             raise self._recipe_error(key)
         self._tap(*_PICKER_CONFIRM)
         for frame in self.loop(3, raise_if_time_out=False):
             if self._in_mill(frame) and not self._in_picker(frame):
                 return True
             self.sleep(0.15)
+        self.logger.warning(f"磨坊确认选料后未返回磨坊界面 {key}")
         raise self._recipe_error(key)
 
     @staticmethod
@@ -539,12 +587,43 @@ class HomeMillTask(HomeBuildingTask):
         gold = cv2.inRange(hsv, np.array([12, 32, 190]), np.array([35, 255, 255]))
         return bool((gold > 0).mean(axis=1).max() > 0.5)
 
-    def _close_picker(self):
-        if not self._in_picker(self.next_frame()):
+    def _close_detail(self, *, checked: bool = False, require_mill: bool = False, key: str | None = None):
+        if not checked and not self._in_detail(self.next_frame()):
+            return
+        self._tap(*_DETAIL_CLOSE)
+        last_in_detail = True
+        last_in_mill = False
+        for next_frame in self.loop(2, raise_if_time_out=False):
+            if next_frame is not None:
+                last_in_detail = self._in_detail(next_frame)
+                last_in_mill = self._in_mill(next_frame)
+                if not last_in_detail and (not require_mill or last_in_mill):
+                    return
+            self.sleep(0.15)
+        # 关闭按钮未生效且弹窗仍在时补发一次 Esc 兜底。
+        if last_in_detail:
+            self.send_key("esc", after_sleep=0.4)
+            for next_frame in self.loop(1.5, raise_if_time_out=False):
+                if next_frame is not None:
+                    last_in_detail = self._in_detail(next_frame)
+                    last_in_mill = self._in_mill(next_frame)
+                    if not last_in_detail and (not require_mill or last_in_mill):
+                        return
+                self.sleep(0.15)
+        self.logger.warning(
+            f"磨坊关闭物品详情弹窗未确认（key={key}, require_mill={require_mill}, "
+            f"in_detail={last_in_detail}, in_mill={last_in_mill}）"
+        )
+        if key is not None:
+            raise self._recipe_error(key)
+        raise RuntimeError(self.tr("磨坊操作未确认，请检查游戏画面和生产队列。"))
+
+    def _close_picker(self, *, checked: bool = False):
+        if not checked and not self._in_picker(self.next_frame()):
             return
         self._tap(*_PICKER_CLOSE)
-        for frame in self.loop(3, raise_if_time_out=False):
-            if frame is not None and not self._in_picker(frame):
+        for next_frame in self.loop(3, raise_if_time_out=False):
+            if next_frame is not None and not self._in_picker(next_frame):
                 return
             self.sleep(0.15)
         raise RuntimeError(self.tr("磨坊操作未确认，请检查游戏画面和生产队列。"))

@@ -205,6 +205,10 @@ class MillScreenTests(unittest.TestCase):
             with self.subTest(text=text):
                 task._words = Mock(return_value=[Box(0, 0, 10, 10, name=text)])
                 self.assertEqual(task._unit_ingredient("product_moon_potato"), (owned, 3))
+        for text, expected in (("609|1", (609, 1)), ("609l2", (609, 2)), ("1.5万|1", (15000, 1))):
+            with self.subTest(text=text):
+                task._words = Mock(return_value=[Box(0, 0, 10, 10, name=text)])
+                self.assertEqual(task._unit_ingredient("product_salt"), expected)
 
     def test_mill_picker_reads_plain_stock_and_skips_insufficient_quality(self):
         frame = fixture("home_mill/ja_picker.jpg", 300, 246)
@@ -242,6 +246,50 @@ class MillScreenTests(unittest.TestCase):
             task._pick_material("product_wheat_flour", 1)
         self.assertAlmostEqual(task.click.call_args_list[1].args[0], 1026, delta=4)
         self.assertNotIn(call(*mill._PICKER_CONFIRM), task.click.call_args_list)
+
+    def test_fixed_ingredient_detail_popup_closes_via_button_and_verifies_mill(self):
+        detail = fixture("home_orders/ja_ingot_detail.jpg", 365, 321)
+        closed = fixture("home_mill/ja_mill.jpg", 176, 144)
+        task = self.task
+        self.assertTrue(task._in_detail(detail))
+        self.assertFalse(task._in_detail(closed))
+        self.assertTrue(task._in_mill(closed))
+        task.loop = Mock(side_effect=[[detail], [detail, closed]])
+        self.assertTrue(task._pick_material("product_salt", 1))
+        self.assertEqual(task.click.call_args_list, [call(*mill._INGREDIENT), call(*mill._DETAIL_CLOSE)])
+        task.send_key.assert_not_called()
+
+    def test_fixed_ingredient_detail_popup_falls_back_to_esc_and_fails_if_stuck(self):
+        detail = fixture("home_orders/ja_ingot_detail.jpg", 365, 321)
+        closed = fixture("home_mill/ja_mill.jpg", 176, 144)
+        task = self.task
+        task.loop = Mock(side_effect=[[detail], [detail], [closed]])
+        self.assertTrue(task._pick_material("product_salt", 1))
+        self.assertEqual(task.click.call_args_list, [call(*mill._INGREDIENT), call(*mill._DETAIL_CLOSE)])
+        task.send_key.assert_called_once_with("esc", after_sleep=0.4)
+
+        task.click.reset_mock()
+        task.send_key.reset_mock()
+        task.logger = Mock()
+        task.loop = Mock(side_effect=[[detail], [detail], [detail]])
+        with self.assertRaisesRegex(RuntimeError, "生产·盐"):
+            task._pick_material("product_salt", 1)
+        self.assertEqual(task.click.call_args_list, [call(*mill._INGREDIENT), call(*mill._DETAIL_CLOSE)])
+        task.send_key.assert_called_once_with("esc", after_sleep=0.4)
+        task.logger.warning.assert_called_once()
+        self.assertIn("in_detail=True", task.logger.warning.call_args.args[0])
+
+    def test_interrupted_detail_popup_is_closed_before_leaving_mill(self):
+        detail = fixture("home_orders/ja_ingot_detail.jpg", 365, 321)
+        mill_frame = fixture("home_mill/ja_mill.jpg", 176, 144)
+        task = self.task
+        task.next_frame = Mock(side_effect=[detail, mill_frame])
+        task.loop = Mock(return_value=[mill_frame])
+        task.ui_ensure = Mock()
+        task._leave_interrupted_mill()
+        task.click.assert_called_once_with(*mill._DETAIL_CLOSE)
+        task.send_key.assert_called_once_with("esc", after_sleep=1)
+        task.ui_ensure.assert_called_once_with(page_home_building)
 
 
 class MillProductionTests(unittest.TestCase):
@@ -497,3 +545,21 @@ class MillProductionTests(unittest.TestCase):
                 call.navigate(page_main),
             ],
         )
+
+    def test_recipe_and_unit_ingredient_timeouts_log_ocr_diagnostics(self):
+        task = self.task
+        task.logger = Mock()
+        task.ocr.return_value = [Box(504, 249, 60, 20, name="金麦面粉")]
+        with self.assertRaisesRegex(RuntimeError, "生产·盐"):
+            task._find_recipe("product_salt")
+        task.logger.warning.assert_called_once()
+        self.assertIn("金麦面粉", task.logger.warning.call_args.args[0])
+
+        task.logger.reset_mock()
+        task._detail_matches = Mock(return_value=True)
+        task._quantity = Mock(return_value=1)
+        task.ocr.return_value = [Box(1260, 390, 40, 22, name="无法识别")]
+        with self.assertRaisesRegex(RuntimeError, "生产·盐"):
+            task._unit_ingredient("product_salt")
+        task.logger.warning.assert_called_once()
+        self.assertIn("无法识别", task.logger.warning.call_args.args[0])

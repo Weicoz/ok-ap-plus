@@ -248,6 +248,28 @@ class TestHomeDailyFlow(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, "自动补餐桌"):
             self.home.run()
 
+    def test_daily_applies_dining_options_per_account_without_leaking(self):
+        dining = HomeDiningTask(self.executor, self.app)
+        dining.config = dict(dining.default_config)
+        self.executor.onetime_tasks.append(dining)
+        daily = DailyTask(self.executor, self.app)
+        daily.running = True
+        daily.config = {"多账户独立配置": True}
+        recorded = []
+        dining.run = lambda: recorded.append((dining.current_user, dining._sub_task_cfg("自动做波波饼")))
+        overrides = {
+            ("first", "HomeDailyTask"): {"自动补餐桌": "true"},
+            ("first", "HomeDiningTask"): {"自动做波波饼": "true"},
+            ("second", "HomeDailyTask"): {"自动补餐桌": True},
+        }
+        with patch("src.account.override_mixin.get_account_task_overrides") as lookup:
+            lookup.side_effect = lambda account, name, **kwargs: overrides.get((account, name))
+            for daily.current_user in ("first", "second", "third"):
+                daily.home_daily.run()
+        self.assertEqual(recorded, [("first", True), ("second", False)])
+        self.assertIsNone(dining._account_override_provider)
+        self.assertIs(dining._sub_task_cfg("自动做波波饼"), False)
+
 
 class TestHomeHarvest(unittest.TestCase):
     @classmethod

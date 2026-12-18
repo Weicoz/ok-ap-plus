@@ -265,7 +265,8 @@ page_home_farm_hut = Page(FeatureList.home_seed_manage).link(_send_key("esc"), p
 page_home_seed_storage = Page(FeatureList.home_seed_storage).link(_send_key("esc"), page_home_farm_hut)
 
 # home_restaurant
-page_home_restaurant = Page(FeatureList.home_restaurant_check)
+# 空餐桌时状态图标可能呈暗淡/灰态；灰度匹配在全模板集上零误命中且提升抗灰态鲁棒性。
+page_home_restaurant = Page(FeatureList.home_restaurant_check, check_kwargs={"use_gray_scale": True})
 page_home.link(_click_box(0.7229, 0.8731, 0.7510, 0.9083), page_home_restaurant, back_button=_send_key("esc"))
 
 # page_home_order

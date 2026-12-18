@@ -149,6 +149,16 @@ class ExampleModule(_LangModuleBaseT):
     """取消"""
 
 
+class HomeDiningModule(_LangModuleBaseT):
+    """home_dining — OCR 语言节点（值取自 zh_CN）"""
+
+    dining_fullness: re.Pattern[str]
+    """饱腹值[+＋](\\d+)"""
+
+    dining_empty_slot: re.Pattern[str]
+    """未放入"""
+
+
 class HomeOrderModule(_LangModuleBaseT):
     """home_order — OCR 语言节点（值取自 zh_CN）"""
 
@@ -412,6 +422,7 @@ class _LangAccessorTyped:
     cloud_route: CloudRouteModule
     commission: CommissionModule
     example: ExampleModule
+    home_dining: HomeDiningModule
     home_order: HomeOrderModule
     home_production: HomeProductionModule
     login: LoginModule

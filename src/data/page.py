@@ -264,6 +264,10 @@ page_menu.link(_click_box(0.2932, 0.8861, 0.3099, 0.9204), page_home, back_butto
 page_home_farm_hut = Page(FeatureList.home_seed_manage).link(_send_key("esc"), page_home)
 page_home_seed_storage = Page(FeatureList.home_seed_storage).link(_send_key("esc"), page_home_farm_hut)
 
+# home_restaurant
+page_home_restaurant = Page(FeatureList.home_restaurant_check)
+page_home.link(_click_box(0.7229, 0.8731, 0.7510, 0.9083), page_home_restaurant, back_button=_send_key("esc"))
+
 # page_home_order
 page_home_order = Page(FeatureList.home_order_sell)
 page_home.link(_click_box(0.7917, 0.8769, 0.8130, 0.9120), page_home_order, back_button=_send_key("esc"))

@@ -5750,3 +5750,31 @@ msgstr "活動委託會挑戰遊戲中目前選取的關卡，請先以三星通
 #: src/tasks/onetime/commission_daily_task.py
 msgid "未能确认活动入口、关卡或体力，已停止委托。"
 msgstr "無法確認活動入口、關卡或體力，已停止委託。"
+
+#: src/tasks/onetime/home_dining_task.py
+msgid "奇波餐桌补粮"
+msgstr "奇波餐桌補糧"
+
+#: src/tasks/onetime/home_dining_task.py
+msgid "只把自制小份波波饼放入奇波餐桌空槽，不点一键添加。"
+msgstr "只把自製小份波波餅放入奇波餐桌空槽，不點一鍵添加。"
+
+#: src/tasks/onetime/home_dining_task.py
+msgid "自动做波波饼"
+msgstr "自動做波波餅"
+
+#: src/tasks/onetime/home_dining_task.py
+msgid "补餐桌前先用烹饪锅把现有金麦做成小份波波饼并收取；默认关闭。"
+msgstr "補餐桌前先用烹飪鍋把現有金麥做成小份波波餅並收取；預設關閉。"
+
+#: src/tasks/onetime/home_daily_task.py
+msgid "自动补餐桌"
+msgstr "自動補餐桌"
+
+#: src/tasks/onetime/home_daily_task.py
+msgid "收菜和孵化后前往奇波餐桌，只放入自制小份波波饼（不点一键添加）。自动做波波饼在「奇波餐桌补粮」任务中开启。"
+msgstr "收菜和孵化後前往奇波餐桌，只放入自製小份波波餅（不點一鍵添加）。自動做波波餅在「奇波餐桌補糧」任務中開啟。"
+
+#: src/tasks/onetime/home_daily_task.py
+msgid "未找到自动补餐桌任务"
+msgstr "未找到自動補餐桌任務"

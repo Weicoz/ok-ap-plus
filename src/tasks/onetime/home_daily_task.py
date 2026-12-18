@@ -9,6 +9,7 @@ from src.home.harvest import claim_home
 from src.icons import Icons
 from src.image.seed_shop import storage_state
 from src.tasks.daily.daily_feature import DailyFeature
+from src.tasks.onetime.home_dining_task import HomeDiningTask
 from src.tasks.onetime.home_hatch_task import HomeHatchTask
 from src.tasks.onetime.home_incubate_task import HomeIncubateTask
 from src.tasks.onetime.seed_shop_task import SeedShopTask
@@ -32,12 +33,15 @@ class HomeDailyTask(BaseGameTask):
     #   3. 「账号配置」页可按账号覆盖（account_config_tab 收集声明了参数的子任务）
     sub_task_default_config: dict = {
         "自动孵蛋": False,
+        "自动补餐桌": False,
         "自动买种子": False,
         "自动添加种子": False,
     }
     # 与 sub_task_default_config 同键的说明文案
     sub_task_config_description: dict = {
         "自动孵蛋": "领取奇波后消耗星结卡孵蛋。是否孵化带特殊标志的蛋可在「自动孵蛋」任务中设置。",
+        "自动补餐桌": "收菜和孵化后前往奇波餐桌，只放入自制小份波波饼（不点一键添加）。"
+        "自动做波波饼在「奇波餐桌补粮」任务中开启。",
         "自动买种子": "在「自动买种子」任务中勾选种子。每种买到当日上限，未勾选时跳过。",
         "自动添加种子": "进入耕作小屋，在种子仓库点击一键添加。",
     }
@@ -99,6 +103,13 @@ class HomeDailyTask(BaseGameTask):
                 raise RuntimeError(self.tr("未找到自动孵蛋任务"))
         elif DailyFeature(self, HomeHatchTask, switch_key="自动孵化").run() is False:
             raise RuntimeError("未找到自动孵化任务")
+
+        # 奇波餐桌补粮（只放自制小份波波饼）
+        if (
+            self._sub_task_cfg("自动补餐桌") is True
+            and DailyFeature(self, HomeDiningTask, switch_key="自动补餐桌").run() is False
+        ):
+            raise RuntimeError(self.tr("未找到自动补餐桌任务"))
 
         # 子任务不会执行独立启动时的归位检查，按 H 进家园前必须先回到主界面。
         if not self.ui_ensure(page_main):

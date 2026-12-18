@@ -3973,3 +3973,31 @@ msgstr "Los encargos de evento usan la fase seleccionada en el juego. Complétal
 #: src/tasks/onetime/commission_daily_task.py
 msgid "未能确认活动入口、关卡或体力，已停止委托。"
 msgstr "Se detuvo el encargo porque no se pudo confirmar el evento, la fase o la energía."
+
+#: src/tasks/onetime/home_dining_task.py
+msgid "奇波餐桌补粮"
+msgstr "Repostar mesa Kibo"
+
+#: src/tasks/onetime/home_dining_task.py
+msgid "只把自制小份波波饼放入奇波餐桌空槽，不点一键添加。"
+msgstr "Solo coloca panqueques Bobo pequeños caseros en las ranuras vacías de la mesa Kibo. Nunca pulsa Añadir todo."
+
+#: src/tasks/onetime/home_dining_task.py
+msgid "自动做波波饼"
+msgstr "Cocinar panqueques Bobo"
+
+#: src/tasks/onetime/home_dining_task.py
+msgid "补餐桌前先用烹饪锅把现有金麦做成小份波波饼并收取；默认关闭。"
+msgstr "Antes de repostar la mesa, cocina y recoge panqueques Bobo pequeños con el trigo disponible. Desactivado por defecto."
+
+#: src/tasks/onetime/home_daily_task.py
+msgid "自动补餐桌"
+msgstr "Repostar mesa automáticamente"
+
+#: src/tasks/onetime/home_daily_task.py
+msgid "收菜和孵化后前往奇波餐桌，只放入自制小份波波饼（不点一键添加）。自动做波波饼在「奇波餐桌补粮」任务中开启。"
+msgstr "Tras cosechar y eclosionar, va a la mesa Kibo y solo coloca panqueques Bobo pequeños caseros (nunca pulsa Añadir todo). Activa la cocina automática en la tarea «Repostar mesa Kibo»."
+
+#: src/tasks/onetime/home_daily_task.py
+msgid "未找到自动补餐桌任务"
+msgstr "No se encontró la tarea «Repostar mesa Kibo»."

@@ -3916,3 +3916,31 @@ msgstr "Event commissions use the stage selected in the game. Clear it with thre
 #: src/tasks/onetime/commission_daily_task.py
 msgid "未能确认活动入口、关卡或体力，已停止委托。"
 msgstr "Commission stopped. Could not confirm the event, stage, or stamina."
+
+#: src/tasks/onetime/home_dining_task.py
+msgid "奇波餐桌补粮"
+msgstr "Kibo Table Restock"
+
+#: src/tasks/onetime/home_dining_task.py
+msgid "只把自制小份波波饼放入奇波餐桌空槽，不点一键添加。"
+msgstr "Only places homemade small Bobo pancakes into empty Kibo table slots. Never clicks Add All."
+
+#: src/tasks/onetime/home_dining_task.py
+msgid "自动做波波饼"
+msgstr "Auto-cook Bobo Pancakes"
+
+#: src/tasks/onetime/home_dining_task.py
+msgid "补餐桌前先用烹饪锅把现有金麦做成小份波波饼并收取；默认关闭。"
+msgstr "Cooks and collects small Bobo pancakes from the wheat you own before restocking the table. Off by default."
+
+#: src/tasks/onetime/home_daily_task.py
+msgid "自动补餐桌"
+msgstr "Auto-restock table"
+
+#: src/tasks/onetime/home_daily_task.py
+msgid "收菜和孵化后前往奇波餐桌，只放入自制小份波波饼（不点一键添加）。自动做波波饼在「奇波餐桌补粮」任务中开启。"
+msgstr "After harvesting and hatching, goes to the Kibo table and only places homemade small Bobo pancakes (never clicks Add All). Enable auto-cooking in the “Kibo Table Restock” task."
+
+#: src/tasks/onetime/home_daily_task.py
+msgid "未找到自动补餐桌任务"
+msgstr "Could not find the “Auto-restock table” task."

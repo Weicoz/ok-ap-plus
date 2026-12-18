@@ -1,0 +1,18 @@
+{
+  "dining_fullness": {
+    "zh_CN": {
+      "pattern": "饱腹值[+＋](\\d+)"
+    },
+    "zh_TW": {
+      "pattern": "飽腹值[+＋](\\d+)"
+    }
+  },
+  "dining_empty_slot": {
+    "zh_CN": {
+      "pattern": "未放入"
+    },
+    "zh_TW": {
+      "pattern": "未放入"
+    }
+  }
+}

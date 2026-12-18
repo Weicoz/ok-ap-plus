@@ -14,6 +14,7 @@ from src.home.harvest import claim_home
 from src.home.hatch import HatchClaimFailed
 from src.tasks.onetime.daily_task import DailyTask
 from src.tasks.onetime.home_daily_task import HomeDailyTask
+from src.tasks.onetime.home_dining_task import HomeDiningTask
 from src.tasks.onetime.home_hatch_task import HomeHatchTask
 from src.tasks.onetime.home_incubate_task import HomeIncubateTask
 from src.tasks.onetime.seed_shop_task import SeedShopTask
@@ -222,6 +223,29 @@ class TestHomeDailyFlow(unittest.TestCase):
                 self.steps.followup.assert_not_called()
         self.steps.hatch.side_effect = HatchClaimFailed()
         with self.assertRaises(HatchClaimFailed):
+            self.home.run()
+
+    def test_auto_dining_is_off_by_default_and_runs_as_explicit_sub_task(self):
+        self.assertIs(self.home.config["自动补餐桌"], False)
+        self.assertFalse(any(isinstance(task, HomeDiningTask) for task in self.executor.onetime_tasks))
+        self.home.run()
+        self.assertEqual(self.steps.mock_calls, [call.claim(self.home), call.hatch(), call.ui_ensure(page_main)])
+
+        dining = HomeDiningTask(self.executor, self.app)
+        dining.config = dict(dining.default_config)
+        self.executor.onetime_tasks.append(dining)
+        dining.run = self.steps.dining
+        self.home.config["自动补餐桌"] = True
+        self.steps.mock_calls.clear()
+        self.home.run()
+        self.assertEqual(
+            self.steps.mock_calls,
+            [call.claim(self.home), call.hatch(), call.dining(), call.ui_ensure(page_main)],
+        )
+
+    def test_missing_enabled_dining_task_fails_home_daily(self):
+        self.home.config["自动补餐桌"] = True
+        with self.assertRaisesRegex(RuntimeError, "自动补餐桌"):
             self.home.run()
 
 

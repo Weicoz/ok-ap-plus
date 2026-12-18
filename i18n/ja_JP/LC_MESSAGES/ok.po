@@ -5785,3 +5785,31 @@ msgstr "イベント依頼ではゲーム内で選択中のステージに挑戦
 #: src/tasks/onetime/commission_daily_task.py
 msgid "未能确认活动入口、关卡或体力，已停止委托。"
 msgstr "イベントの入口、ステージ、またはスタミナを確認できなかったため、依頼を停止しました。"
+
+#: src/tasks/onetime/home_dining_task.py
+msgid "奇波餐桌补粮"
+msgstr "キボ食卓の補充"
+
+#: src/tasks/onetime/home_dining_task.py
+msgid "只把自制小份波波饼放入奇波餐桌空槽，不点一键添加。"
+msgstr "自作の小さなボボパンをキボ食卓の空き枠にだけ入れます。一括追加は押しません。"
+
+#: src/tasks/onetime/home_dining_task.py
+msgid "自动做波波饼"
+msgstr "ボボパンの自動調理"
+
+#: src/tasks/onetime/home_dining_task.py
+msgid "补餐桌前先用烹饪锅把现有金麦做成小份波波饼并收取；默认关闭。"
+msgstr "食卓補充の前に、所持している金麦で小さなボボパンを調理して受け取ります。既定ではオフです。"
+
+#: src/tasks/onetime/home_daily_task.py
+msgid "自动补餐桌"
+msgstr "食卓の自動補充"
+
+#: src/tasks/onetime/home_daily_task.py
+msgid "收菜和孵化后前往奇波餐桌，只放入自制小份波波饼（不点一键添加）。自动做波波饼在「奇波餐桌补粮」任务中开启。"
+msgstr "収穫と孵化の後、キボ食卓へ移動して自作の小さなボボパンだけを入れます（一括追加は押しません）。自動調理は「キボ食卓の補充」タスクで有効にします。"
+
+#: src/tasks/onetime/home_daily_task.py
+msgid "未找到自动补餐桌任务"
+msgstr "食卓の自動補充タスクが見つかりません。"

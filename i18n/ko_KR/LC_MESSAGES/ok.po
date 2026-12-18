@@ -3786,3 +3786,31 @@ msgstr "이벤트 의뢰는 게임에서 현재 선택한 스테이지에 도전
 #: src/tasks/onetime/commission_daily_task.py
 msgid "未能确认活动入口、关卡或体力，已停止委托。"
 msgstr "이벤트 입구, 스테이지 또는 스태미나를 확인할 수 없어 의뢰를 중지했습니다."
+
+#: src/tasks/onetime/home_dining_task.py
+msgid "奇波餐桌补粮"
+msgstr "키보 식탁 보충"
+
+#: src/tasks/onetime/home_dining_task.py
+msgid "只把自制小份波波饼放入奇波餐桌空槽，不点一键添加。"
+msgstr "자가 제작한 작은 보보 팬케이크만 키보 식탁의 빈 칸에 넣습니다. 일괄 추가는 누르지 않습니다."
+
+#: src/tasks/onetime/home_dining_task.py
+msgid "自动做波波饼"
+msgstr "보보 팬케이크 자동 제작"
+
+#: src/tasks/onetime/home_dining_task.py
+msgid "补餐桌前先用烹饪锅把现有金麦做成小份波波饼并收取；默认关闭。"
+msgstr "식탁 보충 전에 보유한 밀으로 작은 보보 팬케이크를 만들어 받습니다. 기본값은 꺼짐입니다."
+
+#: src/tasks/onetime/home_daily_task.py
+msgid "自动补餐桌"
+msgstr "식탁 자동 보충"
+
+#: src/tasks/onetime/home_daily_task.py
+msgid "收菜和孵化后前往奇波餐桌，只放入自制小份波波饼（不点一键添加）。自动做波波饼在「奇波餐桌补粮」任务中开启。"
+msgstr "수확과 부화 후 키보 식탁으로 이동해 자가 제작한 작은 보보 팬케이크만 넣습니다(일괄 추가는 누르지 않음). 자동 제작은 「키보 식탁 보충」 임무에서 켭니다."
+
+#: src/tasks/onetime/home_daily_task.py
+msgid "未找到自动补餐桌任务"
+msgstr "식탁 자동 보충 임무를 찾지 못했습니다."

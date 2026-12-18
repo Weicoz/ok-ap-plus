@@ -29,7 +29,7 @@ from src.data.game_map import map_catalog
 from src.gui.patrol_map import PatrolMap
 from src.gui.route_tab import ImportSubroutesDialog, MergeRoutesDialog, start_single_route
 from src.patrol.store import PatrolPoint, PatrolSubroute, departures, patrol_store
-from src.tasks.onetime.run_patrol_task import RunPatrolTask
+from src.tasks.onetime.super_queue_task import SuperQueueTask
 
 
 class PatrolTab(CustomTab):
@@ -186,7 +186,7 @@ class PatrolTab(CustomTab):
     @property
     def task(self):
         if self._task is None and self.executor:
-            self._task = self.get_task(RunPatrolTask)
+            self._task = self.get_task(SuperQueueTask)
         return self._task
 
     def showEvent(self, event):
@@ -203,8 +203,11 @@ class PatrolTab(CustomTab):
 
     def _busy(self):
         task = self.task
+        # The patrol report is saved after current_task is cleared.
         return bool(
-            task and self.executor and (task.enabled or start_pending(task) or self.executor.current_task is task)
+            task
+            and self.executor
+            and (task.enabled or task.running or start_pending(task) or self.executor.current_task is task)
         )
 
     def _current_subroute(self):
@@ -388,6 +391,7 @@ class PatrolTab(CustomTab):
         self.rename.setEnabled(edit)
         self.delete.setEnabled(edit)
         self.open_folder.setEnabled(self.plan is not None)
+        running = running and getattr(self.task, "single_kind", "patrol") == "patrol"
         self.run_button.setText(self.tr("停止巡游") if running else self.tr("运行巡游"))
         self.run_button.setEnabled(bool(running or (edit and self.plan.runnable and self.task)))
 
@@ -715,12 +719,7 @@ class PatrolTab(CustomTab):
         if self._busy():
             return
         try:
-            key = self.plan.directory.name
             self.store.delete(self.plan)
-            if self.task:
-                queue = self.task.config.get(self.task.route_config_key, [])
-                if key in queue:
-                    self.task.config[self.task.route_config_key] = [item for item in queue if item != key]
             self._refresh()
         except (OSError, ValueError) as exc:
             self.message.setText(str(exc))
@@ -790,10 +789,11 @@ class PatrolTab(CustomTab):
     def _run(self):
         task = self.task
         if self._busy():
-            stop_task(task)
+            if getattr(task, "single_kind", "patrol") == "patrol":
+                stop_task(task)
         elif self.plan and self._available():
             task.progress = None
-            start_single_route(task, self, self.plan.directory.name)
+            start_single_route(task, self, self.plan.directory.name, kind="patrol")
         self._sync()
 
     def _sync(self):
@@ -837,6 +837,7 @@ class PatrolTab(CustomTab):
                 "starting": self.tr("正在传送"),
                 "running": self.tr("巡游中"),
                 "completed": self.tr("已完成"),
+                "yielded": self.tr("已让位"),
                 "stopped": self.tr("已停止"),
                 "failed": self.tr("失败"),
             }

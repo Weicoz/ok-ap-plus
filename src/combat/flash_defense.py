@@ -14,6 +14,7 @@ from src.combat.combat_events import CombatEvent, InterruptKind
 from src.combat.flash_response import FlashDefenseMonitor, FlashResponse
 from src.image.combat_flash import read_combat_flash
 from src.interaction.child_session import is_child_session_window
+from src.interaction.key import InputReleaseError, release_held_input
 from src.interaction.mouse import InputFocusError
 
 if TYPE_CHECKING:
@@ -136,8 +137,8 @@ class _BaseFlashDefense:
             try:
                 time.sleep(0.08)
             finally:
-                released = interaction.send_key_up(key)
-            return released is not False
+                release_held_input(interaction, key)
+            return True
         return self.task.send_key(key, down_time=0.08, after_sleep=0) is not False
 
     def _send_flash_input(self, key: str) -> bool:
@@ -145,7 +146,7 @@ class _BaseFlashDefense:
             if key in MOUSE_BUTTONS:
                 return self.task.executor.interaction.click(key=MOUSE_BUTTONS[key], down_time=0.08) is not False
             return self._send_flash_key(key)
-        except InputFocusError:
+        except (InputFocusError, InputReleaseError):
             return False
 
     def _build_monitor(
@@ -292,6 +293,8 @@ class StandaloneFlashDefense(_BaseFlashDefense):
             return False
         settings = self.settings
         if not settings.enabled or (not settings.dodge_enabled and not settings.parry_enabled):
+            return False
+        if getattr(getattr(self.task.executor, "current_task", None), "owns_game", False) is True:
             return False
         if is_combat_flash_defense_active():
             return False

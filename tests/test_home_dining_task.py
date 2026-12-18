@@ -14,7 +14,14 @@ from src.data.feature_list import FeatureList
 from src.data.home_buildings import HomeBuilding
 from src.data.lang import SUPPORTED_LOCALES, get_lang_accessor
 from src.data.page import Page, page_home, page_home_restaurant, page_main
-from src.home.production import BatchUnconfirmed, InsufficientMaterials, RecipeNotFoundError, StartedBatch
+from src.home.buildings import BuildingNavigator
+from src.home.production import (
+    BatchUnconfirmed,
+    InsufficientMaterials,
+    ProductionPanel,
+    RecipeNotFoundError,
+    StartedBatch,
+)
 from src.tasks.onetime import home_dining_task as dining
 from src.tasks.onetime.home_dining_task import (
     BOBO_FULLNESS_MIN,
@@ -190,8 +197,11 @@ class TestDiningTable(unittest.TestCase):
             [(round(item.center()[0]), value) for item, value in cards],
             [(830, 55), (972, 82)],
         )
-        # 非图像假帧必须 fail-closed 拒绝。
+        # 非图像假帧、通道数不足、极小帧（radius<=0）必须 fail-closed 拒绝。
         self.assertFalse(task._matches_bobo_icon({"slots": [], "cards": boxes}, boxes[3]))
+        self.assertFalse(task._matches_bobo_icon(np.zeros((1080, 1920, 1), dtype=np.uint8), boxes[3]))
+        self.assertFalse(task._matches_bobo_icon(np.zeros((1080, 1920, 2), dtype=np.uint8), boxes[3]))
+        self.assertFalse(task._matches_bobo_icon(np.zeros((8, 8, 3), dtype=np.uint8), boxes[3]))
         # 720p / 1440p 缩放分辨率同样拒绝非波波饼并识别真实小份波波饼。
         for width, height in ((1280, 720), (2560, 1440)):
             with self.subTest(size=(width, height)):
@@ -393,6 +403,18 @@ class TestDiningAutoCook(unittest.TestCase):
             task.run()
         task.fill_table.assert_not_called()
 
+    def test_auto_cook_building_exit_failure_stops_without_filling_table(self):
+        task = self.task
+        task.config["自动做波波饼"] = True
+        task.make_bobo = Mock(side_effect=dining._BuildingExitFailed("未能退出建筑管理列表"))
+        task.fill_table = Mock()
+        task.ui_ensure = Mock()
+        with self.assertRaises(dining._BuildingExitFailed):
+            task.run()
+        task.fill_table.assert_not_called()
+        task.ui_ensure.assert_not_called()
+        self.assertIn("未能退出建筑界面", task.logger.error.call_args.args[0])
+
     def test_make_bobo_starts_batch_waits_completion_and_collects_with_popup_cleanup(self):
         task = self.task
         nav = Mock()
@@ -541,6 +563,94 @@ class TestDiningAutoCook(unittest.TestCase):
         nav.close.assert_not_called()
         nav.leave_list.assert_not_called()
 
+    def test_make_bobo_unexpected_error_still_exits_building_ui_before_reraising(self):
+        task = self.task
+        nav = Mock()
+        panel = Mock()
+        panel.has_red_ingredient_count.return_value = False
+        panel.start_batch.side_effect = RuntimeError("unexpected boom")
+        task._open_available_cooking_panel = Mock(return_value=(panel, "detail", 2))
+        task._select_bobo_recipe = Mock(return_value="recipe_frame")
+        task._read_max_quantity = Mock(return_value=8)
+
+        with (
+            patch("src.tasks.onetime.home_dining_task.BuildingNavigator", return_value=nav),
+            self.assertRaisesRegex(RuntimeError, "unexpected boom"),
+        ):
+            task.make_bobo()
+
+        nav.close.assert_called_once_with()
+        nav.leave_list.assert_called_once_with()
+
+    def test_make_bobo_open_panel_midway_failure_still_attempts_detail_and_list_cleanup(self):
+        task = self.task
+        nav = Mock()
+        task._open_available_cooking_panel = Mock(side_effect=WaitFailedException("open failed"))
+
+        with patch("src.tasks.onetime.home_dining_task.BuildingNavigator", return_value=nav):
+            self.assertEqual(task.make_bobo(), 0)
+
+        nav.close.assert_called_once_with()
+        nav.leave_list.assert_called_once_with()
+
+    def test_read_max_quantity_cases_and_recheck_on_one(self):
+        max_center = self.task.box_of_screen(*dining._POT_MAX_BOX).center()
+
+        # 1. 红字缺料返回 0
+        task = task_for_test()
+        panel = Mock()
+        panel.on_recipe.return_value = True
+        panel.has_red_ingredient_count.return_value = True
+        task.loop = Mock(return_value=["f1"])
+        self.assertEqual(task._read_max_quantity(panel, dining._BOBO_RECIPE), 0)
+        task.click.assert_called_once()
+        self.assertEqual(task.click.call_args.args[0].center(), max_center)
+        self.assertEqual(task.click.call_args.kwargs["after_sleep"], 0.35)
+
+        # 2. 首击延迟仍显示默认 1，补点 MAX 后读到真实数量 42
+        task = task_for_test()
+        panel = Mock()
+        panel.on_recipe.return_value = True
+        panel.has_red_ingredient_count.return_value = False
+        panel._quantity.side_effect = [1, 1, 42, 42]
+        task.loop = Mock(return_value=["f1", "f2", "f3", "f4"])
+        self.assertEqual(task._read_max_quantity(panel, dining._BOBO_RECIPE), 42)
+        self.assertEqual(task.click.call_count, 2)
+        self.assertTrue(all(c.kwargs["after_sleep"] == 0.35 for c in task.click.call_args_list))
+
+        # 3. 真实仅能做 1 个，复核后仍为 1
+        task = task_for_test()
+        panel = Mock()
+        panel.on_recipe.return_value = True
+        panel.has_red_ingredient_count.return_value = False
+        panel._quantity.side_effect = [1, 1, 1, 1]
+        task.loop = Mock(return_value=["f1", "f2", "f3", "f4"])
+        self.assertEqual(task._read_max_quantity(panel, dining._BOBO_RECIPE), 1)
+        self.assertEqual(task.click.call_count, 2)
+
+        # 4. 不可读超时返回 None
+        task = task_for_test()
+        panel = Mock()
+        panel.on_recipe.return_value = True
+        panel.has_red_ingredient_count.return_value = False
+        panel._quantity.return_value = None
+        task.loop = Mock(return_value=["f1", "f2"])
+        self.assertIsNone(task._read_max_quantity(panel, dining._BOBO_RECIPE))
+
+    def test_read_max_quantity_works_with_real_production_panel(self):
+        task = task_for_test()
+        frame = np.zeros((1080, 1920, 3), dtype=np.uint8)
+        nav = BuildingNavigator(task)
+        panel = ProductionPanel(nav, HomeBuilding.COOKING_POT)
+        panel.on_recipe = Mock(return_value=True)
+        panel.has_red_ingredient_count = Mock(return_value=False)
+        task.ocr = Mock(return_value=[Box(1450, 820, 40, 24, name="42")])
+        task.loop = Mock(return_value=[frame, frame])
+
+        self.assertEqual(task._read_max_quantity(panel, dining._BOBO_RECIPE), 42)
+        self.assertEqual(task.click.call_count, 1)
+        self.assertEqual(task.click.call_args.kwargs["after_sleep"], 0.35)
+
     def test_open_available_cooking_panel_skips_full_queue_and_uses_next_building(self):
         task = self.task
         nav = Mock(MAX_SCROLLS=2)
@@ -576,13 +686,13 @@ class TestDiningAutoCook(unittest.TestCase):
         task = self.task
         panel = Mock()
         panel.on_building.return_value = True
-        panel.slot_progress.side_effect = [("10", 42), ("42", 42)]
         panel.slot_quantity.return_value = 42
         task.find_one = Mock(side_effect=[None, Box(420, 620, 30, 30)])
         task.loop = Mock(return_value=["frame1", "frame2"])
         started = StartedBatch(slot=1, quantity=42, started=0.0)
 
         self.assertTrue(task._wait_batch_complete(panel, started, dining._BOBO_RECIPE))
+        panel.slot_progress.assert_not_called()
         self.assertEqual(dining._BOBO_RECIPE.seconds, 10)
         task.loop.assert_called_once_with(42 * 10 + dining._QUEUE_WAIT_BUFFER_SECONDS, raise_if_time_out=False)
 

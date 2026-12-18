@@ -59,6 +59,10 @@ _COLLECT_ALL_BOX = (0.030, 0.785, 0.072, 0.875)
 _QUEUE_WAIT_BUFFER_SECONDS = 30
 
 
+class _BuildingExitFailed(WaitFailedException):
+    """离开建筑详情或建筑管理列表失败，不能继续假设处于可导航页面。"""
+
+
 def normalize_text(text: str) -> str:
     """OCR 文本归一化：全角转半角并去掉空白。"""
     return "".join(unicodedata.normalize("NFKC", text or "").split())
@@ -140,13 +144,15 @@ class HomeDiningTask(BaseGameTask):
 
     def _matches_bobo_icon(self, frame, box) -> bool:
         """核验食物卡图标为小份波波饼（tex_icon_item_dishes901.webp），拒绝其他高饱腹度料理。"""
-        if not isinstance(frame, np.ndarray) or frame.ndim != 3:
+        if not isinstance(frame, np.ndarray) or frame.ndim != 3 or frame.shape[2] < 3:
             return False
         height, width = frame.shape[:2]
         if height <= 0 or width <= 0 or self.width <= 0:
             return False
         ref_x = box.center()[0] * 1920 / self.width
         radius = round((_CARD_ICON_SIZE // 2 + 8) * height / 1080)
+        if radius <= 0:
+            return False
         cx = round(ref_x * width / 1920)
         cy = round(_CARD_ICON_Y * height / 1080)
         if cx - radius < 0 or cy - radius < 0 or cx + radius > width or cy + radius > height:
@@ -291,11 +297,13 @@ class HomeDiningTask(BaseGameTask):
             return None
 
     def _read_max_quantity(self, panel: ProductionPanel, recipe: HomeRecipe) -> int | None:
-        """点击 MAX 后连续两帧核对稳定数量；红字缺料返回 0，不可读返回 None。"""
-        if self.click(self.box_of_screen(*_POT_MAX_BOX)) is False:
+        """点击 MAX 后连续两帧核对稳定数量；首次稳定为 1 时补点一次 MAX 复核。红字缺料返回 0，不可读返回 None。"""
+        max_box = self.box_of_screen(*_POT_MAX_BOX)
+        if self.click(max_box, after_sleep=0.35) is False:
             return None
         previous: int | None = None
-        for frame in self.loop(4, raise_if_time_out=False):
+        rechecked_one = False
+        for frame in self.loop(5, raise_if_time_out=False):
             if frame is None or not panel.on_recipe(frame, recipe):
                 previous = None
                 continue
@@ -303,6 +311,12 @@ class HomeDiningTask(BaseGameTask):
                 return 0
             quantity = panel._quantity(frame)
             if quantity is not None and quantity == previous:
+                if quantity == 1 and not rechecked_one:
+                    rechecked_one = True
+                    previous = None
+                    if self.click(max_box, after_sleep=0.35) is False:
+                        return None
+                    continue
                 return quantity
             previous = quantity
             self.sleep(0.15)
@@ -325,15 +339,6 @@ class HomeDiningTask(BaseGameTask):
                 and panel.slot_quantity(frame, index) == started.quantity
             ):
                 return True
-            progress = panel.slot_progress(frame, index)
-            if (
-                progress is not None
-                and progress[1] == started.quantity
-                and progress[0].isdecimal()
-                and int(progress[0]) < started.quantity
-            ):
-                self.sleep(1.0)
-                continue
             self.sleep(1.0)
         return False
 
@@ -377,12 +382,25 @@ class HomeDiningTask(BaseGameTask):
             self.sleep(0.1)
         raise WaitFailedException("一键收取后未能清理弹窗并返回建筑管理列表")
 
+    def _exit_building_ui(self, nav: BuildingNavigator, *, may_be_in_detail: bool, in_list: bool) -> None:
+        """确认离开建筑详情与建筑管理列表；任一步失败则抛出 _BuildingExitFailed。"""
+        if may_be_in_detail:
+            try:
+                nav.close()
+            except WaitFailedException as exc:
+                raise _BuildingExitFailed(f"未能关闭建筑详情页：{exc}") from exc
+        if in_list:
+            try:
+                nav.leave_list()
+            except WaitFailedException as exc:
+                raise _BuildingExitFailed(f"未能退出建筑管理列表：{exc}") from exc
+
     def make_bobo(self) -> int:
         """用烹饪锅/料理铺把现有金麦做成小份波波饼并收取，返回确认完工并收取的数量。"""
         recipe = _BOBO_RECIPE
         nav = BuildingNavigator(self)
         in_list = False
-        in_detail = False
+        may_be_in_detail = False
         cleanup = True
         try:
             try:
@@ -391,15 +409,18 @@ class HomeDiningTask(BaseGameTask):
                 self.logger.warning("自动做波波饼：未能打开建筑管理，跳过")
                 return 0
             in_list = True
+            may_be_in_detail = True
             try:
                 opened = self._open_available_cooking_panel(nav, recipe.buildings)
             except WaitFailedException:
                 opened = None
+            else:
+                if opened is None:
+                    may_be_in_detail = False
             if opened is None:
                 self.logger.warning("自动做波波饼：未找到有空闲槽位的烹饪建筑，跳过")
                 return 0
             panel, detail_frame, free = opened
-            in_detail = True
 
             recipe_frame = self._select_bobo_recipe(panel, detail_frame, recipe)
             if recipe_frame is None:
@@ -430,33 +451,31 @@ class HomeDiningTask(BaseGameTask):
                 self.logger.warning(f"自动做波波饼：等待 {started.quantity} 个波波饼完工超时，跳过一键收取")
                 return 0
 
-            nav.close()
-            in_detail = False
+            self._exit_building_ui(nav, may_be_in_detail=True, in_list=False)
+            may_be_in_detail = False
             collected = self._collect_from_building_list(nav)
-            nav.leave_list()
+            self._exit_building_ui(nav, may_be_in_detail=False, in_list=True)
             in_list = False
             if collected:
                 self.logger.info(f"自动做波波饼：已确认完工并收取 {started.quantity} 个小份波波饼")
                 return started.quantity
             self.logger.warning("自动做波波饼：一键收取未确认收获弹窗，跳过记数")
             return 0
-        except Exception:
+        except (TaskDisabledException, _BuildingExitFailed):
             cleanup = False
             raise
         finally:
-            if cleanup:
-                if in_detail:
-                    nav.close()
-                    in_detail = False
-                if in_list:
-                    nav.leave_list()
-                    in_list = False
+            if cleanup and (may_be_in_detail or in_list):
+                self._exit_building_ui(nav, may_be_in_detail=may_be_in_detail, in_list=in_list)
 
     def run(self):
         if self._sub_task_cfg("自动做波波饼") is True:
             try:
                 self.make_bobo()
             except TaskDisabledException:
+                raise
+            except _BuildingExitFailed as exc:
+                self.logger.error(f"自动做波波饼未能退出建筑界面，停止补餐桌：{exc}")
                 raise
             except Exception as exc:
                 self.logger.warning(f"自动做波波饼失败，继续补餐桌：{exc}")

@@ -1,0 +1,138 @@
+{
+  "一键日常": {
+    "zh_TW": "一鍵日常",
+    "ja_JP": "デイリー一括実行"
+  },
+  "中断时的任务:": {
+    "zh_TW": "中斷時的任務:",
+    "en_US": "Task at interruption:",
+    "ja_JP": "中断時のタスク:",
+    "ko_KR": "중단 시 작업:"
+  },
+  "任务结束后将执行情况写入 {folder}": {
+    "zh_TW": "任務結束後會將執行結果寫入 {folder}",
+    "en_US": "Write the task report to {folder} when finished.",
+    "ja_JP": "タスクの終了時に実行結果を {folder} に保存します。",
+    "ko_KR": "작업이 끝나면 실행 결과를 {folder}에 저장합니다."
+  },
+  "使用游戏内自动战斗": {
+    "zh_TW": "使用遊戲內自動戰鬥",
+    "en_US": "Use in-game auto-battle",
+    "ja_JP": "ゲーム内の自動戦闘を使用",
+    "ko_KR": "게임 내 자동 전투 사용"
+  },
+  "关闭时由脚本战斗，通关后开启游戏内自动战斗领取奖励。": {
+    "zh_TW": "關閉時由腳本戰鬥，通關後開啟遊戲內自動戰鬥領取獎勵。",
+    "en_US": "When this is off, the script fights and then turns on in-game auto-battle to collect the rewards.",
+    "ja_JP": "オフの場合はスクリプトで戦闘し、クリア後にゲーム内の自動戦闘をオンにして報酬を受け取ります。",
+    "ko_KR": "이 옵션을 끄면 스크립트가 전투를 진행하고, 클리어 후 게임 내 자동 전투를 켜서 보상을 수령합니다."
+  },
+  "已中止": {
+    "zh_TW": "已中止",
+    "en_US": "Stopped",
+    "ja_JP": "中止",
+    "ko_KR": "중단됨"
+  },
+  "已中止任务:": {
+    "zh_TW": "已中止任務:",
+    "en_US": "Stopped tasks:",
+    "ja_JP": "中止したタスク:",
+    "ko_KR": "중단된 작업:"
+  },
+  "已中止的任务列表": {
+    "zh_TW": "已中止的任務清單",
+    "en_US": "Stopped tasks",
+    "ja_JP": "中止したタスク一覧",
+    "ko_KR": "중단된 작업 목록"
+  },
+  "当前中止的任务": {
+    "zh_TW": "目前中止的任務",
+    "en_US": "Task stopped",
+    "ja_JP": "中止したタスク",
+    "ko_KR": "중단된 작업"
+  },
+  "执行委托每日：消耗体力刷选定的每日委托（需先解锁自动战斗）": {
+    "zh_TW": "執行每日委託：消耗體力重複挑戰選定的關卡（需先解鎖自動戰鬥）",
+    "en_US": "Run commission daily: spend power to farm the selected daily commission (auto-combat must be unlocked first)",
+    "ja_JP": "体力を消費して選択したデイリー依頼を周回します（オートバトルの解放が必要です）。",
+    "ko_KR": "의뢰 데일리 실행: 체력을 소모하여 선택한 일일 의뢰를 반복 (자동 전투를 먼저 해제해야 함)"
+  },
+  "执行每日收菜：邮件、惊喜盒子、日常/周常活跃、大月卡": {
+    "zh_TW": "執行每日收菜：郵件、驚喜盒子、日常/週常活躍、大月卡",
+    "en_US": "Run daily claim: mail, surprise box, daily/weekly activity, monthly card",
+    "ja_JP": "デイリー報酬受け取りを実行：メール、サプライズボックス、デイリー/ウィークリー活躍度、月間カード",
+    "ko_KR": "일일 보상 수령 실행: 우편, 서프라이즈 상자, 일일/주간 활동도, 월간 카드"
+  },
+  "按顺序领取邮件、每日惊喜盒子、日常活跃、周常活跃、大月卡任务、大月卡奖励。": {
+    "zh_TW": "依序領取郵件、每日驚喜盒、日常活躍、每週活躍、大月卡任務及大月卡獎勵。",
+    "ja_JP": "メール、デイリーサプライズボックス、デイリーとウィークリーの活躍度報酬、月間カードのミッション報酬と特典を順に受け取ります。"
+  },
+  "收菜并领取已孵化的奇波。可在「家园每日」中开启自动孵蛋、自动买种子和自动添加种子。": {
+    "zh_TW": "收菜並領取已孵化的奇波。可在「家園每日」中開啟自動孵蛋、自動買種子和自動新增種子。",
+    "en_US": "Harvest crops and collect hatched Kibo. You can enable automatic egg hatching, seed purchases and seed storage in Home Daily.",
+    "ja_JP": "収穫して孵化したキボを受け取ります。「農園デイリー」で卵の自動孵化、種の自動購入と自動追加を有効にできます。",
+    "ko_KR": "수확하고 부화한 키보를 받습니다. 홈 일일 설정에서 알 자동 부화, 씨앗 자동 구매 및 자동 추가를 켤 수 있습니다."
+  },
+  "日常任务编排：多账户 + 任务清单 + 汇总报告": {
+    "zh_TW": "安排多個帳號依任務清單執行日常任務，並產生彙總報告。",
+    "ja_JP": "複数のアカウントでデイリータスクを順番に実行し、結果をレポートにまとめます。"
+  },
+  "未处理任务:": {
+    "zh_TW": "未處理任務:",
+    "en_US": "Unprocessed tasks:",
+    "ja_JP": "未処理のタスク:",
+    "ko_KR": "미처리 작업:"
+  },
+  "未知": {
+    "zh_TW": "未知",
+    "en_US": "Unknown",
+    "ja_JP": "不明",
+    "ko_KR": "알 수 없음"
+  },
+  "未能确认活动入口、关卡或体力，已停止委托。": {
+    "zh_TW": "無法確認活動入口、關卡或體力，已停止委託。",
+    "en_US": "Commission stopped. Could not confirm the event, stage, or stamina.",
+    "ja_JP": "イベントの入口、ステージ、またはスタミナを確認できなかったため、依頼を停止しました。",
+    "ko_KR": "이벤트 입구, 스테이지 또는 스태미나를 확인할 수 없어 의뢰를 중지했습니다."
+  },
+  "每日收菜": {
+    "zh_TW": "每日收菜",
+    "en_US": "Daily Claim",
+    "ja_JP": "デイリー報酬受け取り",
+    "ko_KR": "일일 보상 수령"
+  },
+  "活动委托会挑战游戏中当前选中的关卡，请先三星通关。": {
+    "zh_TW": "活動委託會挑戰遊戲中目前選取的關卡，請先以三星通關。",
+    "en_US": "Event commissions use the stage selected in the game. Clear it with three stars first.",
+    "ja_JP": "イベント依頼ではゲーム内で選択中のステージに挑戦します。事前に星3でクリアしてください。",
+    "ko_KR": "이벤트 의뢰는 게임에서 현재 선택한 스테이지에 도전합니다. 먼저 별 3개로 클리어하세요."
+  },
+  "清单任务总数: {total} | 成功: {success} | 失败: {failed} | 已中止: {aborted} | 跳过: {skipped} | 未处理: {pending}": {
+    "zh_TW": "清單任務總數: {total} | 成功: {success} | 失敗: {failed} | 已中止: {aborted} | 略過: {skipped} | 未處理: {pending}",
+    "en_US": "Planned tasks: {total} | Succeeded: {success} | Failed: {failed} | Stopped: {aborted} | Skipped: {skipped} | Unprocessed: {pending}",
+    "ja_JP": "予定タスク数: {total} | 成功: {success} | 失敗: {failed} | 中止: {aborted} | スキップ: {skipped} | 未処理: {pending}",
+    "ko_KR": "계획된 작업 수: {total} | 성공: {success} | 실패: {failed} | 중단: {aborted} | 건너뜀: {skipped} | 미처리: {pending}"
+  },
+  "生成汇总后自动用系统默认程序打开它": {
+    "zh_TW": "產生彙總檔案後，自動使用系統預設程式開啟。",
+    "ja_JP": "レポートを作成したら、既定のアプリで自動的に開きます。"
+  },
+  "生成汇总文件": {
+    "zh_TW": "產生彙總檔案",
+    "ja_JP": "レポートを作成"
+  },
+  "自动打开汇总文件": {
+    "zh_TW": "自動開啟彙總檔案",
+    "ja_JP": "レポートを自動で開く"
+  },
+  "请先解锁该关的自动战斗。出现开箱弹窗时，按当前体力选择可领取的最高倍数，最多 3 倍。": {
+    "zh_TW": "請先解鎖該關卡的自動戰鬥。出現開箱視窗時，依目前體力選擇可領取的最高倍數，最多 3 倍。",
+    "en_US": "Unlock auto-battle for this stage first. When the chest dialog appears, the script selects the highest reward multiplier your current stamina allows, up to 3×.",
+    "ja_JP": "先にこのステージの自動戦闘を解放してください。宝箱の受け取り画面では、現在のスタミナで選べる最大倍率（最大3倍）で報酬を受け取ります。",
+    "ko_KR": "먼저 해당 스테이지의 자동 전투를 해금하세요. 보물 상자 창이 나타나면 현재 스태미나로 받을 수 있는 가장 높은 배율(최대 3배)로 보상을 받습니다."
+  },
+  "选择委托": {
+    "zh_TW": "選擇委託",
+    "ja_JP": "依頼を選択"
+  }
+}

@@ -228,6 +228,9 @@ jobs:
         run: |
           uv run --locked --no-sync python -m ok.update.inline_ok_requirements --tag "$env:RELEASE_TAG"
 
+      - name: Validate and compile i18n catalogs
+        run: uv run --locked --no-sync python tools/i18n.py compile --strict-format
+
       - name: Sync Repositories
         id: sync
         uses: ok-oldking/partial-sync-repo@master
@@ -292,6 +295,9 @@ jobs:
         run: |
           uv run --locked --no-sync python -m ok.update.inline_ok_requirements --tag "$env:RELEASE_TAG"
 
+      - name: Validate and compile i18n catalogs
+        run: uv run --locked --no-sync python tools/i18n.py compile --strict-format
+
       - name: Install dependencies
         run: |
           pip install --no-deps -r requirements.txt
@@ -345,6 +351,28 @@ jobs:
             try {
               foreach ($entry in 'ok-ap.exe', 'ok-ap.cmd', 'ok-ap-updater.cmd', 'data/apps/ok-ap/pyappify-package.json') {
                 if (!$archive.GetEntry("ok-ap/$entry").Length) { throw "Missing ok-ap/$entry in $($zip.Name)" }
+              }
+              $locales = 'zh_CN', 'zh_TW', 'en_US', 'ja_JP', 'ko_KR'
+              foreach ($entry in $archive.Entries) {
+                if ($entry.FullName -match '^ok-ap/data/apps/ok-ap/(?:working/)?i18n/([^/]+)/LC_MESSAGES/ok\.mo$' -and
+                    $Matches[1] -cnotin $locales) {
+                  throw "Unexpected i18n catalog in $($zip.Name): $($entry.FullName)"
+                }
+              }
+              foreach ($locale in $locales) {
+                $moCandidates = @(
+                  "ok-ap/data/apps/ok-ap/working/i18n/$locale/LC_MESSAGES/ok.mo",
+                  "ok-ap/data/apps/ok-ap/i18n/$locale/LC_MESSAGES/ok.mo"
+                )
+                $moFound = $false
+                foreach ($candidate in $moCandidates) {
+                  $moEntry = $archive.GetEntry($candidate)
+                  if ($moEntry -and $moEntry.Length -gt 0) {
+                    $moFound = $true
+                    break
+                  }
+                }
+                if (!$moFound) { throw "Missing compiled i18n catalog for $locale in $($zip.Name)" }
               }
             } finally {
               $archive.Dispose()

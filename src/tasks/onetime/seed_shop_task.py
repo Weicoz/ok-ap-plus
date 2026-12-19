@@ -9,6 +9,7 @@ from src.data.feature_list import FeatureList as F
 from src.data.page import page_claim_popup
 from src.icons import Icons
 from src.image import seed_shop as shop
+from src.image.raid_notice import raid_notice_visible
 from src.image.stability import hamming_distance, perceptual_hash
 from src.interaction.key import hold_key
 
@@ -32,6 +33,7 @@ class SeedShopTask(BaseGameTask):
     uses_home = True
     sub_task_config_name = "SeedShopTask"
     sub_task_default_config = dict.fromkeys(SEEDS, False)
+    NOTICE_GRACE_SECONDS = 90
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
@@ -148,22 +150,46 @@ class SeedShopTask(BaseGameTask):
             if self.find_one(F.seed_shop_selected, box=shop.selection_box(frame, slot), frame=frame, threshold=0.85)
         }
 
+    def _batch_frames(self, time_out):
+        """通知会遮住第二排的图标和限购条。只在小铺内为遮挡留出额外时间。"""
+        deadline = self.active_time() + time_out
+        waiting = False
+        for frame in self.loop(time_out=time_out + self.NOTICE_GRACE_SECONDS, raise_if_time_out=False):
+            now = self.active_time()
+            if now >= deadline:
+                return
+            if frame is None or self.is_loading_screen(frame):
+                yield None, now, False
+                continue
+            blocked = raid_notice_visible(frame) and self._shop_visible(frame)
+            if blocked:
+                if not waiting:
+                    self.logger.info("自动买种子：危机讨伐通知遮住商品，等待通知消失后重新核对")
+                deadline = now + time_out
+            waiting = blocked
+            # 保留原帧，付款后即使通知还在也要优先识别到账弹窗。
+            yield frame, now, blocked
+            if blocked:
+                self.sleep(0.2)
+        if waiting:
+            self.logger.warning("自动买种子：危机讨伐通知持续遮挡商品，等待超时")
+
     def _prepare_batch(self):
         previous = None
         retry_at = 0.0
-        error = WaitFailedException(self.tr("未能打开小铺或开启批量购买。"))
-        for frame in self.loop(time_out=15, raise_if_time_out=error):
-            if frame is None or not self._shop_visible(frame):
+        for frame, now, blocked in self._batch_frames(15):
+            if frame is None or blocked or not self._shop_visible(frame):
                 previous = None
                 continue
             enabled = shop.batch_enabled(frame)
             if enabled is None:
+                previous = None
                 continue
             if self._buy_button(frame) or self._quantity_control(frame) or self._selected(frame):
                 raise WaitFailedException(self.tr("小铺已有待购买商品，请清空后重试。"))
             if not enabled:
                 previous = None
-                if self.active_time() >= retry_at:
+                if now >= retry_at:
                     self.click(shop.region(frame, 634, 990, 698, 1014))
                     retry_at = self.active_time() + 0.8
                 continue
@@ -179,6 +205,7 @@ class SeedShopTask(BaseGameTask):
                 return stock
             previous = current
             self.sleep(0.3)
+        raise WaitFailedException(self.tr("未能打开小铺或开启批量购买。"))
 
     def _read_stock(self, frame):
         """逐格识别有每日限购条的商品。仍有未识别或重复的卡片时等待下一帧。"""
@@ -212,17 +239,15 @@ class SeedShopTask(BaseGameTask):
         )
 
     def _add_seed(self, slot, name, cart):
-        error = WaitFailedException(self.tr("无法核对商品或最大数量，已停止购买。"))
         retry_at = 0.0
         pressed_max = False
         selected_card = False
-        for frame in self.loop(time_out=10, raise_if_time_out=error):
-            if frame is None or not self._shop_visible(frame) or shop.batch_enabled(frame) is not True:
+        for frame, now, blocked in self._batch_frames(10):
+            if frame is None or blocked or not self._shop_visible(frame) or shop.batch_enabled(frame) is not True:
                 continue
             selected = self._selected(frame)
             if not (card := self._matches_seed(frame, slot, name)):
                 continue
-            now = self.active_time()
             if selected == set(cart) and not pressed_max:
                 if now >= retry_at and self._cart_matches(frame, cart):
                     if self.click(card) is not False:
@@ -240,28 +265,35 @@ class SeedShopTask(BaseGameTask):
             if shop.at_maximum(frame) and (mark := shop.quantity_mark(frame, slot)) is not None:
                 cart[slot] = (name, mark)
                 return
+        raise WaitFailedException(self.tr("无法核对商品或最大数量，已停止购买。"))
 
     def _checkout(self, cart):
         submitted = False
-        changed = False
+        receipt_only = False
         retry_at = 0.0
-        error = WaitFailedException(self.tr("已点击购买但未确认到账，请检查背包后再运行。"))
-        for frame in self.loop(time_out=15, raise_if_time_out=error):
-            if frame is None:
-                continue
-            if submitted and self._ui_page_appear_in_frame(page_claim_popup, frame):
+        for frame, now, blocked in self._batch_frames(15):
+            if submitted and frame is not None and self._ui_page_appear_in_frame(page_claim_popup, frame):
                 self.info_set(self.tr("已购买种子"), ", ".join(self.tr(name) for name, _ in cart.values()))
                 return
+            if receipt_only:
+                continue
+            if frame is None or blocked:
+                # 通知可能掩盖已扣款后的商品变化。提交过就只核验到账，不再补点。
+                receipt_only = submitted
+                continue
             # 只购买本次勾选的每日限购商品。任一数量、选中标记、上限或按钮发生变化即停止重发。
             if not cart or not self._cart_matches(frame, cart) or not shop.at_maximum(frame):
                 if not submitted:
-                    raise WaitFailedException(self.tr("结算前商品或数量发生变化，已取消付款。"))
-                changed = True
+                    break
+                receipt_only = True
                 continue
-            if not changed and self.active_time() >= retry_at:
+            if now >= retry_at:
                 if self.click(self._buy_button(frame)) is not False:
                     submitted = True
                 retry_at = self.active_time() + 2
+        if not submitted:
+            raise WaitFailedException(self.tr("结算前商品或数量发生变化，已取消付款。"))
+        raise WaitFailedException(self.tr("已点击购买但未确认到账，请检查背包后再运行。"))
 
     def run(self):
         requested = self._requested()

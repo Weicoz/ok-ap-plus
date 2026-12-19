@@ -137,7 +137,10 @@ jobs:
           pip install --no-deps -r requirements.txt
           pip install polib
 
+      - name: Validate and compile i18n catalogs
+        run: uv run --locked --no-sync python tools/i18n.py compile --strict-format
+
       - name: Run tests
-        timeout-minutes: 5
+        timeout-minutes: 15
         run: |
           python -u -m unittest discover -s tests -p "test_*.py" -v

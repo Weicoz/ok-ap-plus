@@ -1,5 +1,8 @@
 from __future__ import annotations
 
+from collections.abc import Callable
+
+import numpy as np
 from ok import Logger, WaitFailedException
 
 from src.core.base_mixin._typing import TaskMixinBase
@@ -85,6 +88,8 @@ class UIMixin(TaskMixinBase):
         time_out: float = 30.0,
         interval: float | None = None,
         page_not_found_tolerance: float = 3.0,
+        *,
+        on_unknown: Callable[[TaskMixinBase, np.ndarray], bool] | None = None,
     ) -> bool:
         """通过 BFS 路由拓扑导航前往目标页面。
 
@@ -94,6 +99,7 @@ class UIMixin(TaskMixinBase):
             interval: 页面切换动作后的防抖等待时间（秒），默认为 1.5。
             page_not_found_tolerance: 连续无法识别当前所在页面的最大容忍时间（秒）。
                 加载帧会重置此计时。超时仍未匹配任何页面时抛出 PageNotFoundError。
+            on_unknown: 页面图未命中时检查本帧。仅在识别并处理了界面时返回 True。
 
         Returns:
             bool: 是否成功到达目标页面。
@@ -111,6 +117,7 @@ class UIMixin(TaskMixinBase):
 
         logger.info(f"UI goto destination: {dest_page}")
         page_not_found_time = None
+        next_input = 0.0
         settling_login = dest_page is page_main and not self._logged_in
         main_since = None
         last_main = 0.0
@@ -149,7 +156,16 @@ class UIMixin(TaskMixinBase):
                     now = self.active_time()
                     if page_not_found_time is None:
                         page_not_found_time = now
-                    elif now - page_not_found_time > page_not_found_tolerance:
+                    # 等转场过去再查退出入口。每次都复查目标和弹窗，节流只限制输入。
+                    elif (
+                        on_unknown is not None
+                        and now >= max(next_input, page_not_found_time + 0.3)
+                        and on_unknown(self, frame)
+                    ):
+                        page_not_found_time = None
+                        next_input = self.active_time() + max(interval, 0.5)
+                        continue
+                    if now - page_not_found_time > page_not_found_tolerance:
                         raise PageNotFoundError("Unknown page.")
                     self.sleep(0.1)
                     continue
@@ -173,12 +189,17 @@ class UIMixin(TaskMixinBase):
                 if current_page in (page_login, page_small_month_card):
                     self._logged_in = False
                     settling_login = True
+                if self.active_time() < next_input:
+                    self.sleep(0.1)
+                    continue
                 next_page = current_page.parent
                 if next_page is not None:
                     button = current_page.links.get(next_page)
                     logger.info(f"Page switch: {current_page} -> {next_page} via {button}")
                     self._ui_execute_action(button)
-                    if interval > 0:
+                    if on_unknown is not None:
+                        next_input = self.active_time() + max(interval, 0.5)
+                    elif interval > 0:
                         self.sleep(interval)
 
             # 超时检测

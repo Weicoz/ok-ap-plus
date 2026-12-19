@@ -363,13 +363,14 @@ class TestMapDecisions(unittest.TestCase):
             "Not yet unlocked",
             "未解放",
             "解放されていません",
-            "Zona bloqueada",
+            "地圖未解鎖",
+            "미해금",
         ):
             self.assertTrue(
                 any(pattern in message if isinstance(pattern, str) else pattern.search(message) for pattern in matches),
                 message,
             )
-        for message in ("地图已解锁", "Map unlocked", "解放されています", "Desbloqueado"):
+        for message in ("地图已解锁", "Map unlocked", "解放されています", "地圖已解鎖", "해금"):
             self.assertFalse(
                 any(pattern in message if isinstance(pattern, str) else pattern.search(message) for pattern in matches),
                 message,

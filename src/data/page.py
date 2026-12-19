@@ -269,6 +269,13 @@ page_home_seed_storage = Page(FeatureList.home_seed_storage).link(_send_key("esc
 page_home_restaurant = Page(FeatureList.home_restaurant_check, check_kwargs={"use_gray_scale": True})
 page_home.link(_click_box(0.7229, 0.8731, 0.7510, 0.9083), page_home_restaurant, back_button=_send_key("esc"))
 
+# 建筑只能由业务按目标选入，导航只负责逐层退出。队列折角在详情页位置固定，
+# 扩大搜索范围会误匹配商店、邮件等页面的卡片边缘。
+page_home_buildings = Page(FeatureList.home_building_check).link(_send_key("esc"), page_home)
+page_home_building_detail = Page(FeatureList.home_production_queue, check_kwargs={"threshold": 0.94}).link(
+    _send_key("esc"), page_home_buildings
+)
+
 # page_home_order
 page_home_order = Page(FeatureList.home_order_sell)
 page_home.link(_click_box(0.7917, 0.8769, 0.8130, 0.9120), page_home_order, back_button=_send_key("esc"))
@@ -320,7 +327,11 @@ page_main.link(_send_key("f2"), page_big_month_card, _send_key("esc"))
 
 # login
 _click_bottom_blank = _click_box(0.4786, 0.8722, 0.5245, 0.9120)
-page_login = Page(FeatureList.login_out).link(_click_bottom_blank, page_main)
+page_login = Page(
+    FeatureList.login_setting,
+    check_kwargs={"mask_function": make_hsv_isolator(HSVRange.WHITE, invert=False), "threshold": 0.65},
+    relative_box=(0.92, 0.35, 0.99, 0.85),
+).link(_click_bottom_blank, page_main)
 page_claim_popup = Page(FeatureList.claim_popup, check_kwargs={"threshold": 0.97}).link(_click_bottom_blank, page_main)
 page_small_month_card = Page(FeatureList.small_month_card).link(_click_bottom_blank, page_claim_popup)
 

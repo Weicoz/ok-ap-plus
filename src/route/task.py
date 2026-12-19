@@ -18,6 +18,7 @@ from src.route.base_scheduler import BaseScheduler, RoutePause
 from src.route.default_meta import META
 from src.route.navigation import RouteNavigationError, RouteNavigationMixin
 from src.route.registry import route_scheduler
+from src.route.shiny_alert import ShinyAlert
 from src.route.store import POINT_RADIUS, Route, RouteStore, route_store
 from src.workshop.store import execution_path, managed
 
@@ -155,6 +156,11 @@ class BaseRouteTask(RouteNavigationMixin, BaseGameTask):
             yield
         except RoutePause as exc:
             self.executor.pause()
+            if isinstance(exc, ShinyAlert):
+                try:
+                    exc.save_notification()
+                except Exception:
+                    self.logger.exception("Could not save shiny notification")
             self.log_info(str(exc), notify=True, images=exc.notification_frame)
             raise
         finally:

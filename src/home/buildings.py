@@ -11,11 +11,18 @@ from src.data.home_buildings import HomeBuilding
 from src.data.home_orders import CRAFTS_BY_BUILDING
 from src.data.page import page_home
 from src.image.home_buildings import BUILDING_GRID, building_grid_clear, find_building_cards, matches_building_detail
-from src.image.stability import hamming_distance, perceptual_hash
+from src.image.stability import RegionSettle, changed_pixel_ratio, stability_sample
 
 
 class BuildingNavigator:
     MAX_SCROLLS: Final = 5
+    SCROLL_AFTER_SLEEP: Final = 0.0
+    SCROLL_SETTLE_SECONDS: Final = 0.18
+    SCROLL_MIN_WAIT: Final = 0.36
+    SCROLL_SETTLE_POLL: Final = 0.05
+    SCROLL_SETTLE_MAX_RATIO: Final = 0.05
+    SCROLL_MOVED_MIN_RATIO: Final = 0.08
+    SCROLL_BOUNCE_MIN_RATIO: Final = 0.12
 
     def __init__(self, task: BaseGameTask):
         self.task = task
@@ -120,22 +127,41 @@ class BuildingNavigator:
         raise WaitFailedException("Building Management did not appear")
 
     def scroll(self, *, down: bool) -> bool:
-        """滚动两行。持续多次看到原页才判断到达边界。"""
+        """滚动两行并等待列表停稳。观测到弹性回弹即确认边界，否则连续三次停回原页判定边界。"""
         before = None
+        settle: RegionSettle | None = None
         attempts = 0
         box = self.task.box_of_screen(*BUILDING_GRID)
-        for frame in self.task.loop(6, raise_if_time_out=False):
+        for frame in self.task.loop(8, raise_if_time_out=False):
             if not self.list_ready(frame):
+                if settle is not None:
+                    settle.reset_baseline()
                 continue
-            current = perceptual_hash(box.crop_frame(frame))
+            sample = stability_sample(box.crop_frame(frame))
+            bounced = False
+            if settle is not None:
+                if not settle.update(sample, self.task.active_time()):
+                    self.task.sleep(self.SCROLL_SETTLE_POLL)
+                    continue
+                bounced = settle.bounced(sample)
+                settle = None
             if before is not None:
-                if hamming_distance(before, current) > 3:
+                if changed_pixel_ratio(before, sample) >= self.SCROLL_MOVED_MIN_RATIO:
                     return False
-                if attempts >= 3:
+                if bounced or attempts >= 3:
                     return True
-            before = current
-            self.task.scroll_relative(0.5, 0.5, -18 if down else 18, after_sleep=0.35)
+            else:
+                before = sample
+            self.task.scroll_relative(0.5, 0.5, -18 if down else 18, after_sleep=self.SCROLL_AFTER_SLEEP)
             attempts += 1
+            settle = RegionSettle(
+                sample,
+                self.task.active_time(),
+                settle_seconds=self.SCROLL_SETTLE_SECONDS,
+                min_wait=self.SCROLL_MIN_WAIT,
+                max_settle_ratio=self.SCROLL_SETTLE_MAX_RATIO,
+                min_bounce_ratio=self.SCROLL_BOUNCE_MIN_RATIO,
+            )
         raise WaitFailedException("Missing building grid after scrolling")
 
     def seek(self, current: int, target: int) -> None:

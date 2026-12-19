@@ -130,9 +130,10 @@ coverage.xml
 .hypothesis/
 .pytest_cache/
 
-# Translations
+# Translations（运行时 i18n/*/LC_MESSAGES/ok.mo 由 i18n_src/*.json 编译生成，不入库）
 *.mo
 *.pot
+/i18n/
 
 # Django stuff:
 *.log

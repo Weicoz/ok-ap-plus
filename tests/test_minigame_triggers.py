@@ -83,6 +83,7 @@ class TestMinigameTriggers(unittest.TestCase):
             self.assertFalse(games.config["祖赞卡之梯"])
             self.assertFalse(games.config["音游"])
             self.assertFalse(games.config["宝箱开锁"])
+            self.assertFalse(games.config["奇波好伙伴"])
             self.assertIn("输入延迟 (ms)", games.config_type["音游"]["sub_configs"][True])
             games.enable()
             games.config["音游"] = True

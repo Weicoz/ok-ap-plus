@@ -26,12 +26,16 @@ import sys
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
+if str(REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(REPO_ROOT))
+
+from src.core.i18n import DEFAULT_LOCALE, SUPPORTED_LOCALES  # noqa: E402
+
 LANG_ROOT = REPO_ROOT / "assets" / "lang"
 TYPED_OUT = REPO_ROOT / "src" / "data" / "lang" / "_lang_typed.py"
 INIT_FILE = REPO_ROOT / "src" / "data" / "lang" / "__init__.py"
 
-BASE_LOCALE = "zh_CN"
-LOCALE_ORDER = ["zh_CN", "zh_TW", "en_US", "ja_JP", "ko_KR", "es_ES"]
+BASE_LOCALE = DEFAULT_LOCALE
 
 
 def pascal_case(name: str) -> str:
@@ -51,12 +55,8 @@ def _pick_value(locale_dict: dict) -> tuple[str, str] | None:
                 return node_type, value
         return None
 
-    ordered = dict.fromkeys([BASE_LOCALE, *LOCALE_ORDER])
-    for loc in ordered:
+    for loc in SUPPORTED_LOCALES:
         if picked := _from_node(locale_dict.get(loc)):
-            return picked
-    for node in locale_dict.values():
-        if picked := _from_node(node):
             return picked
     return None
 

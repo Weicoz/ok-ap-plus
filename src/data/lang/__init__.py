@@ -5,21 +5,12 @@ from pathlib import Path
 
 import json5
 
+from src.core.i18n import SUPPORTED_LOCALES as UI_LOCALES
+
 from ._lang_typed import _LangAccessorTyped
 
-# ============================================================
-# Locale activation config
-# 将 locale 键值设为 True 即可启用该语言，
-# 后续激活只需将对应语言改为 True。
-# ============================================================
-ACTIVE_LOCALES_CONFIG: dict[str, bool] = {
-    "zh_CN": True,
-    "zh_TW": True,
-    "en_US": True,
-    "ja_JP": True,
-    "ko_KR": True,
-    "es_ES": True,
-}
+# OCR 和界面共用语言范围，文本仍由各自的资源提供。
+ACTIVE_LOCALES_CONFIG: dict[str, bool] = dict.fromkeys(UI_LOCALES, True)
 
 
 def _discover_supported_locales() -> tuple[str, ...]:
@@ -198,9 +189,7 @@ class LangAccessor(_LangAccessorTyped):
             if value is None:
                 value = locale_dict.get(fallback_locale)
             if value is None:
-                for _loc, v in locale_dict.items():
-                    value = v
-                    break
+                value = next((locale_dict[loc] for loc in SUPPORTED_LOCALES if loc in locale_dict), None)
             if value is not None:
                 result[key] = value
 

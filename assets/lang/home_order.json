@@ -14,9 +14,6 @@
     },
     "ko_KR": {
       "string": "은찬 별율 나침반"
-    },
-    "es_ES": {
-      "string": "Brújula estelar de Enzan"
     }
   },
   "fertility_compass": {
@@ -34,9 +31,6 @@
     },
     "ko_KR": {
       "string": "풍양 별율 나침반"
-    },
-    "es_ES": {
-      "string": "Brújula estelar de Fengrang"
     }
   }
 }

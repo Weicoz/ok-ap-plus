@@ -4,11 +4,11 @@ from unittest.mock import Mock, call
 
 import cv2
 import numpy as np
-import polib
 from ok import WaitFailedException
 from ok.feature.FeatureSet import FeatureSet
 
 from src.config import config
+from src.core.i18n import ensure_mo_compiled, mo_path_for, read_mo
 from src.data.lang import SUPPORTED_LOCALES, get_lang_accessor
 from src.image import seed_shop as shop
 from src.tasks.onetime.seed_shop_task import SEEDS, SeedShopTask
@@ -40,6 +40,12 @@ class SeedShopTests(unittest.TestCase):
         cls.empty = read_image(ROOT / "ok_templates/seed_shop_list.png")
         cls.batch = read_image(ROOT / "ok_templates/seed_shop_batch.png")
         cls.receipt = paste(np.zeros_like(cls.empty), "receipt", 880, 375)
+        cls.notice = cv2.resize(read_image(ROOT / "tests/fixtures/home_hatch/raid_notice.png"), (423, 159))
+
+    def with_notice(self, frame):
+        covered = frame.copy()
+        covered[504:663, :423] = self.notice
+        return covered
 
     def setUp(self):
         executor = Mock(config=config, locale="en_US", pause_start=None, feature_set=self.features)
@@ -82,10 +88,11 @@ class SeedShopTests(unittest.TestCase):
         self.assertTrue(t.should_ensure_main_on_start())
 
     def test_translated_options(self):
+        ensure_mo_compiled()
         for locale in SUPPORTED_LOCALES:
-            catalog = polib.mofile(str(ROOT / "i18n" / locale / "LC_MESSAGES/ok.mo"))
+            catalog = read_mo(mo_path_for(locale, ROOT / "i18n"))
             for key in (self.task.name, self.task.description, *SEEDS):
-                self.assertTrue(catalog.find(key).msgstr, (locale, key))
+                self.assertTrue(catalog.get(key), (locale, key))
 
     def test_enter_or_reenter_before_moving(self):
         t = self.task
@@ -142,7 +149,6 @@ class SeedShopTests(unittest.TestCase):
             ("Enter your home?", "Leave your home?"),
             ("農園に入りますか", "農園を出ますか"),
             ("홈에 입장", "홈에서 나가기"),
-            ("Entrar en tu hogar", "Salir de tu hogar"),
         ):
             self.frames(leave, "loading", enter, "loading")
             self.assertFalse(t._switch_home())
@@ -270,6 +276,50 @@ class SeedShopTests(unittest.TestCase):
         self.assertEqual(self.task._prepare_batch(), dict(zip(SEEDS, shop.SLOTS, strict=True)))
         self.click.assert_not_called()
 
+    def test_raid_notice_must_clear_before_two_stable_stock_frames(self):
+        # 这条实拍通知能完全盖住两个限购条，读到的其余十格也不能当作完整库存。
+        covered = self.with_notice(self.empty)
+        self.walk_frames(self.empty, *([covered] * 40), self.empty, self.empty)
+        self.assertEqual(self.task._prepare_batch(), dict(zip(SEEDS, shop.SLOTS, strict=True)))
+        self.assertEqual(self.now, 21.5)
+        self.click.assert_not_called()
+
+    def test_notice_never_toggles_batch_and_only_extends_timeout_in_shop(self):
+        off = paste(self.empty.copy(), "reordered", 90, 250)
+        for frame, limit in ((off, 15 + self.task.NOTICE_GRACE_SECONDS), (np.zeros_like(off), 15)):
+            with self.subTest(limit=limit):
+                self.walk_frames(*([self.with_notice(frame)] * (2 * limit)))
+                with self.assertRaises(WaitFailedException):
+                    self.task._prepare_batch()
+                self.assertEqual(self.now, limit)
+                self.click.assert_not_called()
+                self.send_key.assert_not_called()
+
+    def test_raid_notice_during_delayed_selection_never_replays_selected_card(self):
+        # 派派在第三排，通知没有直接盖住它，也不能据此断定其余卡片未选中。
+        selected = self.batch.copy()
+        selected[485:710, 90:265] = self.empty[485:710, 90:265]
+        one = paste(selected.copy(), "quantity_one", 1640, 880)
+        self.walk_frames(
+            self.with_notice(self.empty),
+            *([self.empty] * 5),
+            None,
+            "loading",
+            np.zeros_like(self.empty),
+            *([self.with_notice(one)] * 24),
+            one,
+            self.with_notice(selected),
+            selected,
+        )
+        clicks = []
+        self.click.side_effect = lambda box: clicks.append((self.now, box.center()))
+        cart = {}
+        card = self.task._matches_seed(self.empty, PIE, "派派种子").center()
+        self.task._add_seed(PIE, "派派种子", cart)
+        self.assertEqual(cart[PIE][0], "派派种子")
+        self.assertEqual(clicks, [(1, card), (2, card), (3, card), (17, (1728, 916))])
+        self.assertEqual(self.now, 18)
+
     def test_batch_replay_one_payment_and_receipt(self):
         t = self.task
         t.config.update({"红茄种子": True, "派派种子": True})
@@ -347,11 +397,26 @@ class SeedShopTests(unittest.TestCase):
         self.click.assert_not_called()
 
     def test_dropped_checkout_retries_until_receipt_without_replaying_an_old_cart(self):
-        self.frames(self.batch, self.batch, self.batch, self.receipt, self.batch)
-        self.task.active_time = Mock(side_effect=range(0, 30, 3))
+        self.walk_frames(*([self.batch] * 9), self.receipt, self.batch)
         self.task._checkout(self.cart())
         self.assertEqual(self.click.call_count, 3)
         self.info.assert_called_once()
+
+    def test_checkout_rechecks_cart_after_notice_and_only_waits_for_receipt_if_submitted(self):
+        covered = self.with_notice(self.batch)
+        receipt = paste(covered.copy(), "receipt", 880, 375)
+        self.walk_frames(*([covered] * 34), self.batch, covered, *([self.batch] * 5), receipt)
+        clicks = []
+        self.click.side_effect = lambda box: clicks.append((self.now, box.center()))
+        self.task._checkout(self.cart())
+        self.assertEqual(clicks, [(17.5, (1661, 1006))])
+        self.info.assert_called_once_with("已购买种子", "红茄种子, 派派种子")
+
+    def test_cart_change_behind_notice_cancels_checkout(self):
+        self.frames(self.with_notice(self.batch), self.empty, self.batch)
+        with self.assertRaisesRegex(WaitFailedException, "已取消付款"):
+            self.task._checkout(self.cart())
+        self.click.assert_not_called()
 
     def test_missing_receipt_never_retries_or_reports_success_after_cart_changes(self):
         self.frames(self.batch, self.empty, self.batch)

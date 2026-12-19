@@ -9,7 +9,6 @@ from types import SimpleNamespace
 from unittest.mock import ANY, Mock, call, patch
 
 import cv2
-import polib
 from ok import og
 from ok.core.start_controller import StartController
 from ok.ui.qt.kit.buttons import Button
@@ -17,13 +16,16 @@ from ok.ui.qt.kit.dialogs import Dialog
 from ok.ui.qt.kit.inputs import NumberBox
 from ok.ui.qt.kit.table import Table
 from ok.ui.qt.tasks.tasks_page import task_status, visible_tasks
-from PySide6.QtCore import QCoreApplication, QEvent, Qt
-from PySide6.QtWidgets import QApplication, QLineEdit, QMenu
+from PySide6.QtCore import QCoreApplication, QEvent, QPoint, QRect, Qt
+from PySide6.QtGui import QFocusEvent, QKeyEvent, QPixmap
+from PySide6.QtWidgets import QApplication, QLineEdit, QListView, QMenu
 
 from src.config import config
+from src.core.i18n import ensure_mo_compiled, load_catalogs, mo_path_for, read_mo
 from src.data.home_forging import (
     EQUIPMENT_OPTION_GROUPS,
     EQUIPMENT_OPTION_LABELS,
+    EQUIPMENT_RARITIES,
     EQUIPMENT_SLOTS,
     EQUIPMENT_TARGETS,
     EQUIPMENT_TARGETS_BY_ID,
@@ -32,8 +34,26 @@ from src.data.home_forging import (
     UNSET_EQUIPMENT_GROUPS,
     EquipmentTarget,
 )
-from src.data.home_orders import BACKPACK_ITEMS, FOOD_PRIORITIES, ITEM_RECIPES, TERMINAL_RECIPES, output_ids
-from src.gui.home_item_grid import KEY, item_icon, matches_item
+from src.data.home_orders import (
+    BACKPACK_ITEMS,
+    FOOD_PRIORITIES,
+    ITEM_BAG_CATEGORIES,
+    ITEM_RARITIES,
+    ITEM_RECIPES,
+    TERMINAL_BUILDINGS,
+    TERMINAL_RECIPES,
+    output_ids,
+)
+from src.gui.home_item_grid import (
+    KEY,
+    SearchableChoiceBox,
+    backpack_item_name,
+    format_graded_name,
+    icon_path,
+    icon_store,
+    item_icon,
+    matches_item,
+)
 from src.gui.home_terminal_tab import HomeTerminalTab
 from src.home.forge import ForgeRunner, ForgeRunResult, ForgeStatus
 from src.home.orders.board import BoardScan
@@ -985,11 +1005,31 @@ class TerminalGuiTests(unittest.TestCase):
             [self.tab.tabs.item(k).text() for k in ("inventory", "equipment", "details", "rules")],
             ["道具", "装备", "制作详情", "请求管理"],
         )
+        self.assertEqual(self.tab.refresh.variant, "secondary")
+        self.assertEqual(self.tab.continue_button.variant, "primary")
+        self.assertIs(self.tab.refresh.parentWidget(), self.tab.tabs)
+        self.assertIs(self.tab.continue_button.parentWidget(), self.tab.tabs)
+        self.assertIs(self.tab.stop.parentWidget(), self.tab.tabs)
+        self.assertLess(self.tab.refresh.geometry().right(), self.tab.continue_button.geometry().left())
+        self.assertLess(self.tab.tabs.geometry().bottom(), self.tab.search.mapTo(self.tab.view, QPoint(0, 0)).y())
+        self.assertEqual(self.tab.names[MEATBALLS], "普通星临者素肉丸")
+        self.assertEqual(self.tab._item_name(MEATBALLS), "普通星临者素肉丸  1★")
+        self.assertEqual(self.tab.names[BOARD], "软木板")
+        # Non-CJK locales without full prefixed entries fall back cleanly to the translated base name.
+        en_widget = SimpleNamespace(tr=lambda s: {"派派粉": "Pie Flour"}.get(s, s))
+        self.assertEqual(backpack_item_name(en_widget, 1400601), "Pie Flour")
+        self.assertEqual(format_graded_name(backpack_item_name(en_widget, 1400601), 1), "Pie Flour  1★")
+        jp_widget = SimpleNamespace(
+            tr=lambda s: {"普通派派粉": "普通のペペパウダー", "派派粉": "ペペパウダー"}.get(s, s)
+        )
+        self.assertEqual(backpack_item_name(jp_widget, 1400601), "普通のペペパウダー")
         grid = self.tab.grid
+        self.assertEqual(grid.filter_items("★", True), 0)
+        grid.filter_items("", True)
         self.assertEqual(grid.count(), len(BACKPACK_ITEMS) + len(FOOD_PRIORITIES))
-        self.assertGreaterEqual(grid.visualItemRect(grid.item(0)).height(), 100)
+        self.assertGreaterEqual(grid.visualRect(grid.model().index(0, 0)).height(), 100)
         self.tab.search.setText("ruanmub")
-        found = {grid.item(i).data(KEY) for i in range(grid.count()) if not grid.item(i).isHidden()}
+        found = set(grid.visible_keys())
         self.assertIn(BOARD, found)
         self.assertNotIn(WOOD, found)
 
@@ -998,11 +1038,12 @@ class TerminalGuiTests(unittest.TestCase):
         self.assertIn("优先高品质食材", self.tab.names[HIGH])
         self.assertIn("优先低品质食材", self.tab.names[LOW])
         self.assertEqual(grid.filter_items("星临者素肉丸", True, 1), 7)
+        index = grid.index_for_key(HIGH)
+        self.assertTrue(index.isValid())
+        self.assertNotIn("★", index.data())
         self.assertEqual(grid.filter_items("星临者素肉丸", True, 2), 0)
-        item = next(grid.item(i) for i in range(grid.count()) if grid.item(i).data(KEY) == HIGH)
-        self.assertNotIn("★", item.text())
         with patch.object(self.tab, "_choose_quantity") as choose:
-            self.tab._choose(item)
+            self.tab._choose(HIGH)
         choose.assert_called_once_with(HIGH, 1, False)
         with self.store.edit() as state:
             state.snapshot({MEATBALLS: 1, 9004204: 2})
@@ -1022,9 +1063,12 @@ class TerminalGuiTests(unittest.TestCase):
             self.tab.grid.viewport(),
             self.tab.equip_grid,
             self.tab.equip_grid.viewport(),
-            self.tab.mode,
-            self.tab.equip_slot,
+            self.tab.item_category,
+            self.tab.item_building,
+            self.tab.item_rarity,
             self.tab.equip_group,
+            self.tab.equip_slot,
+            self.tab.equip_rarity,
             self.tab.refresh,
         ):
             self.assertEqual(widget.cursor().shape(), Qt.CursorShape.ArrowCursor)
@@ -1060,9 +1104,7 @@ class TerminalGuiTests(unittest.TestCase):
         self.assertIn("未全部确认交付", self.tab.caption.text())
 
     def test_two_step_confirmation_and_cancel(self):
-        item = next(
-            self.tab.grid.item(i) for i in range(self.tab.grid.count()) if self.tab.grid.item(i).data(KEY) == BOARD
-        )
+        self.assertTrue(self.tab.grid.index_for_key(BOARD).isValid())
         opened = []
 
         def choose(dialog):
@@ -1076,14 +1118,14 @@ class TerminalGuiTests(unittest.TestCase):
             patch.object(Dialog, "exec", autospec=True, side_effect=[True, False]),
             patch.object(self.tab, "_launch") as launch,
         ):
-            self.tab._choose(item)
+            self.tab._choose(BOARD)
             launch.assert_not_called()
         with (
             patch.object(Dialog, "exec", autospec=True, side_effect=choose),
             patch.object(self.tab, "_ready", return_value=True),
             patch.object(self.tab, "_launch") as launch,
         ):
-            self.tab._choose(item)
+            self.tab._choose(BOARD)
             self.assertEqual(len(opened), 2)
             self.assertEqual(self.store.read().pending[0].quantity, 11)
             launch.assert_not_called()
@@ -1181,21 +1223,76 @@ class TerminalGuiTests(unittest.TestCase):
             self.tab._rule_dialog(BOARD)
         self.assertEqual(self.store.read().rules, {})
 
-    def test_equipment_tab_filters_pinyin_and_hides_regular_refresh(self):
+    def test_inventory_category_and_building_filters(self):
+        self.assertFalse(hasattr(self.tab, "mode"))
+        self.assertEqual(
+            [self.tab.item_category.itemText(i) for i in range(self.tab.item_category.count())],
+            ["全部分类", "收藏品", "养成材料", "素材", "药剂", "料理"],
+        )
+        self.assertEqual(self.tab.item_building.count(), 1 + len(TERMINAL_BUILDINGS))
+        self.assertEqual(
+            [self.tab.item_rarity.itemText(i) for i in range(self.tab.item_rarity.count())],
+            ["全部稀有度", "白色", "绿色", "蓝色", "紫色", "金色"],
+        )
+        self.assertLess(self.tab.item_category.geometry().right(), self.tab.item_building.geometry().left())
+        self.assertLess(self.tab.item_building.geometry().right(), self.tab.item_rarity.geometry().left())
+        material_idx = self.tab.item_category.findText("素材")
+        self.tab.item_category.setCurrentIndex(material_idx)
+        materials = set(self.tab.grid.visible_keys())
+        self.assertIn(WOOD, materials)
+        self.assertIn(BOARD, materials)
+        self.assertNotIn(MEATBALLS, materials)
+        self.assertNotIn(HIGH, materials)
+
+        dish_idx = self.tab.item_category.findText("料理")
+        self.tab.item_category.setCurrentIndex(dish_idx)
+        dishes = set(self.tab.grid.visible_keys())
+        self.assertIn(MEATBALLS, dishes)
+        self.assertIn(HIGH, dishes)
+        self.assertNotIn(WOOD, dishes)
+        self.assertNotIn(BOARD, dishes)
+
+        self.tab.item_category.setCurrentIndex(0)
+        bench_idx = self.tab.item_building.findText("工作台")
+        self.tab.item_building.setCurrentIndex(bench_idx)
+        bench_items = set(self.tab.grid.visible_keys())
+        self.assertIn(BOARD, bench_items)
+        self.assertNotIn(WOOD, bench_items)
+        self.assertNotIn(MEATBALLS, bench_items)
+
+        self.tab.item_building.setCurrentIndex(0)
+        white_idx = self.tab.item_rarity.findData(0)
+        self.tab.item_rarity.setCurrentIndex(white_idx)
+        white_items = set(self.tab.grid.visible_keys())
+        self.assertIn(WOOD, white_items)
+        self.assertTrue(all(BACKPACK_ITEMS[output_ids(k)[0]].rarity == 0 for k in white_items))
+        gold_idx = self.tab.item_rarity.findData(4)
+        self.tab.item_rarity.setCurrentIndex(gold_idx)
+        gold_items = set(self.tab.grid.visible_keys())
+        self.assertNotIn(WOOD, gold_items)
+        self.assertTrue(gold_items and all(BACKPACK_ITEMS[output_ids(k)[0]].rarity == 4 for k in gold_items))
+
+    def test_equipment_tab_filters_and_pinyin(self):
         self.tab.tabs.set_current("equipment")
         self.app.processEvents()
-        self.assertFalse(self.tab.refresh.isVisible())
-        self.assertFalse(self.tab.mode.isVisible())
+        self.assertTrue(self.tab.refresh.isVisible())
+        self.assertFalse(self.tab.item_category.isVisible())
+        self.assertFalse(self.tab.item_building.isVisible())
+        self.assertFalse(self.tab.item_rarity.isVisible())
         self.assertTrue(self.tab.search.isVisible())
-        self.assertTrue(self.tab.equip_slot.isVisible())
         self.assertTrue(self.tab.equip_group.isVisible())
+        self.assertTrue(self.tab.equip_slot.isVisible())
+        self.assertTrue(self.tab.equip_rarity.isVisible())
+        self.assertLess(self.tab.equip_group.geometry().right(), self.tab.equip_slot.geometry().left())
+        self.assertLess(self.tab.equip_slot.geometry().right(), self.tab.equip_rarity.geometry().left())
         self.assertIn("装备", self.tab.search.placeholderText())
 
         egrid = self.tab.equip_grid
         self.assertEqual(egrid.count(), 132)
         self.assertFalse(item_icon(CLOUD_RING).isNull())
 
-        # Select set group "陷阵勇志", then switch slot to "手饰" (5) -> keeps "陷阵勇志"; switch to "武器" (1) -> resets to ""
+        # Independent filters (no slot -> set reset): select "陷阵勇志", switch slot to "手饰" (5) then "武器" (1)
+        all_group_count = self.tab.equip_group.count()
         valor_idx = next(
             i for i in range(self.tab.equip_group.count()) if self.tab.equip_group.itemData(i) == "陷阵勇志"
         )
@@ -1203,7 +1300,7 @@ class TerminalGuiTests(unittest.TestCase):
         hand_idx = next(i for i in range(self.tab.equip_slot.count()) if self.tab.equip_slot.itemData(i) == 5)
         self.tab.equip_slot.setCurrentIndex(hand_idx)
         self.assertEqual(self.tab.equip_group.currentData(), "陷阵勇志")
-        visible_hand = {egrid.item(i).data(KEY) for i in range(egrid.count()) if not egrid.item(i).isHidden()}
+        visible_hand = set(egrid.visible_keys())
         self.assertIn(CLOUD_RING, visible_hand)
         self.assertTrue(
             all(
@@ -1214,17 +1311,34 @@ class TerminalGuiTests(unittest.TestCase):
 
         weapon_idx = next(i for i in range(self.tab.equip_slot.count()) if self.tab.equip_slot.itemData(i) == 1)
         self.tab.equip_slot.setCurrentIndex(weapon_idx)
-        self.assertEqual(self.tab.equip_group.currentData(), "")
+        self.assertEqual(self.tab.equip_group.currentData(), "陷阵勇志")
+        self.assertEqual(self.tab.equip_group.count(), all_group_count)
+        self.assertEqual(egrid.count(), 0)
+        self.tab.equip_group.setCurrentIndex(0)
 
-        # Reset slot to All and test pinyin initials for both item name ("yxy" -> 云霞涌) and set name ("jswq" -> 金色武器)
+        # Rarity filter on weapons: Gold (4) vs Blue (2)
+        gold_idx = self.tab.equip_rarity.findData(4)
+        self.tab.equip_rarity.setCurrentIndex(gold_idx)
+        gold_weapons = set(egrid.visible_keys())
+        self.assertIn(GOLD_BLADE, gold_weapons)
+        self.assertNotIn(SWORD, gold_weapons)
+        self.assertTrue(all(EQUIPMENT_TARGETS_BY_ID[k].rarity == 4 for k in gold_weapons))
+        blue_idx = self.tab.equip_rarity.findData(2)
+        self.tab.equip_rarity.setCurrentIndex(blue_idx)
+        blue_weapons = set(egrid.visible_keys())
+        self.assertIn(SWORD, blue_weapons)
+        self.assertNotIn(GOLD_BLADE, blue_weapons)
+        self.tab.equip_rarity.setCurrentIndex(0)
+
+        # Reset slot to All and test pinyin initials for both item name ("yxy" -> 云霞涌) and set name ("wtzxg" -> 无套装效果)
         self.tab.equip_slot.setCurrentIndex(0)
         self.tab.search.setText("yxy")
-        found_item = {egrid.item(i).data(KEY) for i in range(egrid.count()) if not egrid.item(i).isHidden()}
+        found_item = set(egrid.visible_keys())
         self.assertIn(CLOUD_RING, found_item)
-        self.tab.search.setText("jswq")
-        found_group = {egrid.item(i).data(KEY) for i in range(egrid.count()) if not egrid.item(i).isHidden()}
+        self.tab.search.setText("wtzxg")
+        found_group = set(egrid.visible_keys())
         self.assertIn(GOLD_BLADE, found_group)
-        self.assertTrue(all(EQUIPMENT_TARGETS_BY_ID[k].group_name == "金色武器" for k in found_group))
+        self.assertTrue(all(EQUIPMENT_TARGETS_BY_ID[k].group_name == "无套装效果" for k in found_group))
 
     def test_account_change_cancels_open_dialog_and_preserves_new_owners_requests(self):
         def change_owner():
@@ -1290,11 +1404,7 @@ class TerminalGuiTests(unittest.TestCase):
 
     def test_equipment_order_edit_delete_details_and_cancel(self):
         self.tab.tabs.set_current("equipment")
-        card = next(
-            self.tab.equip_grid.item(i)
-            for i in range(self.tab.equip_grid.count())
-            if self.tab.equip_grid.item(i).data(KEY) == CLOUD_RING
-        )
+        self.assertTrue(self.tab.equip_grid.index_for_key(CLOUD_RING).isValid())
 
         def place_order(dialog: Dialog) -> bool:
             box = dialog.findChild(NumberBox)
@@ -1311,7 +1421,7 @@ class TerminalGuiTests(unittest.TestCase):
             return True
 
         with patch.object(Dialog, "exec", autospec=True, side_effect=place_order):
-            self.tab.equip_grid.itemClicked.emit(card)
+            self.tab.equip_grid.item_activated.emit(CLOUD_RING)
 
         self.assertEqual(self.tab.tabs.current_key(), "details")
         self.assertEqual(self.tab.tabs.item("details").count_label.text(), "1")
@@ -1341,6 +1451,13 @@ class TerminalGuiTests(unittest.TestCase):
         self.assertEqual(self.tab.details.item(0, 3).text(), "1")
         self.assertIn("制作中", self.tab.details.item(0, 4).text())
         self.assertEqual(self.tab.history.item(0, 2).text(), "2 / 6")
+        # Equipment cards stay unified with item cards: no top-left pending badge and bottom shows stock.
+        self.tab.tabs.set_current("equipment")
+        active_card = self.tab.equip_grid.row_data(CLOUD_RING)
+        self.assertIsNotNone(active_card)
+        self.assertEqual(active_card[2], "")
+        self.assertEqual(active_card[4], "17")
+        self.tab.tabs.set_current("details")
 
         # Double-click in details to edit quantity from 6 -> 4 (preserving done=2)
         def edit_order(dialog: Dialog) -> bool:
@@ -1366,13 +1483,245 @@ class TerminalGuiTests(unittest.TestCase):
         self.assertEqual(self.store.read().equip_requests, [])
         self.assertEqual(self.tab.details.rowCount(), 0)
         self.assertFalse(self.tab.continue_button.isEnabled())
-        updated_card = next(
-            self.tab.equip_grid.item(i)
-            for i in range(self.tab.equip_grid.count())
-            if self.tab.equip_grid.item(i).data(KEY) == CLOUD_RING
+        self.tab.tabs.set_current("equipment")
+        updated_data = self.tab.equip_grid.row_data(CLOUD_RING)
+        self.assertIsNotNone(updated_data)
+        self.assertEqual(updated_data[0], 17)
+        self.assertEqual(updated_data[2], "")
+        self.assertEqual(updated_data[4], "17")
+
+    def test_lazy_startup_and_per_tab_dirty_sync(self):
+        fresh = HomeTerminalTab(self.store)
+        fresh.setAttribute(Qt.WidgetAttribute.WA_DontShowOnScreen)
+        try:
+            self.assertFalse(fresh.grid.has_data)
+            self.assertFalse(fresh.equip_grid.has_data)
+            self.assertEqual(fresh.details.rowCount(), 0)
+            self.assertEqual(fresh.rules.rowCount(), 0)
+            fresh.resize(860, 630)
+            fresh.show()
+            self.app.processEvents()
+            self.assertEqual(fresh.grid.count(), len(BACKPACK_ITEMS) + len(FOOD_PRIORITIES))
+            self.assertFalse(fresh.equip_grid.has_data)
+            fresh.tabs.set_current("equipment")
+            self.assertEqual(fresh.equip_grid.count(), 132)
+            with patch.object(fresh.grid, "populate") as repopulate:
+                fresh.tabs.set_current("inventory")
+                repopulate.assert_not_called()
+        finally:
+            fresh.close()
+            fresh.deleteLater()
+            QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+
+    def test_virtual_model_updates_in_place_preserving_scroll_and_selection(self):
+        grid = self.tab.grid
+        sb = grid.verticalScrollBar()
+        sb.setValue(480)
+        self.app.processEvents()
+        self.assertEqual(sb.value(), 480)
+        visible_idx = grid.indexAt(QPoint(24, 24))
+        self.assertTrue(visible_idx.isValid())
+        selected_key = visible_idx.data(KEY)
+        grid.setCurrentIndex(visible_idx)
+        self.app.processEvents()
+        scroll_before = sb.value()
+        self.assertGreater(scroll_before, 0)
+        resets = []
+        changes = []
+        grid.model().modelReset.connect(lambda: resets.append(1))
+        grid.model().dataChanged.connect(lambda *_: changes.append(1))
+        with self.store.edit() as state:
+            state.snapshot({WOOD: 75})
+        self.tab._tick()
+        self.assertEqual(resets, [])
+        self.assertEqual(len(changes), 1)
+        self.assertEqual(sb.value(), scroll_before)
+        self.assertEqual(grid.currentIndex().data(KEY), selected_key)
+        self.assertEqual(grid.row_data(WOOD)[0], 75)
+
+    def test_async_icon_store_deduplicates_paths_and_survives_widget_teardown(self):
+        self.assertEqual(icon_path(MEATBALLS), icon_path(HIGH))
+        self.assertEqual(icon_path(MEATBALLS), icon_path(LOW))
+        self.assertIs(item_icon(MEATBALLS), item_icon(HIGH))
+        store = icon_store()
+        store.clear_cache()
+        pm = QPixmap(self.tab.grid.viewport().size())
+        self.tab.grid.viewport().render(pm)
+        # First cold paint queues async decode without blocking to load all 229 files.
+        self.assertLess(len(store._pixmaps), 10)
+        import time
+
+        deadline = time.monotonic() + 5.0
+        while store.has_pending() and time.monotonic() < deadline:
+            self.app.processEvents()
+            time.sleep(0.01)
+        self.app.processEvents()
+        self.assertIsNotNone(store.pixmap(icon_path(WOOD), 54))
+
+        # Destroying a tab while icons are decoding must not raise or crash.
+        store.clear_cache()
+        ephemeral = HomeTerminalTab(self.store)
+        ephemeral.setAttribute(Qt.WidgetAttribute.WA_DontShowOnScreen)
+        ephemeral.resize(860, 630)
+        ephemeral.show()
+        self.app.processEvents()
+        ephemeral.grid.viewport().render(QPixmap(ephemeral.grid.viewport().size()))
+        ephemeral.close()
+        ephemeral.deleteLater()
+        QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+        deadline = time.monotonic() + 5.0
+        while store.has_pending() and time.monotonic() < deadline:
+            self.app.processEvents()
+            time.sleep(0.01)
+        self.app.processEvents()
+
+    def test_rule_dialog_model_combo_filters_and_avoids_full_icon_decode_on_popup(self):
+        import time
+
+        store = icon_store()
+        store.clear_cache()
+
+        def inspect_dialog(dialog: Dialog) -> bool:
+            combo = dialog.findChild(SearchableChoiceBox)
+            assert combo is not None
+            self.assertTrue(combo.isEditable())
+            edit = combo.lineEdit()
+            assert edit is not None
+            self.assertEqual(combo.count(), len(TERMINAL_RECIPES))
+            combo_view = combo.view()
+            self.assertIsInstance(combo_view, QListView)
+            assert isinstance(combo_view, QListView)
+            self.assertTrue(combo_view.uniformItemSizes())
+            self.assertTrue(combo.popup_view().uniformItemSizes())
+            combo.showPopup()
+            self.app.processEvents()
+            combo.hidePopup()
+            # Only current selection + visible popup rows are queued, never all 424 icons.
+            queued_total = len(store._pixmaps) + len(store._in_flight) + len(store._pending)
+            self.assertLess(queued_total, 60)
+            edit.setText("ruanmub")
+            deadline = time.monotonic() + 5.0
+            while store.has_pending() and time.monotonic() < deadline:
+                self.app.processEvents()
+                time.sleep(0.01)
+            self.app.processEvents()
+            self.assertEqual(edit.text(), "ruanmub")
+            self.assertEqual(combo.currentData(), BOARD)
+            self.assertTrue(dialog.ok_button.isEnabled())
+            combo._commit_popup_row(0)
+            self.assertEqual(combo.currentData(), BOARD)
+            self.assertEqual(combo.count(), len(TERMINAL_RECIPES))
+            edit.setText("普通派派粉")
+            self.assertEqual(combo.currentData(), 1400601)
+            self.assertEqual(combo.currentData(Qt.ItemDataRole.DisplayRole), "普通派派粉  1★")
+            self.assertEqual(combo.choice_model.item_at(combo.choice_model.find_key(1400601)).label, "普通派派粉")
+            self.assertEqual(combo.choice_model.item_at(combo.choice_model.find_key(1400601)).grade, 1)
+            edit.setText("★")
+            self.assertEqual(combo.count(), 0)
+            edit.setText("zzzz_nonexistent_item")
+            self.assertEqual(combo.count(), 0)
+            self.assertIsNone(combo.currentData())
+            self.assertTrue(combo.isEnabled())
+            self.assertFalse(dialog.ok_button.isEnabled())
+            edit.setText("")
+            self.assertIsNone(combo.currentData())
+            self.assertFalse(dialog.ok_button.isEnabled())
+            return False
+
+        with patch.object(Dialog, "exec", autospec=True, side_effect=inspect_dialog):
+            self.tab._rule_dialog()
+
+    def test_searchable_choice_box_keyboard_focus_highlight_and_geometry(self):
+        from PySide6.QtWidgets import QScrollArea, QVBoxLayout, QWidget
+
+        from src.gui.home_item_grid import ChoiceItem
+
+        scroll = QScrollArea()
+        scroll.setAttribute(Qt.WidgetAttribute.WA_DontShowOnScreen, True)
+        container = QWidget()
+        layout = QVBoxLayout(container)
+        combo = SearchableChoiceBox(searchable=True, chinese=True, placeholder="搜索", empty_text="无匹配")
+        rows = [
+            ChoiceItem(
+                key=f"k{i}",
+                label=f"普通星临者素肉丸{i}" if i == 0 else f"优质星临者素肉丸{i}",
+                norm_label=f"普通星临者素肉丸{i}" if i == 0 else f"优质星临者素肉丸{i}",
+            )
+            for i in range(12)
+        ]
+        combo.set_choices(rows, with_icons=False)
+        combo.select_key("k1")
+        layout.addWidget(combo)
+        spacer = QWidget()
+        spacer.setFixedHeight(800)
+        layout.addWidget(spacer)
+        scroll.setWidget(container)
+        scroll.resize(400, 200)
+        scroll.show()
+        self.app.processEvents()
+        self.addCleanup(scroll.close)
+
+        edit = combo.lineEdit()
+        assert edit is not None
+        # 1. Preserve original committed highlight when still matching a non-empty query.
+        edit.setText("星临者素肉丸")
+        self.assertEqual(combo.currentData(), "k1")
+        self.assertTrue(combo.is_popup_visible())
+
+        # 2. Combo-level KeyPress (Down/Up/Enter/Esc) and FocusOut work via Qt's focus proxy.
+        QCoreApplication.sendEvent(
+            combo, QKeyEvent(QEvent.Type.KeyPress, Qt.Key.Key_Down, Qt.KeyboardModifier.NoModifier)
         )
-        self.assertEqual(updated_card.data(KEY + 1)[0], 17)
-        self.assertEqual(updated_card.data(KEY + 1)[4], "17")
+        self.assertEqual(combo.currentData(), "k2")
+        QCoreApplication.sendEvent(
+            combo, QKeyEvent(QEvent.Type.KeyPress, Qt.Key.Key_Up, Qt.KeyboardModifier.NoModifier)
+        )
+        self.assertEqual(combo.currentData(), "k1")
+        QCoreApplication.sendEvent(
+            combo, QKeyEvent(QEvent.Type.KeyPress, Qt.Key.Key_Escape, Qt.KeyboardModifier.NoModifier)
+        )
+        self.assertFalse(combo.is_popup_visible())
+        self.assertEqual(combo.currentData(), "k1")
+        self.assertEqual(edit.text(), "优质星临者素肉丸1")
+
+        # Typing + Enter on combo commits highlighted item.
+        edit.setText("素肉丸3")
+        self.assertTrue(combo.is_popup_visible())
+        self.assertEqual(combo.currentData(), "k3")
+        QCoreApplication.sendEvent(
+            combo, QKeyEvent(QEvent.Type.KeyPress, Qt.Key.Key_Return, Qt.KeyboardModifier.NoModifier)
+        )
+        self.assertFalse(combo.is_popup_visible())
+        self.assertEqual(combo.currentData(), "k3")
+        self.assertEqual(edit.text(), "优质星临者素肉丸3")
+
+        # Typing + FocusOut on combo closes popup and commits highlighted match.
+        edit.setText("素肉丸4")
+        self.assertTrue(combo.is_popup_visible())
+        QCoreApplication.sendEvent(combo, QFocusEvent(QEvent.Type.FocusOut, Qt.FocusReason.TabFocusReason))
+        self.assertFalse(combo.is_popup_visible())
+        self.assertEqual(combo.currentData(), "k4")
+        self.assertEqual(edit.text(), "优质星临者素肉丸4")
+
+        # 3. Scrolling an enclosing QScrollArea hides the open popup.
+        combo.showPopup()
+        self.assertTrue(combo.is_popup_visible())
+        scroll.verticalScrollBar().setValue(40)
+        self.assertFalse(combo.is_popup_visible())
+
+        # 4. Constrained screen geometry shrinks popup to the larger side without overlapping anchor.
+        fake_screen = SimpleNamespace(availableGeometry=lambda: QRect(0, 0, 800, 600))
+        with (
+            patch.object(combo, "screen", return_value=fake_screen),
+            patch.object(combo, "mapToGlobal", return_value=QPoint(100, 300)),
+            patch.object(combo, "height", return_value=32),
+            patch.object(combo, "width", return_value=240),
+        ):
+            self.assertTrue(combo._search_popup.sync_content(combo))
+            pop_geo = combo._search_popup.geometry()
+            anchor_geo = QRect(100, 300, 240, 32)
+            self.assertFalse(pop_geo.intersects(anchor_geo))
+            self.assertTrue(QRect(0, 0, 800, 600).contains(pop_geo))
 
 
 class ForgeCascadeAndLocaleTests(unittest.TestCase):
@@ -1475,8 +1824,11 @@ class ForgeCascadeAndLocaleTests(unittest.TestCase):
             {
                 "道具",
                 "装备",
+                "全部分类",
+                "全部建筑",
                 "全部部位",
                 "全部套装",
+                "全部稀有度",
                 "搜索装备、套装、全拼或首字母",
                 "搜索装备或套装",
                 "共 {count} 件装备",
@@ -1506,20 +1858,25 @@ class ForgeCascadeAndLocaleTests(unittest.TestCase):
             }
             | {status.value for status in ForgeStatus}
             | set(EQUIPMENT_SLOTS.values())
+            | set(EQUIPMENT_RARITIES.values())
+            | set(ITEM_RARITIES.values())
             | set(UNSET_EQUIPMENT_GROUPS.values())
+            | {name for name, _ in ITEM_BAG_CATEGORIES}
+            | {building.display_name for building in TERMINAL_BUILDINGS}
             | second_level_groups
             | set(FORGING_OPTION_LABELS.values())
             | set(EQUIPMENT_OPTION_LABELS.values())
         )
-        for locale in ("zh_CN", "zh_TW", "en_US", "es_ES", "ja_JP", "ko_KR"):
+        ensure_mo_compiled()
+        all_catalogs = load_catalogs()
+        for locale, catalog in all_catalogs.items():
             with self.subTest(locale=locale):
-                po = polib.pofile(f"i18n/{locale}/LC_MESSAGES/ok.po")
-                catalog = {entry.msgid: entry.msgstr for entry in po if entry.msgid}
+                compiled = read_mo(mo_path_for(locale))
                 missing = sorted(msgid for msgid in required_msgids if not catalog.get(msgid))
                 self.assertEqual(missing, [], f"Missing or empty translations in {locale}: {missing[:5]}")
+                self.assertEqual(catalog, compiled)
 
-        ja_po = polib.pofile("i18n/ja_JP/LC_MESSAGES/ok.po")
-        ja_catalog = {entry.msgid: entry.msgstr for entry in ja_po if entry.msgid}
+        ja_catalog = all_catalogs["ja_JP"]
         self.assertEqual(
             {slot: ja_catalog[slot] for slot in ("武器", "上装", "下装", "头饰", "手饰")},
             {

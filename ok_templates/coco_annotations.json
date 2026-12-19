@@ -1622,8 +1622,21 @@
     },
     {
       "id": 222,
-      "image_id": 99,
+      "image_id": 72,
       "category_id": 222,
+      "bbox": [
+        1825.0,
+        466.0,
+        39.0,
+        30.0
+      ],
+      "area": 1170.0,
+      "iscrowd": 0
+    },
+    {
+      "id": 223,
+      "image_id": 99,
+      "category_id": 223,
       "bbox": [
         936,
         194,
@@ -2041,6 +2054,11 @@
     },
     {
       "id": 222,
+      "name": "login_setting",
+      "supercategory": ""
+    },
+    {
+      "id": 223,
       "name": "home_restaurant_check",
       "supercategory": ""
     }

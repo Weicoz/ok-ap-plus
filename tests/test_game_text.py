@@ -1,4 +1,4 @@
-"""三服文本回归。无缓存时仍可校验全部 OCR 样本和发布用的 PO/MO。"""
+"""三服文本回归。无缓存时仍可校验全部 OCR 样本和发布用的 i18n_src/MO。"""
 
 import json
 import re
@@ -7,19 +7,47 @@ import unittest
 from pathlib import Path
 from unittest.mock import Mock, patch
 
-import polib
-
+from src.core.i18n import (
+    I18N_OUT_DIR,
+    I18N_SRC_DIR,
+    SUPPORTED_LOCALES,
+    ensure_mo_compiled,
+    load_catalogs,
+    mo_path_for,
+    read_mo,
+)
 from src.data.game_map import map_catalog
 from src.data.home_buildings import HomeBuilding
 from src.data.home_forging import EQUIPMENT_OPTION_LABELS, FORGING_OPTION_LABELS
 from src.data.home_orders import BACKPACK_ITEMS
 from src.data.home_recipes import RECIPES_BY_ID
-from src.data.lang import get_lang_accessor
+from src.data.lang import get_lang_accessor, get_supported_locales
 from tools import sync_game_text as sync
 from tools.game_cdn import RELEASES
 
 
 class GameTextTests(unittest.TestCase):
+    def test_ui_and_ocr_share_the_same_five_locales(self):
+        self.assertEqual(SUPPORTED_LOCALES, ("zh_CN", "zh_TW", "en_US", "ja_JP", "ko_KR"))
+        self.assertEqual(get_supported_locales(), SUPPORTED_LOCALES)
+        for path in sync.LANG.glob("*.json"):
+            for key, translations in json.loads(path.read_bytes()).items():
+                with self.subTest(module=path.name, key=key):
+                    self.assertEqual(set(translations), set(SUPPORTED_LOCALES))
+
+    def test_unsupported_locale_cannot_supply_fallback_or_cross_language_matches(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            folder = root / "assets" / "lang"
+            folder.mkdir(parents=True)
+            data = {"prompt": {"xx_XX": {"string": "old"}, "en_US": {"string": "current"}}}
+            (folder / "example.json").write_text(json.dumps(data), encoding="utf-8")
+            lang = get_lang_accessor("xx_XX")
+            lang._repo_root = root
+            self.assertEqual(lang.locale, "zh_CN")
+            self.assertEqual(lang.example.get("prompt"), "current")
+            self.assertEqual(lang.example.matchers_for_all_locales("prompt"), ["current"])
+
     def test_exact_signed_reference_not_column_number_or_first_language(self):
         resources = Mock(server="tw")
         archive = resources.archive
@@ -50,6 +78,29 @@ class GameTextTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "急炽之御"):
             sync.add_name(names, "急炽之御", "急熾之禦")
 
+    def test_write_updates_only_selected_locale_and_compiles_once(self):
+        names = {"家园": "家園", "种子": "種子"}
+        game = Mock(server="tw", version="1")
+        game.text.return_value = game.word.return_value = "排除项"
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            src, out = root / "i18n_src", root / "i18n"
+            src.mkdir()
+            module = src / "home.json"
+            module.write_text('{"家园": {"zh_TW": "旧", "en_US": "Home"}}', encoding="utf-8")
+            with (
+                patch.multiple(sync, I18N_SRC_DIR=src, I18N_OUT_DIR=out),
+                patch.object(sync, "fixture_path", return_value=root / "tw.json"),
+                patch.object(sync, "game_names", return_value=(names, {}, {})),
+                patch.object(sync, "ocr_examples", return_value={}),
+                patch.object(sync, "compile_all", wraps=sync.compile_all) as compile_catalogs,
+            ):
+                sync.sync_text(Mock(version="1"), game, write=True)
+                compile_catalogs.assert_called_once_with(src, out)
+            self.assertEqual(json.loads(module.read_bytes()), {"家园": {"zh_TW": "家園", "en_US": "Home"}})
+            self.assertEqual(json.loads((src / "game_text.json").read_bytes()), {"种子": {"zh_TW": "種子"}})
+            self.assertEqual(read_mo(mo_path_for("zh_TW", out)), names)
+
     def test_failed_ocr_check_leaves_maps_untouched_and_never_replaces_patterns(self):
         with tempfile.TemporaryDirectory() as tmp, patch.object(sync, "LANG", Path(tmp)):
             path = Path(tmp) / "map_names.json"
@@ -78,15 +129,16 @@ class GameTextTests(unittest.TestCase):
 class GameLanguageTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
+        ensure_mo_compiled(I18N_SRC_DIR, I18N_OUT_DIR)
+        all_catalogs = load_catalogs(I18N_SRC_DIR)
         cls.snapshots = {}
         cls.catalogs = {}
         cls.compiled = {}
         for server, locale in sync.LOCALES.items():
             cls.snapshots[server] = json.loads(sync.fixture_path(server).read_text(encoding="utf-8"))
-            path = sync.po_path(locale)
-            cls.catalogs[server] = {e.msgid: e.msgstr for e in polib.pofile(str(path))}
+            cls.catalogs[server] = all_catalogs[locale]
             # gettext 对缺失条目返回 msgid，会使简中和同名日文的漏编译无法被发现。
-            cls.compiled[server] = {e.msgid: e.msgstr for e in polib.mofile(str(path.with_suffix(".mo")))}
+            cls.compiled[server] = read_mo(mo_path_for(locale, I18N_OUT_DIR))
 
     def test_client_samples_cover_text_rules_without_locale_fallback(self):
         expected = {path.stem: set(json.loads(path.read_text(encoding="utf-8"))) for path in sync.LANG.glob("*.json")}
@@ -103,6 +155,9 @@ class GameLanguageTests(unittest.TestCase):
                 sync.check_ocr(cases, locale, exclusions=snapshot["exclusions"])
                 lang = get_lang_accessor(locale)
                 self.assertTrue(lang.map_ui.marker_distance.fullmatch("120m"))
+                (kibo_title,) = cases["kibo_pair"]["title"]
+                self.assertEqual(self.catalogs[server]["奇波好伙伴"], kibo_title)
+                self.assertEqual(self.compiled[server]["奇波好伙伴"], kibo_title)
                 prod = cases["home_production"]
                 self.assertIsNone(lang.home_production.prefer_high_quality.fullmatch(prod["prefer_low_quality"][0]))
                 self.assertIsNone(lang.home_production.prefer_low_quality.fullmatch(prod["prefer_high_quality"][0]))
@@ -112,7 +167,7 @@ class GameLanguageTests(unittest.TestCase):
                 self.assertIsNone(lang.map_ui.locked.search(unlocked))
 
     def test_cross_locale_interaction_filter_does_not_block_backpack_names(self):
-        # 路线收集会合并六种语言的规则。楼层提示和金麦腿扒千层不能混淆。
+        # 路线收集会合并所有已支持语言的规则。楼层提示和金麦腿扒千层不能混淆。
         rules = get_lang_accessor("zh_CN").resource_gathering.matchers_for_all_locales("blocked_label")
         for server, catalog in self.catalogs.items():
             with self.subTest(server=server):

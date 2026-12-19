@@ -40,6 +40,12 @@ class ChiyoModule(_LangModuleBaseT):
     leave_map: re.Pattern[str]
     """行动力|游历"""
 
+    formation_button: re.Pattern[str]
+    """^\\s*编\\s*队\\s*$"""
+
+    shop_unavailable: re.Pattern[str]
+    """售罄|已达到每日购买上限"""
+
     claim: re.Pattern[str]
     """^\\s*领[取収]\\s*$"""
 
@@ -186,6 +192,16 @@ class HomeProductionModule(_LangModuleBaseT):
 
     prefer_high_quality: re.Pattern[str]
     """(?:优先高品质食材|优先高星(?:级)?食材)"""
+
+
+class KiboPairModule(_LangModuleBaseT):
+    """kibo_pair — OCR 语言节点（值取自 zh_CN）"""
+
+    title: re.Pattern[str]
+    """奇波好伙伴"""
+
+    remaining_label: re.Pattern[str]
+    """剩余.{0,4}(?:奇波|数量)"""
 
 
 class LoginModule(_LangModuleBaseT):
@@ -395,6 +411,13 @@ class MapUiModule(_LangModuleBaseT):
     """前往中央广场"""
 
 
+class NavigationModule(_LangModuleBaseT):
+    """navigation — OCR 语言节点（值取自 zh_CN）"""
+
+    panel_exit: re.Pattern[str]
+    """^(?:返回|关闭)$"""
+
+
 class ResourceGatheringModule(_LangModuleBaseT):
     """resource_gathering — OCR 语言节点（值取自 zh_CN）"""
 
@@ -425,8 +448,10 @@ class _LangAccessorTyped:
     home_dining: HomeDiningModule
     home_order: HomeOrderModule
     home_production: HomeProductionModule
+    kibo_pair: KiboPairModule
     login: LoginModule
     map_names: MapNamesModule
     map_ui: MapUiModule
+    navigation: NavigationModule
     resource_gathering: ResourceGatheringModule
     skip_dialog: SkipDialogModule

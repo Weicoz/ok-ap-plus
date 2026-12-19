@@ -11,7 +11,13 @@ from cloud.route import SuperQueueTask
 from cloud.route_recovery import CloudRouteStalled, ShinyProgress
 from cloud.stream_recovery import CloudStreamInterrupted, recover_stream
 from src.combat import CombatTeamError
-from src.interaction.cloud_game import CloudInteraction, key_fields
+from src.interaction.cloud_game import (
+    CLOUD_SCROLL_CHUNK_TICKS,
+    CLOUD_WHEEL_TICK_BUDGET,
+    CloudInteraction,
+    cloud_scroll_budget,
+    key_fields,
+)
 from src.interaction.key_mapping import key_mapping
 from src.route.base_scheduler import RoutePause
 from src.route.navigation import RouteNavigationError, RouteNavigationMixin, RoutePathBlocked
@@ -21,6 +27,23 @@ from src.route.store import RoutePose
 class CloudTests(unittest.TestCase):
     def setUp(self):
         self.enterContext(patch.object(key_mapping, "_bindings", {}))
+
+    def test_flash_tap_bounds_cloud_rpc_and_releases_on_cancellation(self):
+        session = SimpleNamespace(call=Mock(return_value=True))
+        capture = SimpleNamespace(connected=lambda: True, session=session)
+        interaction = CloudInteraction(capture, hwnd_window=None)
+        wait = Mock(return_value=True)
+        with patch("src.interaction.cloud_game.time.monotonic", return_value=1.0):
+            self.assertTrue(interaction.tap_flash_control("mouse_right", "right", 0.08, 0.25, wait))
+        fields = {"x": 960, "y": 540, "button": "right", "clickCount": 1}
+        self.assertEqual(
+            session.call.call_args_list,
+            [
+                call("mouse", type="mousePressed", key_deadline=1.25, timeout=0.25, **fields),
+                call("mouse", type="mouseReleased", timeout=0.25, **fields),
+            ],
+        )
+        wait.assert_called_once_with(0.08)
 
     def test_only_queue_launch_enables_cloud_recovery(self):
         from src.super_queue.model import Plan
@@ -156,9 +179,12 @@ class CloudTests(unittest.TestCase):
             self.assertEqual(device.position, (1912, 1072))
             task.click_at(800, 700)
             task.scroll(650, 500, -2)
-            wheel = session.call.call_args_list[-2].kwargs
+            wheels = [c.kwargs for c in session.call.call_args_list[-3:-1]]
             park = session.call.call_args_list[-1].kwargs
-            self.assertEqual((wheel["type"], wheel["x"], wheel["y"], wheel["deltaY"]), ("mouseWheel", 650, 500, 240))
+            self.assertEqual(
+                [(w["type"], w["x"], w["y"], w["deltaY"]) for w in wheels],
+                [("mouseWheel", 650, 500, 120), ("mouseWheel", 650, 500, 120)],
+            )
             self.assertEqual((park["type"], park["x"], park["y"]), ("mouseMoved", 1912, 1072))
             session.call.reset_mock()
             self.assertFalse(map_mixin.active_and_send_mouse_delta(202))
@@ -449,8 +475,10 @@ class CloudTests(unittest.TestCase):
             task.scroll(800, 600, -9, step=4, step_sleep=0.06)
 
         parks = [e for e in events if e[:3] == ("mouseMoved", 1912, 1072)]
+        moves = [e for e in events if e[:3] == ("mouseMoved", 800, 600)]
         wheels = [e for e in events if e[0] == "mouseWheel"]
-        self.assertEqual(len(wheels), 3)
+        self.assertEqual(moves, [("mouseMoved", 800, 600, None)])
+        self.assertEqual(wheels, [("mouseWheel", 800, 600, 120)] * 9)
         self.assertEqual(len(parks), 1)
         self.assertEqual(events[-1], ("mouseMoved", 1912, 1072, None))
 
@@ -480,8 +508,124 @@ class CloudTests(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, "cancelled"):
                 abort_task.scroll(800, 600, -9, step=4, step_sleep=0.06)
 
-        self.assertEqual([e for e in events if e[0] == "mouseWheel"], [("mouseWheel", 800, 600, 480)])
+        self.assertEqual([e for e in events if e[0] == "mouseWheel"], [("mouseWheel", 800, 600, 120)] * 4)
         self.assertEqual(events[-1], ("mouseMoved", 1912, 1072, None))
+
+    def test_cloud_scroll_splits_ticks_ignores_zero_and_syncs_initial_position(self):
+        events = []
+
+        def record(op, **fields):
+            events.append((fields["type"], fields["x"], fields["y"], fields.get("deltaY")))
+            return True
+
+        capture = SimpleNamespace(session=SimpleNamespace(call=record, hwnd=77), connected=lambda: True)
+        interaction = CloudInteraction(capture, SimpleNamespace(hwnd=77))
+
+        interaction.scroll(960, 540, 0)
+        self.assertEqual(events, [])
+
+        # Default position is (960, 540), but the first scroll still moves once to sync cursor position.
+        interaction.scroll(960, 540, -1)
+        self.assertEqual(events, [("mouseMoved", 960, 540, None), ("mouseWheel", 960, 540, 120)])
+
+        # Subsequent scroll at the same point skips redundant mouseMoved and emits one event per tick.
+        events.clear()
+        interaction.scroll(960, 540, 3)
+        self.assertEqual(events, [("mouseWheel", 960, 540, -120)] * 3)
+
+        # Negative coordinates reuse the synced position without moving.
+        events.clear()
+        interaction.scroll(-1, -1, -2)
+        self.assertEqual(events, [("mouseWheel", 960, 540, 120)] * 2)
+
+        # New target coordinates move once before dispatching all ticks.
+        events.clear()
+        interaction.scroll(500, 400, -2)
+        self.assertEqual(
+            events,
+            [
+                ("mouseMoved", 500, 400, None),
+                ("mouseWheel", 500, 400, 120),
+                ("mouseWheel", 500, 400, 120),
+            ],
+        )
+
+    def test_cloud_large_unchunked_scroll_interrupts_between_slices_and_parks(self):
+        from ok.task.task import BaseTask
+
+        from cloud import launcher
+        from src.core.base_mixin.framework_override_mixin import FrameworkOverrideMixin
+        from src.interaction import mouse
+
+        events = []
+
+        def record(op, **fields):
+            events.append((fields["type"], fields["x"], fields["y"], fields.get("deltaY")))
+            return True
+
+        capture = SimpleNamespace(session=SimpleNamespace(call=record, hwnd=77), connected=lambda: True)
+        interaction = CloudInteraction(capture, SimpleNamespace(hwnd=77))
+        manager = SimpleNamespace(interaction=interaction)
+        resets = 0
+
+        def cancel_on_second_slice():
+            nonlocal resets
+            resets += 1
+            if resets >= 2:
+                raise TaskDisabledException()
+
+        class _CancelScrollTask(FrameworkOverrideMixin, BaseTask):
+            width, height = 1920, 1080
+
+            def get_game_hwnd(self):
+                return 77
+
+            def sleep(self, timeout):
+                pass
+
+        task = object.__new__(_CancelScrollTask)
+        task._executor = SimpleNamespace(
+            device_manager=manager,
+            interaction=interaction,
+            nullable_frame=lambda: None,
+            reset_scene=cancel_on_second_slice,
+        )
+        with (
+            patch.object(mouse, "window_input_handlers"),
+            patch.object(launcher, "og", SimpleNamespace(device_manager=manager)),
+            patch("src.interaction.cloud_game.time.sleep"),
+        ):
+            launcher._bind_task_input(capture.session)
+            with self.assertRaises(TaskDisabledException):
+                task.scroll(600, 500, CLOUD_SCROLL_CHUNK_TICKS * 3)
+
+        moves = [e for e in events if e[:3] == ("mouseMoved", 600, 500)]
+        wheels = [e for e in events if e[0] == "mouseWheel"]
+        self.assertEqual(moves, [("mouseMoved", 600, 500, None)])
+        self.assertEqual(wheels, [("mouseWheel", 600, 500, -120)] * (CLOUD_SCROLL_CHUNK_TICKS * 2))
+        self.assertEqual(events[-1], ("mouseMoved", 1912, 1072, None))
+
+    def test_cloud_scroll_budget_only_expands_cloud_loops(self):
+        from src.home.production import scroll_views
+        from src.home.reading import HomeReadError
+
+        cloud_interaction = CloudInteraction(SimpleNamespace(session=Mock(), connected=lambda: True), None)
+        native_task = SimpleNamespace(executor=SimpleNamespace(interaction=Mock()), loop=Mock(return_value=[]))
+        cloud_task = SimpleNamespace(
+            executor=SimpleNamespace(interaction=cloud_interaction), loop=Mock(return_value=[])
+        )
+
+        self.assertEqual(cloud_scroll_budget(native_task, 200, 7), 0.0)
+        self.assertAlmostEqual(cloud_scroll_budget(cloud_task, -200, 7), 200 * 7 * CLOUD_WHEEL_TICK_BUDGET)
+
+        for task, expected in (
+            (native_task, 13.0),
+            (cloud_task, 13.0 + 200 * 7 * CLOUD_WHEEL_TICK_BUDGET),
+        ):
+            panel = SimpleNamespace(task=task, on_building=lambda _: True)
+            with self.assertRaises(HomeReadError):
+                next(scroll_views(panel, (0, 0, 1, 1), lambda: None, 4, ticks=200))
+            self.assertAlmostEqual(task.loop.call_args.args[0], expected)
 
     def test_camera_wrap_rearms_held_movement(self):
         events = []
@@ -644,3 +788,359 @@ class CloudTests(unittest.TestCase):
         self.assertEqual(key_fields("ESCAPE"), key_fields("esc"))
         self.assertEqual(key_fields("rshift")[1], "ShiftRight")
         self.assertEqual(key_fields("F10")[2], 121)
+
+    def test_enter_cloud_stream_fast_path_when_frame_already_ready(self):
+        from cloud.stream_recovery import enter_cloud_stream
+
+        session = Mock()
+        session.connected.return_value = True
+        capture = Mock()
+        capture.get_frame.return_value = object()
+        with patch("cloud.stream_recovery._page") as read_page:
+            result = enter_cloud_stream(session, capture, exit_event=threading.Event())
+        self.assertEqual(result, (True, False, None))
+        read_page.assert_not_called()
+
+    def test_enter_cloud_stream_clicks_start_waits_queue_then_enters_play(self):
+        from cloud.stream_recovery import enter_cloud_stream
+
+        session = Mock()
+        session.connected.return_value = True
+        capture = Mock()
+        frames = iter([None, None, None, object()])
+        capture.get_frame.side_effect = lambda **kw: next(frames)
+        phases = iter(["lobby", "start", "queue", "queue", "play", "play", "play"])
+        clock_now = [0.0]
+        statuses = []
+        actions = []
+
+        def page(sess, action="read", phase=None):
+            if action == "read":
+                return next(phases)
+            actions.append((action, phase))
+            return "entering"
+
+        def wait(duration):
+            clock_now[0] += duration
+            return False
+
+        with patch("cloud.stream_recovery._page", side_effect=page):
+            result = enter_cloud_stream(
+                session,
+                capture,
+                exit_event=threading.Event(),
+                on_status=lambda phase, msg: statuses.append(phase),
+                wait=wait,
+                clock=lambda: clock_now[0],
+            )
+        self.assertEqual(result, (True, True, None))
+        self.assertEqual(actions, [("enter", "start")])
+        self.assertEqual(statuses, ["lobby", "start", "queue", "play"])
+
+    def test_enter_cloud_stream_returns_immediately_when_start_bounces_to_login(self):
+        from cloud.stream_recovery import ENTER_ERROR_MESSAGES, enter_cloud_stream
+
+        session = Mock()
+        session.connected.return_value = True
+        capture = Mock()
+        capture.get_frame.return_value = None
+        phases = iter(["lobby", "start", "login"])
+        clock_now = [0.0]
+        statuses = []
+        actions = []
+
+        def page(sess, action="read", phase=None):
+            if action == "read":
+                return next(phases)
+            actions.append((action, phase))
+            return "entering"
+
+        def wait(duration):
+            clock_now[0] += duration
+            return False
+
+        with patch("cloud.stream_recovery._page", side_effect=page):
+            result = enter_cloud_stream(
+                session,
+                capture,
+                exit_event=threading.Event(),
+                on_status=lambda phase, msg: statuses.append(phase),
+                wait=wait,
+                clock=lambda: clock_now[0],
+                login_notify_delay=5.0,
+            )
+        self.assertEqual(result, (False, True, ENTER_ERROR_MESSAGES["login"]))
+        self.assertEqual(actions, [("enter", "start")])
+        self.assertEqual(statuses, ["lobby", "start"])
+
+    def test_enter_cloud_stream_does_not_treat_skipped_enter_click_as_login_bounce(self):
+        from cloud.stream_recovery import enter_cloud_stream
+
+        session = Mock()
+        session.connected.return_value = True
+        capture = Mock()
+        frames = iter([None, object()])
+        capture.get_frame.side_effect = lambda **kw: next(frames)
+        phases = iter(["start", "login", "login", "start", "play"])
+        enter_results = iter(["login", "entering"])
+        clock_now = [0.0]
+        statuses = []
+
+        def page(sess, action="read", phase=None):
+            if action == "read":
+                return next(phases)
+            return next(enter_results)
+
+        def wait(duration):
+            clock_now[0] += duration
+            return False
+
+        with patch("cloud.stream_recovery._page", side_effect=page):
+            result = enter_cloud_stream(
+                session,
+                capture,
+                exit_event=threading.Event(),
+                on_status=lambda phase, msg: statuses.append(phase),
+                wait=wait,
+                clock=lambda: clock_now[0],
+                poll_interval=0.8,
+                login_notify_delay=5.0,
+            )
+        self.assertEqual(result, (True, True, None))
+        self.assertEqual(statuses, ["start", "start", "play"])
+
+    def test_enter_cloud_stream_suppresses_transient_login_during_lobby_hydration(self):
+        from cloud.stream_recovery import enter_cloud_stream
+
+        session = Mock()
+        session.connected.return_value = True
+        capture = Mock()
+        frames = iter([None, object()])
+        capture.get_frame.side_effect = lambda **kw: next(frames)
+        phases = iter(["login", "login", "login", "start", "play"])
+        clock_now = [0.0]
+        statuses = []
+
+        def page(sess, action="read", phase=None):
+            if action == "read":
+                return next(phases)
+            return "entering"
+
+        def wait(duration):
+            clock_now[0] += duration
+            return False
+
+        with patch("cloud.stream_recovery._page", side_effect=page):
+            result = enter_cloud_stream(
+                session,
+                capture,
+                exit_event=threading.Event(),
+                on_status=lambda phase, msg: statuses.append(phase),
+                wait=wait,
+                clock=lambda: clock_now[0],
+                poll_interval=0.8,
+                login_notify_delay=5.0,
+            )
+        self.assertEqual(result, (True, True, None))
+        self.assertEqual(statuses, ["start", "play"])
+
+    def test_enter_cloud_stream_returns_login_prompt_once_unauthenticated_lobby_persists(self):
+        from cloud.stream_recovery import ENTER_ERROR_MESSAGES, enter_cloud_stream
+
+        session = Mock()
+        session.connected.return_value = True
+        capture = Mock()
+        capture.get_frame.return_value = None
+        phases = iter(["login", "login", "login", "login"])
+        clock_now = [0.0]
+        statuses = []
+
+        def page(sess, action="read", phase=None):
+            if action == "read":
+                return next(phases)
+            return "entering"
+
+        def wait(duration):
+            clock_now[0] += 2.0
+            return False
+
+        with patch("cloud.stream_recovery._page", side_effect=page):
+            result = enter_cloud_stream(
+                session,
+                capture,
+                exit_event=threading.Event(),
+                on_status=lambda phase, msg: statuses.append(phase),
+                wait=wait,
+                clock=lambda: clock_now[0],
+                login_notify_delay=5.0,
+            )
+        self.assertEqual(result, (False, True, ENTER_ERROR_MESSAGES["login"]))
+        self.assertEqual(statuses, [])
+
+    def test_enter_cloud_stream_retries_swallowed_start_and_caps_attempts(self):
+        from cloud.stream_recovery import enter_cloud_stream
+
+        session = Mock()
+        session.connected.return_value = True
+        capture = Mock()
+        capture.get_frame.return_value = None
+        clock_now = [0.0]
+        actions = []
+
+        def page(sess, action="read", phase=None):
+            if action == "read":
+                return "start"
+            actions.append((clock_now[0], action, phase))
+            return "start"
+
+        def wait(duration):
+            clock_now[0] += 5.0
+            return False
+
+        with patch("cloud.stream_recovery._page", side_effect=page):
+            result = enter_cloud_stream(
+                session,
+                capture,
+                exit_event=threading.Event(),
+                wait=wait,
+                clock=lambda: clock_now[0],
+                enter_retry_interval=15.0,
+                max_enter_attempts=3,
+            )
+        self.assertEqual(result[0], False)
+        self.assertTrue(result[1])
+        assert result[2] is not None
+        self.assertIn("开始游戏", result[2])
+        self.assertEqual(actions, [(0.0, "enter", "start"), (15.0, "enter", "start"), (30.0, "enter", "start")])
+
+    def test_enter_cloud_stream_handles_error_refresh_budget_and_timeout(self):
+        from cloud.stream_recovery import ERROR_WAIT, enter_cloud_stream
+
+        session = Mock()
+        session.connected.return_value = True
+        capture = Mock()
+        capture.get_frame.return_value = None
+        clock_now = [0.0]
+        actions = []
+
+        def page(sess, action="read", phase=None):
+            if action == "read":
+                return "error"
+            actions.append((action, phase))
+            if action == "lobby":
+                return "navigating"
+            return "reloading"
+
+        def wait(duration):
+            clock_now[0] += ERROR_WAIT
+            return False
+
+        with patch("cloud.stream_recovery._page", side_effect=page):
+            result = enter_cloud_stream(
+                session,
+                capture,
+                exit_event=threading.Event(),
+                wait=wait,
+                clock=lambda: clock_now[0],
+            )
+        self.assertEqual(result[0], False)
+        assert result[2] is not None
+        self.assertIn("初始化或网络失败", result[2])
+        self.assertEqual(actions, [("reload", "error"), ("lobby", "error")])
+
+    def test_enter_cloud_stream_handles_cancel_and_window_close(self):
+        from cloud.stream_recovery import enter_cloud_stream
+
+        session = Mock()
+        session.connected.return_value = True
+        capture = Mock()
+        capture.get_frame.return_value = None
+        cancelled = threading.Event()
+        with patch("cloud.stream_recovery._page", return_value="login") as read_page:
+            cancelled.set()
+            self.assertEqual(
+                enter_cloud_stream(session, capture, exit_event=threading.Event(), is_cancelled=cancelled.is_set),
+                (False, False, None),
+            )
+            read_page.assert_not_called()
+
+        session.connected.return_value = False
+        with patch("cloud.stream_recovery._page") as read_page:
+            ready, entered, error = enter_cloud_stream(session, capture, exit_event=threading.Event())
+            self.assertFalse(ready)
+            self.assertFalse(entered)
+            assert error is not None
+            self.assertIn("已关闭", error)
+            read_page.assert_not_called()
+
+    def test_enter_cloud_stream_times_out_when_play_never_yields_frame(self):
+        from cloud.stream_recovery import NO_FIELD_WAIT, enter_cloud_stream
+
+        session = Mock()
+        session.connected.return_value = True
+        capture = Mock()
+        capture.get_frame.return_value = None
+        clock_now = [0.0]
+
+        def wait(duration):
+            clock_now[0] += NO_FIELD_WAIT
+            return False
+
+        with patch("cloud.stream_recovery._page", return_value="play"):
+            ready, entered, error = enter_cloud_stream(
+                session,
+                capture,
+                exit_event=threading.Event(),
+                wait=wait,
+                clock=lambda: clock_now[0],
+            )
+        self.assertFalse(ready)
+        self.assertFalse(entered)
+        assert error is not None
+        self.assertIn("超时", error)
+
+    def test_enter_cloud_stream_continues_if_lobby_becomes_ready_during_timeout_reload(self):
+        from cloud.stream_recovery import NO_FIELD_WAIT, enter_cloud_stream
+
+        session = Mock()
+        session.connected.return_value = True
+        capture = Mock()
+        frames = iter([None, object()])
+        capture.get_frame.side_effect = lambda **kw: next(frames)
+        reads = iter(["lobby", "lobby", "start", "play"])
+        clock_now = [0.0]
+        actions = []
+
+        def page(sess, action="read", phase=None):
+            if action == "read":
+                return next(reads)
+            actions.append((action, phase))
+            if action == "reload":
+                return "start"
+            return "entering"
+
+        def wait(duration):
+            clock_now[0] += NO_FIELD_WAIT if clock_now[0] == 0.0 else duration
+            return False
+
+        with patch("cloud.stream_recovery._page", side_effect=page):
+            result = enter_cloud_stream(
+                session,
+                capture,
+                exit_event=threading.Event(),
+                wait=wait,
+                clock=lambda: clock_now[0],
+            )
+        self.assertEqual(result, (True, True, None))
+        self.assertEqual(actions, [("reload", "lobby"), ("enter", "start")])
+
+    def test_on_destroy_clears_inputs_when_browser_closes_concurrently(self):
+        capture = Mock()
+        capture.session.connected.return_value = True
+        device = CloudInteraction(capture, Mock())
+        device.keys = {"KeyW": "w"}
+        device.buttons = {"left"}
+        with patch.object(device, "release_inputs", side_effect=ConnectionError("云游戏浏览器已关闭")):
+            device.on_destroy()
+        self.assertEqual(device.keys, {})
+        self.assertEqual(device.buttons, set())

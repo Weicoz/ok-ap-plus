@@ -14,7 +14,7 @@ Python 模块文件统一用 `snake_case.py`，`tests/` 中的测试文件用 `t
 | 目录 | 职责 |
 |------|------|
 | `main.py` / `main_debug.py` | 正式和调试入口。框架通过 `src/globals.py` 的 `my_app` 钩子安装其余启动补丁，CLI 共用此入口 |
-| `src/config.py` | 在框架初始化前安装窗口捕获和时间戳补丁，配置窗口、OCR、模板匹配、任务与 Tab |
+| `src/config.py` | 在框架初始化前安装语言、窗口捕获和时间戳补丁，配置窗口、OCR、模板匹配、任务与 Tab |
 | `cloud/browser.py` | 云游戏专用浏览器会话，默认使用 Edge，支持指定 Chromium 内核浏览器。复用框架 WebRTC 取帧，在浏览器事件循环内启动和关闭项目的 Playwright 驱动 |
 | `src/core/base_game_task.py` | **任务基类**：暂停感知计时、临时睡眠检查、配置迁移、异常处理、配置分组 |
 | `src/core/base_mixin/runtime_mixin.py` | 通用能力库，负责分辨率映射、单帧识别、识别器绑定和键鼠输入 |
@@ -22,6 +22,7 @@ Python 模块文件统一用 `snake_case.py`，`tests/` 中的测试文件用 `t
 | `src/core/base_mixin/framework_override_mixin.py` | 用同名覆写扩展框架方法，复用 `super()` 做模板和坐标分派。键鼠输入透传设备拒绝信号，保留校验、调试框和场景缓存重置 |
 | `src/core/detector/` | **识别层**：把四类识别源（模板 / YOLO / OCR / 按钮）归一成统一判据 `Hit` / `Detector`，供截图状态循环逐帧调用 |
 | `src/core/config_migration.py` | 配置键迁移工具（改键名时使用，防丢用户配置） |
+| `src/core/i18n.py` | 模块化 UI 翻译源（`i18n_src/*.json`）校验、格式化与纯标准库 `.mo` 编译器（本地启动/测试按 `mtime` 自动编） |
 | `src/core/game_window.py` | 定位游戏窗口，手动截图前后核对捕获目标，仅在子会话内处理截图焦点 |
 | `src/core/gathering.py` | 自动收集和路线收集共用的 F 提示定位、选中行图标与名称检查 |
 | `src/core/user_data.py` | 角色模板、战斗方案、路线及其调度配置、路线方案、账号覆盖、按键映射和日常汇总的持久化路径 |
@@ -35,7 +36,7 @@ Python 模块文件统一用 `snake_case.py`，`tests/` 中的测试文件用 `t
 | `src/image/combat_hud.py`、`src/image/element_marks.py` | 战斗与技能 HUD、首领架势状态、全队元素印记计数 |
 | `src/data/char_templates.py` | 本机角色头像与绑定索引 |
 | `src/interaction/` | 窗口与键鼠：`GameInteraction`、`CloudInteraction`、`GameChildSessionInteraction`、`child_session_agent`（子会话独立 Agent 入口：单 STA 线程 WGC 捕获、无边框 1080p 窗口贴合、前台保活与 `SendInput` 相对鼠标）、`ChildSessionLogonGuard`（子会话登录防护：Run/RunOnce 策略、StartupApproved 启动目录与 Run/Run32、UWP 启动项、含隐藏项的登录/会话切换计划任务以及 MuMu/UU 远程服务暂避与崩溃恢复）、`Mouse`、`ScreenPosition`。各输入后端与自动冲刺共用 `key_mapping.py`，任务传入原始键名，由发送端映射一次 |
-| `src/image/` | 图像算法：`rotated_template`（旋转模板匹配）、`stability`（图像指纹）、`frame_processes`、`hsv_config`、`button_detector`（固定 Box 按钮检测，无 OCR）、`glow_target_detector`（可射击光圈，HSV+圆弧拟合）、`treasure_band_detector`（开锁颜色带，HSV+连通域）、`rhythm_detector`（音游音符及长条头尾）、`jenga_detector`（祖赞卡之梯的悬挂图腾与塔顶） |
+| `src/image/` | 图像算法：`rotated_template`（旋转模板匹配）、`stability`（图像指纹）、`frame_processes`、`hsv_config`、`button_detector`（固定 Box 按钮检测，无 OCR）、`glow_target_detector`（可射击光圈，HSV+圆弧拟合）、`treasure_band_detector`（开锁颜色带，HSV+连通域）、`rhythm_detector`（音游音符及长条头尾）、`jenga_detector`（祖赞卡之梯的悬挂图腾与塔顶）、`kibo_pair_detector` 和 `kibo_pair_solver`（奇波好伙伴的棋盘识别和配对规划） |
 | `src/yolo/` | YOLO 模型注册（`models.py`）与 OpenVINO 推理 |
 | `src/tasks/onetime/` | 一次性任务 |
 | `src/home/` | [家园操作与调度](home_refactor.md)。收菜、孵化、背包、建筑导航、生产面板、库存快照、物品规划、批次调度、装备锻造和共用 OCR。每次运行由宿主任务提供取帧、输入和活跃时间 |
@@ -62,6 +63,7 @@ Python 模块文件统一用 `snake_case.py`，`tests/` 中的测试文件用 `t
 | `src/image/home_forge.py` | 锻造铺套装竖卡、左对齐难度胶囊、4 格原料与红字及数量控件防呆的单帧识别 |
 | `src/image/home_inventory.py`、`src/image/home_order_board.py` | 背包常规分类与装备 5 部位子页签、单目标装备双掩码匹配与重叠行去重、订单行与卡片的单帧识别 |
 | `src/image/home_hatch.py` | 孵化桩的蛋格位置、特殊标志、占用与选中状态、滚动条和星结卡用量区域 |
+| `src/image/raid_notice.py` | 识别左侧「危机讨伐」通知的倒计时，供孵化桩和种子小铺共用 |
 | `src/data/lang/` | `assets/lang/*.json` 的读取器 |
 | `ok_templates/` | 内置模板页截取的完整游戏画面和源标注 `coco_annotations.json` |
 | `assets/templates/` | 随应用发布的拆分模板，每个 PNG 保存一个标注区域 |
@@ -72,8 +74,12 @@ Python 模块文件统一用 `snake_case.py`，`tests/` 中的测试文件用 `t
 | `assets/map/` | 每个区域的灰度定位底图 `reference.jpg` 和保存原始坐标系、地图投影与传送点的 `map.json` |
 | `ok-script-toolkit.json` | VS Code 的 ok 开发插件使用的源目录、标签枚举路径与类名 |
 | `assets/lang/` | **OCR 匹配文本**（不是 UI 文案） |
-| `i18n/` | gettext 目录（**UI 文案**） |
-| `scripts/` `tools/` | 语言同步、PO 修复、lang 类型桩生成、更新 CDN 下载、地图和家园资产提取等工具 |
+| `i18n_src/` | 模块化 **UI 文案**源目录（按功能分 JSON，同文件聚合多语言，不随发版打包） |
+| `i18n/` | 编译产物目录（`i18n/*/LC_MESSAGES/ok.mo`，已忽略入库，由本地启动或 CI 从 `i18n_src/` 生成） |
+| `scripts/release/` | 发布流程专用脚本，生成和核对 `requirements.txt`，通过 Git 钩子同步更新仓库的文件路径 |
+| `tools/` | 开发与维护工具，包括资源提取、OCR 类型桩生成、模型训练和日志诊断。CI 也可直接调用这些工具 |
+| `tools/i18n.py` | [UI 翻译维护](#i18n)的命令行入口，扫描文案、格式化、校验、编译和修复译文 |
+| `tools/restore_log_screenshots.py` | 从去重日志包[恢复截图](#恢复日志截图)，根据标注信息重绘识别框 |
 | `tools/extract_home.py` | 家园资产统一入口，选择区服、版本和输出目录，一次更新全部家园资产 |
 | `tools/home/` | 家园表解析、建筑和配方关联、订单和背包索引、纹理导出与文件发布 |
 | `tools/sync_game_text.py` | 按游戏 ID 核对国服、日服和台服文本，更新 gettext、地图名称和 OCR 回归样本 |
@@ -539,6 +545,9 @@ GUI 读取任务发布的 `Progress` 快照。地图、报告和工坊预览共�
 
 所有路线由 `SuperQueueTask` 接入游戏执行器。在「路线管理」中选中路线，
 点击「打开路线目录」，即可找到 **`user_data/route/<路线目录>/meta.py`**。
+内置刷闪识别确认后先暂停执行器，随后将已标注并遮挡 UID 的通知图保存到
+`user_data/reports/shiny/`，只保留最近 12 张。普通路线暂停不会留图，保存失败不影响暂停和原有通知。
+
 每条路线独立配置，两个同为 `shiny` 的目录可以使用完全不同的调度器。
 
 路线按目录名引用。每项启动时重新加载并创建独立调度器。
@@ -860,7 +869,7 @@ ok-script 维护安装根目录的 `configs/`（任务参数和界面设置）�
 例如 `starborn.py` 中的 `Starborn`。
 `CharFactory` 启动时发现这些类。角色管理的下拉框、
 新绑定和战斗实例化共用这份名单，类名作为跨语言的稳定标识写入 JSON。
-在角色类上声明中文 `display_name` 属性并补齐六种语言的 gettext 翻译。
+在角色类上声明中文 `display_name` 属性并补齐五种语言的 gettext 翻译。
 如果旧模板绑定的角色缺少内置专属类，「全部模板」仍显示原绑定，
 默认战斗使用 `BaseChar`。用户可以直接在模板所在行编辑并保存新的绑定，
 当前队伍中使用同一 UUID 的槽位会同步更新。
@@ -974,6 +983,27 @@ ok-script 维护安装根目录的 `configs/`（任务参数和界面设置）�
 `META["scheduler"]` 中配置类或工厂。移除调度方法原有的 `combat` 形参，
 方法内通过 `self.combat` 访问当前战斗。
 
+### 自动闪避与弹反
+
+在「自动战斗」中分别设置红光闪避与黄光弹反。两项默认关闭，仅在战斗调度期间生效。
+调度器可通过 `CombatPolicy(auto_dodge=False, auto_parry=True)` 指定只弹反。
+每项独立解析，`None` 继承宿主设置，`True` 强制开启，`False` 强制关闭。
+两项都关闭时不启动监控。两色同帧出现时，优先响应已启用的红光。
+
+监控线程直接发键。只有启用事件收集（`CombatPolicy.collect_events=True`）时，
+对应的 `combat.flash_red` 或 `combat.flash_yellow` 才会在发键成功后进入事件队列。
+关闭事件收集时，监控线程仍会发送弹反输入，自定义调度器不应等待这两种事件。
+事件表示输入已发送，不能证明游戏内防御成功。
+`DefaultScheduler` 继续当前连招，只有声明 `preempt_on_parry = True` 的角色会因黄光在检查点让出行动。
+游戏取消的动作不会自动重试。
+
+自定义调度器用 `with combat.preempt_perform_on_flash() as preempted:` 包裹动作时，
+默认两色都可抢占。传入 `dodge=False, parry=True` 可只允许黄光打断动作，不影响发键和事件。
+使用 `from src.combat.combat_events import FlashDefensePreempted` 导入异常。
+`src.combat` 未导出该异常。
+在上下文外捕获 `FlashDefensePreempted`，按需在动作返回后检查 `preempted.is_set()`，
+由调度器决定如何恢复。原有动作保护和 `allow_preempt` 仍然生效。
+
 ### 自定义战斗元数据
 
 默认方案直接使用 `src/combat/meta.py` 的 `META`。
@@ -1042,9 +1072,22 @@ META = {
 
 ## 小游戏触发任务
 
-祖赞卡之梯、音游和宝箱开锁共用一个触发任务 `AutoMinigameTask`。
+祖赞卡之梯、音游、宝箱开锁和奇波好伙伴共用一个触发任务 `AutoMinigameTask`。
 该任务的 `run()` 读取一帧游戏画面，只检查设置中已开启的玩法。
 识别到对应界面后，任务在本次调用中持续处理后续帧。玩法结束或前台窗口改变时，把执行权交还给框架。
+
+## 奇波好伙伴
+
+玩家手动开始挑战。任务识别计时条、重置按钮和棋盘，并用同一帧的标题或剩余数量标签确认玩法。
+`KiboPairDetector` 以木色底板定位格子，区分白牌、悬停牌和已选中的青绿条纹牌。
+`plan_all` 规划两次转弯内可连通的同图案对。未知牌只参与挡路。
+点击前从新帧检查选中态、可连通性和格子位置。消除后核对剩余布局，发生重排就重新规划。
+
+盘面连续 2.4 秒无解时，只有所有图案识别完整、每类都是偶数且右下角数量一致，才允许尝试重开。
+默认只把棋盘区域保存到 `screenshots/kibo_reset_*.png`，保存后重新核对。
+设置 `_最大重置次数` 为 0 可禁用重开。
+无法确认新局、反复点选无效或超时时停止当前会话。检查画面后，重新启用「自动小游戏」可继续。
+图案维护和回归检查见仓库中的 `assets/kibo_pair/README.md`。
 
 ## 花瓣音游：自动演奏
 
@@ -1486,15 +1529,18 @@ star_link_icon 存在? ──否──> 返回（不在星结界面，不干预�
 
 ### 调试任务只在 debug 模式露面
 
-框架的任务列表和计划任务页（`TasksPage` / `ScheduleTaskTab`）都会用
-`getattr(task, 'visible', True)` 过滤，所以纯调试任务在 `__init__` 里写：
+框架的普通任务列表（`TasksPage`）用 `getattr(task, 'visible', True)` 过滤。
+计划任务页（`ScheduleTaskTab`）独立按 `support_schedule_task` 筛选，当前支持「一键日常」和「超级队列」。
+纯调试任务保留默认的 `support_schedule_task=False`，在 `__init__` 里写：
 
 ```python
 # self.debug 来自 executor.debug，运行 main_debug.py 时为 True
 self.visible = self.debug
 ```
 
-正式业务任务**不要**设 `visible`，任何模式下都应可见。当前按此约定归类的调试任务是
+普通业务任务沿用默认的 `visible=True`。
+超级队列和手动制作有独立管理页，宿主设置 `visible=False`。
+当前按上述约定归类的调试任务是
 `TestScreenshotTask`、`TestInteractionTask`、`TestTreasureBandTask`、`TestUINavigateTask`、`TestTeleportTask`。
 
 两条契约都由 `tests/test_task_config_visibility.py` 固化，改配置项时会被它挡住。
@@ -1513,37 +1559,85 @@ class MyTask(BaseGameTask):
 
 ## i18n
 
+语言列表由 `src/core/i18n.py` 的 `SUPPORTED_LOCALES` 定义，界面、OCR 和同步工具共用。
+`src/patches/language_patch.py` 在加载 Qt 翻译前同步框架的语言枚举和设置页名称。
+旧设置中的已移除语言按系统设置处理。若系统语言也已移除，则回退到简体中文。
+修改列表后，同步更新发布流程中的语言检查并验证设置页的语言切换。
+
 本项目有**两条互不混用**的翻译链路：
 
-**UI 文案**：代码用 `self.tr("中文")`，msgid 写入 `i18n/*/LC_MESSAGES/ok.po`，
-再编译 `.mo`：
+**UI 文案**：代码用 `self.tr("中文")`，按模块写入 `i18n_src/<模块>.json`（单文件聚合
+`zh_TW` / `en_US` / `ja_JP` / `ko_KR`，`zh_CN` 默认等于键名可省略）。
+编译后的 `i18n/*/LC_MESSAGES/ok.mo` 不提交到 Git。本地启动应用和跑单测会按修改时间自动编译。
+若旧工具清空了某种语言的译文，即使 `ok.mo` 比源文件新，启动时也会根据源文件恢复。
+GitHub Actions 发布（`sync` 与 `build`）和 PR 测试会自动校验并编译。
 
-```bash
-python tools/task_i18n_helper.py compile --i18n i18n  # 编译全部 .mo
-python tools/task_i18n_helper.py check --i18n i18n    # 重复时退出码为 1
-python scripts/validate_all.py                      # 编译并检查空 msgstr
+每个 `msgid` 只收录一次，按定义它的功能归类。其他页面引用同一文案时复用原条目。
+例如超级队列也能选择「使用元素石炉转换」，这个配置项和其他家园订单选项一起放在 `home.json`。
+
+| 文案来源 | `i18n_src/` 模块 |
+| --- | --- |
+| 通用按钮、运行状态、任务基类和窗口截图提示 | `common.json` |
+| 账号切换、多账户设置与任务配置覆盖 | `account.json` |
+| 云游戏浏览器设置、登录与串流恢复 | `cloud.json` |
+| 按键映射设置 | `key_mapping.json` |
+| 角色头像与模板管理 | `character.json` |
+| 战斗方案与自动战斗 | `combat.json` |
+| 一键日常、每日收菜、委托与汇总 | `daily.json` |
+| 源千代活动 | `chiyo.json` |
+| 家园日常、终端、库存、订单与生产 | `home.json` |
+| 路线录制与回放、路线与巡游共用的子路线编辑和导航提示 | `route.json` |
+| 巡游地图、飞行、途径点编辑和巡游报告 | `patrol.json` |
+| 队列方案、成员、定时与调度 | `super_queue.json` |
+| 创意工坊、投稿与安装 | `workshop.json` |
+| 自动收集、小游戏等触发任务及其调参项 | `trigger.json` |
+| 开发测试任务 | `debug.json` |
+| [从游戏表同步](#同步游戏文本)的角色名、物品名、地图名等 | `game_text.json` |
+
+### 维护 UI 翻译
+
+在仓库根目录运行 `tools/i18n.py`。新增文案时先扫描任务名称、配置和 `self.tr()` 中的字符串常量。
+`--missing` 只列出尚未收录的文案。按上表把译文补到对应模块，再格式化和编译。
+
+```powershell
+uv run --locked python tools/i18n.py scan --missing `
+    --task src/tasks/onetime/daily_task.py
+uv run --locked python tools/i18n.py format
+uv run --locked python tools/i18n.py compile --strict-format
 ```
 
-新增文案时，先用 `scan` 把该进 `.po` 的字符串列出来，避免漏翻：
+- `check --strict-format` 检查 JSON 语法、重复键、语言代码、空译文、排序和格式。
+  提交钩子和 PR 检查使用此命令，无需写入文件。
+- `format` 先校验所有模块的内容，再统一排序、缩进和换行。任一模块校验失败时，所有源文件保持原样。
+- `compile` 校验翻译内容并编译全部语言。PR 测试和发布时加 `--strict-format`，
+  格式检查失败时不写入 `ok.mo`。
+- `repair` 默认仅在本地统计疑似语言错用的词条。
+  加 `--apply --local-only` 可用 OpenCC 修复简繁中文并重新编译。
+  本地修复和在线翻译都跳过 `game_text.json`，其中的官方名称通过[同步游戏文本](#同步游戏文本)更新。
+  写回后用 `git diff -- i18n_src` 复核专有名词和占位符。
 
-```bash
-python tools/task_i18n_helper.py scan --task src/tasks/onetime/daily_task.py
+```powershell
+uv run --locked python tools/i18n.py repair
+uv run --locked python tools/i18n.py repair --apply --local-only
 ```
 
-**OCR 匹配文本**：放进 `assets/lang/<模块>.json`，每 key 下 6 种语言节点，
-代码用 `self.lang.<模块>.<key>` 读取。
+如需同时修复日文和韩文，可运行
+`uv run --locked --with deep-translator python tools/i18n.py repair --apply`。
+这会把相应候选词条的简中原文发给 Google 翻译。
 
-其它相关工具：
+调试版「诊断 → 开发者」中的「生成i18n文件」和「编译i18n文件」
+都会从 `i18n_src/` 重新编译全部语言，忽略旧的 `.po` 文件。
+「生成i18n文件」还会在资源管理器中定位输出目录。
+缺少翻译源或校验失败时会提示错误并保留已有译文。
 
-```bash
-# 重新生成 src/data/lang/_lang_typed.py 类型桩
+### 维护 OCR 匹配文本
+
+OCR 匹配文本放在 `assets/lang/<模块>.json`，每个键包含 5 种语言节点，
+代码用 `self.lang.<模块>.<key>` 读取。按游戏原文核对各语言的匹配规则，
+改动简中规则后用以下命令重新生成 `src/data/lang/_lang_typed.py` 类型桩。
+
+```powershell
 uv run --locked python tools/gen_lang_stubs.py
-
-# 补全 assets/lang/*.json 缺失语言（--dry-run 可预览）
-python scripts/lang_fill_missing.py
-
-# 修复 .po 中语言写错的条目
-python tools/repair_po_locales.py --apply
 ```
 
 ### 同步游戏文本
@@ -1565,13 +1659,13 @@ uv run --locked python -m unittest discover -s tests -p test_game_text.py
 `words` 按标题定位，保留完整的有符号文本 ID。
 缺少原文、装备引用变化或同一简中名对应不同译名时，先核对差异再同步。
 
-- UI 名称写入 `i18n/<语言>/LC_MESSAGES/ok.po` 并编译 `ok.mo`。保留配置键和简中原文。
+- UI 名称同步写入 `i18n_src/game_text.json`（已有词条按原模块原地更新）并编译 `ok.mo`。保留配置键和简中原文。
   配方和分品质成品分别对照。例如台服「奶香薯泥」的配方叫「乳香薯泥」，成品有「普通奶香薯泥」。
   日服种子商店选项去掉「普通の」，背包中的种子保留完整品质名。
 - 地区、普通传送点和家园路牌分别使用 `world_area`、`world_filter_mark` 和 `world_borthpos`。
   OCR 文件只自动写入 `assets/lang/map_names.json` 对应语言的 `string`。
   其他 OCR 规则逐语言核对，遇到不匹配时会指出模块和键名。
-  手工修正规则时保留已验证的 OCR 字形。改动简中规则后重新运行 `tools/gen_lang_stubs.py`。
+  手工修正规则时保留已验证的 OCR 字形，按[维护 OCR 匹配文本](#维护-ocr-匹配文本)更新类型桩。
 - `tests/fixtures/{cn,jp,tw}_ocr.json` 记录版本及各服可见文本。动态提示填入示例数量和道具名，
   按键提示去除按键标签。更换星结卡和资源完整性检查是不能自动确认的反例。
   测试无需联网，本地有对应缓存时还会从原表重新核对名称和样本。
@@ -1630,6 +1724,18 @@ OCR 数据在 `assets/lang/commission.json`，下拉菜单的本地化名称在 
 
 写视觉/任务逻辑的测试时用框架的 `TaskTestCase` + `set_image()`（静态图驱动），
 它可以断言"识别结果"与"决策方向"，但不能断言真实输入效果。
+
+### 恢复日志截图
+
+对于包含 `screenshots_dedup_info.json` 的日志包，在仓库根目录运行以下命令。
+
+```powershell
+uv run --locked python tools/restore_log_screenshots.py logs/example.zip
+```
+
+默认解压到日志包旁的 `example_restored/`，按原文件名补齐重复截图，并根据
+`_boxes.json` 重绘 `_boxed.png`。第二个位置参数可指定输出目录，
+`--no-rebuild-boxed` 可跳过重绘。
 
 ## 运行
 

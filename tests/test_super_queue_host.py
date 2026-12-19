@@ -11,12 +11,15 @@ from typing import Any
 from unittest.mock import Mock, patch
 
 import cv2
-from ok import TaskDisabledException, og
+import numpy as np
+from ok import Box, TaskDisabledException, WaitFailedException, og
 from ok.core.start_controller import StartController
+from ok.feature.FeatureSet import FeatureSet
 from ok.ui.qt.kit.theme import Theme, theme
+from ok.ui.qt.tasks.ScheduleTaskTab import CreateScheduleTaskDialog, ScheduleTaskTab
 from PySide6.QtCore import QEvent, QPoint, Qt
 from PySide6.QtGui import QKeyEvent
-from PySide6.QtWidgets import QApplication
+from PySide6.QtWidgets import QApplication, QListView
 
 from src.account import store as accounts
 from src.config import config
@@ -24,7 +27,9 @@ from src.core.base_game_task import BaseGameTask
 from src.core.user_data import queue_selection_file
 from src.data.feature_list import FeatureList
 from src.data.home_orders import FOOD_PRIORITIES, ITEM_RECIPES
+from src.data.page import Page, PageNotFoundError
 from src.gui.account_config_tab import AccountConfigTab
+from src.gui.home_item_grid import SearchableChoiceBox
 from src.gui.super_queue_tab import MemberDialog, SuperQueueTab
 from src.home.orders.board import BoardScan
 from src.home.planner import Order
@@ -41,7 +46,8 @@ from src.tasks.onetime.home_incubate_task import HomeIncubateTask
 from src.tasks.onetime.home_inventory_task import HomeProductionTask
 from src.tasks.onetime.seed_shop_task import SeedShopTask
 from src.tasks.onetime.super_queue_task import SuperQueueTask
-from src.tasks.queue_members import MemberSession, ReviewRequired, registered
+from src.tasks.queue_members import MemberSession, ReviewRequired, _panel_exit_button, registered
+from tests.test_home_fixtures import screen_executor
 
 ITEM = next(iter(ITEM_RECIPES))
 
@@ -80,6 +86,260 @@ class QueueFixture(unittest.TestCase):
         self.executor.onetime_tasks = [self.host, self.child, self.production]
         self.executor.get_task_by_class.side_effect = {type(t): t for t in self.executor.onetime_tasks}.__getitem__
         self.member = Member("task", next(iter(registered(self.executor))), options={"count": 4})
+
+
+class QueueRecoveryCase(QueueFixture):
+    """用真实页面图和模板回放队列成员交接，不向游戏发送输入。"""
+
+    def setUp(self):
+        super().setUp()
+        self.now = 0.0
+        self.host.active_time = lambda: self.now
+        self.executor.exit_event = None
+        self.executor.feature_set = FeatureSet(debug=False, coco_json="", **config["template_matching"])
+        self.executor.method.width, self.executor.method.height = 1920, 1080
+        self.executor.device_manager.supported_ratio = 16 / 9
+        self.actions = []
+        self.main = self.screen("screenshot_20260918_224930")
+        self.detail = self.screen("screenshot_20261127_222930")
+        self.blank = np.zeros_like(self.main)
+
+    @staticmethod
+    def screen(name):
+        image = cv2.imread(str(Path(__file__).resolve().parents[1] / "ok_templates" / f"{name}.png"))
+        assert image is not None
+        return cv2.resize(image, (1920, 1080))
+
+    def replay(self, task, timeline):
+        del task.ensure_main
+        task.check_resolution = Mock()
+        task.once_sleep_time = 0.45
+        task.sleep = Mock()
+        task.ocr = Mock(return_value=[])
+        task.map_panel_visible = Mock(return_value=False)
+        task.handle_confirm = Mock(side_effect=AssertionError("队列不得代为确认"))
+        task.back = Mock(side_effect=AssertionError("不能在未核实的页面返回"))
+        frames = iter(timeline)
+
+        def capture():
+            self.now, frame = next(frames)
+            if isinstance(frame, Exception):
+                raise frame
+            self.executor.frame = frame
+            return frame
+
+        def record(action, *args, **kwargs):
+            self.actions.append((self.now, action.center() if isinstance(action, Box) else action, *args))
+            return False
+
+        self.executor.next_frame.side_effect = capture
+        task.click = task.send_key = record
+
+    def test_production_retry_leaves_each_layer_and_waits_for_stable_hud(self):
+        host = self.host
+        host._load(Plan())
+        q = host.queue
+        run = q.acquire(PRODUCTION.id, time.time())
+        self.executor.next_frame.return_value = self.detail
+        with patch("src.tasks.onetime.super_queue_task.TerminalRunner") as runner:
+            advance = runner.return_value.advance
+            advance.side_effect = [PageNotFoundError(), SimpleNamespace(blocked=False, progressed=True, check_at=None)]
+            host._run_member(run)
+            self.assertEqual((run.phase, run.attempts), ("retry", 1))
+            self.assertEqual(self.actions, [])
+            buildings = self.screen("screenshot_20261213_010652")
+            home = self.screen("screenshot_20261127_220754")
+            menu = self.screen("screenshot_20261127_221520")
+            self.replay(
+                host,
+                [
+                    (0, self.detail),
+                    (0.1, self.detail),
+                    (0.6, self.detail),
+                    (1.2, self.detail),
+                    (1.3, None),
+                    (1.4, self.blank),
+                    (1.9, buildings),
+                    (2.5, home),
+                    (3.1, menu),
+                    (3.3, self.main),
+                    (4, self.main),
+                    (5, self.main),
+                ],
+            )
+            host._run_member(q.acquire(PRODUCTION.id, run.due))
+        self.assertEqual(self.actions, [(at, "esc") for at in (0, 0.6, 1.2, 1.9, 2.5, 3.1)])
+        self.assertEqual((advance.call_count, self.now), (2, 5))
+        self.assertEqual(q.state.history[PRODUCTION.id].result, "done")
+        self.assertIsNone(host.queue_context)
+        with self.assertRaises(RouteNavigationError):
+            host._inspect_frame(None)
+
+    def test_next_task_relocates_close_and_skips_loading_empty_and_unknown_frames(self):
+        child = self.child
+        self.host._load(Plan((self.member,), production=False))
+        shop = self.screen("screenshot_20261127_172905")
+        confirm = self.screen("screenshot_20260925_124000")
+        panel = self.screen("seed_shop_list")
+        loading = shop.copy()
+        child.is_loading_screen = lambda frame: frame is loading
+        self.replay(
+            child,
+            [
+                (0, shop),
+                (0.4, shop),
+                (0.5, shop),
+                (1, shop),
+                (1.1, None),
+                (1.9, loading),
+                (2, self.blank),
+                (2.5, self.blank),
+                (3, confirm),
+                (3.1, panel),
+                (3.6, panel),
+                (3.7, self.main),
+                (4.6, self.main),
+                (5.3, self.main),
+            ],
+        )
+        self.host._run_member(self.host.queue.acquire(self.member.id, time.time()))
+        self.assertEqual(self.actions, [(0.4, (1618, 339)), (1, (1618, 339)), (3, (1426, 437)), (3.6, "esc")])
+        child.run.assert_called_once()
+        child.handle_confirm.assert_not_called()
+        self.assertNotIn("queue_context", vars(child))
+
+    def test_only_foreground_close_and_enabled_tutorial_arrow_are_clicked(self):
+        host = self.host
+        host._load(Plan())
+        host.queue_context = MemberSession(host, host.queue, host.queue.acquire(PRODUCTION.id, time.time()))
+        records = self.screen("screenshot_20260916_022346")
+        first = self.screen("screenshot_20261126_103132")
+        last = self.screen("screenshot_20261126_103140")
+        self.replay(
+            host,
+            [
+                (0, records),
+                (0.5, records),
+                (1, first),
+                (1.5, first),
+                (2, last),
+                (2.5, last),
+                (3, self.main),
+                (4, self.main),
+                (5, self.main),
+            ],
+        )
+        # 模拟末页的“关闭”文字暂时漏识，禁止继续翻页。
+        host._prepare_member()
+        self.assertEqual(self.actions, [(0.5, (1372, 243)), (1.5, (1544, 486))])
+
+    def test_result_panels_picker_inventory_and_map_use_their_own_exits(self):
+        host = self.host
+        host._load(Plan())
+        host.queue_context = MemberSession(host, host.queue, host.queue.acquire(PRODUCTION.id, time.time()))
+
+        def fixture(name, x, y):
+            frame = self.blank.copy()
+            crop = cv2.imread(str(Path(__file__).parent / "fixtures" / name))
+            assert crop is not None
+            frame[y : y + crop.shape[0], x : x + crop.shape[1]] = crop
+            return frame
+
+        panels = [
+            self.screen("home_hatch_result"),
+            self.screen("screenshot_20261127_225433"),
+            self.screen("screenshot_20260925_153427"),
+            fixture("home_orders/ja_material_choice.jpg", 300, 246),
+            fixture("home_orders/inventory.jpg", 167, 160),
+            fixture("home_forge/equip_slot1_p1.webp", 167, 160),
+            self.screen("screenshot_20260925_130033"),
+            fixture("map/valley.webp", 548, 298),
+            fixture("home_buildings/forge.png", 88, 420),
+            fixture("home_buildings/orchard.png", 288, 264),
+            fixture("home_buildings/bright_tin_mine.png", 288, 264),
+        ]
+        timeline = [(i + dt, frame) for i, frame in enumerate(panels) for dt in (0, 0.5)]
+        self.replay(host, [*timeline, *((len(panels) + dt, self.main) for dt in range(3))])
+        del host.map_panel_visible
+        host._map_text = Mock(return_value=[])
+        host._prepare_member()
+        self.assertEqual(
+            self.actions,
+            [
+                (0.5, 0.5, 0.93),
+                (1.5, host.safe_box.center()),
+                (2.5, host.safe_box.center()),
+                (3.5, (1578, 284)),
+                *((i + 0.5, "esc") for i in range(4, len(panels))),
+            ],
+        )
+
+    def test_exit_label_requires_one_matching_button_and_skips_repeat_or_continue(self):
+        executor = screen_executor()
+        task = BaseGameTask(executor, self.app)
+        japanese = cv2.imread(str(Path(__file__).parent / "fixtures/commission/ja_result_buttons.png"))
+        assert japanese is not None
+        for name, expected in (
+            ("screenshot_20260925_001334", (1280, 943)),
+            ("ja_result_buttons", (1280, 943)),
+            ("screenshot_20261126_103140", (960, 864)),
+            ("screenshot_20261126_103132", None),
+            ("screenshot_20261217_230959", None),
+        ):
+            with self.subTest(name=name):
+                frame = japanese if name == "ja_result_buttons" else self.screen(name)
+                executor.frame = frame
+                executor.method.height, executor.method.width = frame.shape[:2]
+                button = _panel_exit_button(task, frame)
+                if expected is None:
+                    self.assertIsNone(button)
+                else:
+                    self.assertIsNotNone(button)
+                    for actual, target in zip(button.center(), expected, strict=True):
+                        self.assertAlmostEqual(actual, target, delta=5)
+
+        with patch.object(task, "ocr", return_value=[Mock(), Mock()]):
+            self.assertIsNone(_panel_exit_button(task, self.main))
+        with (
+            patch.object(task.lang.navigation, "matchers_for_all_locales", return_value=[]),
+            patch.object(task, "ocr") as ocr,
+        ):
+            self.assertIsNone(_panel_exit_button(task, self.main))
+            ocr.assert_not_called()
+
+    def test_main_already_visible_and_back_disabled_do_not_send_inputs(self):
+        host = self.host
+        host._load(Plan())
+        host.queue_context = MemberSession(host, host.queue, host.queue.acquire(PRODUCTION.id, time.time()))
+        popup = self.screen("screenshot_20261127_172905")
+        self.replay(host, [(0, self.main), (0.8, self.main), (1.6, self.main), (2, popup), (3, popup), (4, self.main)])
+        host._prepare_member()
+        self.assertEqual(self.now, 1.6)
+        host.ensure_main(esc=False)
+        self.assertEqual(self.now, 4)
+        self.assertFalse(self.actions)
+
+    def test_missing_exit_never_confirms_or_backtracks_and_cancellation_propagates(self):
+        host = self.host
+        host._load(Plan((self.member,), production=False))
+        run = host.queue.acquire(self.member.id, time.time())
+        host.queue_context = MemberSession(host, host.queue, run)
+        # 只剩确认勾，没有可核实的关闭入口。跨过一次 PageNotFoundError 仍不能点确认。
+        confirm = self.screen("screenshot_20260925_124000")
+        confirm[:550] = 0
+        self.replay(host, [(0, self.blank), (1, self.blank), (3.1, confirm), (3.2, confirm), (4, confirm)])
+        with self.assertRaises(WaitFailedException):
+            host.ensure_main(time_out=4)
+        self.assertFalse(self.actions)
+        host.handle_confirm.assert_not_called()
+        self.executor.next_frame.side_effect = [self.detail, TaskDisabledException()]
+        with self.assertRaises(TaskDisabledException):
+            host._prepare_member()
+        self.assertEqual(self.actions, [(4, "esc")])
+        self.assertFalse(host._logged_in)
+        self.assertTrue(all(page.parent is None for page in Page.iter_pages()))
+        with self.assertRaises(RouteNavigationError):
+            host._inspect_frame(None)
 
 
 class HostCase(QueueFixture):
@@ -371,7 +631,8 @@ class HostCase(QueueFixture):
 
     def test_hidden_entries_and_unarmed_launch(self):
         names = [n for _, n in config["onetime_tasks"]]
-        self.assertEqual(names[8:10], ["SuperQueueTask", "HomeProductionTask"])
+        queue_index = names.index("SuperQueueTask")
+        self.assertEqual(names[queue_index : queue_index + 2], ["SuperQueueTask", "HomeProductionTask"])
         self.assertFalse({"RunRouteTask", "RunPatrolTask"}.intersection(names))
         self.assertEqual(list(registered(self.executor).values()), [self.child])
         for task in (self.host, self.production):
@@ -768,6 +1029,22 @@ class GuiCase(QueueFixture):
             Plan((self.member, Member("order", str(ITEM)), Member("patrol", "missing", schedule=Schedule())))
         )
 
+    def test_schedule_dialog_offers_queue_alongside_daily_and_emits_original_index(self):
+        daily = DailyTask(self.executor, self.app)
+        self.executor.onetime_tasks = [daily, self.child, self.host, self.production]
+        dialog = CreateScheduleTaskDialog(self.tab)
+        self.addCleanup(self.close_tab, dialog)
+        self.assertEqual(dialog.tasks, [daily, self.host])
+        dialog.task_combo.setCurrentIndex(1)
+        self.assertEqual(dialog.task_combo.currentText(), "超级队列")
+        created = Mock()
+        dialog.task_created.connect(created)
+        dialog.on_create()
+        created.assert_called_once()
+        name, index = created.call_args.args[:2]
+        self.assertEqual((name, index), ("超级队列", 3))
+        self.assertEqual(ScheduleTaskTab._task_identifier(index), "src.tasks.onetime.super_queue_task.SuperQueueTask")
+
     def test_account_editor_only_persists_changes_for_the_edited_account(self):
         accounts.sync_account_list_text("first\nsecond")
         daily = DailyTask(self.executor, self.app)
@@ -1029,10 +1306,50 @@ class GuiCase(QueueFixture):
             self.assertFalse(dlg.hint.isVisible())
         dlg.kind.setCurrentIndex(dlg.kind.findData("order"))
         self.qt_app.processEvents()
+        self.assertFalse(hasattr(dlg, "target_search"))
+        self.assertIsInstance(dlg.target, SearchableChoiceBox)
+        self.assertTrue(dlg.target.isEditable())
+        target_view = dlg.target.view()
+        self.assertIsInstance(target_view, QListView)
+        assert isinstance(target_view, QListView)
+        self.assertTrue(target_view.uniformItemSizes())
+        self.assertTrue(dlg.target.popup_view().uniformItemSizes())
         self.assertTrue(dlg.kiln.isVisible())
         self.assertLess(dlg.quantity.geometry().bottom(), dlg.kiln.y())
+        target_edit = dlg.target.lineEdit()
+        assert target_edit is not None
+        target_edit.setText("ruanmub")
+        self.assertEqual(dlg.target.currentData(), "350000")
+        self.assertEqual(dlg.target.currentData(Qt.ItemDataRole.DisplayRole), "软木板")
+        target_edit.setText("普通派派粉")
+        self.assertEqual(dlg.target.currentData(), "1400601")
+        self.assertEqual(dlg.target.currentData(Qt.ItemDataRole.DisplayRole), "普通派派粉  1★")
+        self.assertEqual(self.tab.choices("order")["1400601"], "普通派派粉  1★")
+        self.assertEqual(self.tab.choices("order")["1400605"], "臻品派派粉  5★")
+        self.assertTrue(dlg.ok_button.isEnabled())
+        target_edit.setText("zzzz_nonexistent")
+        self.assertEqual(dlg.target.count(), 0)
+        self.assertIsNone(dlg.target.currentData())
+        self.assertTrue(dlg.target.isEnabled())
+        self.assertFalse(dlg.ok_button.isEnabled())
+        self.assertTrue(dlg.hint.isVisible())
+        self.assertEqual(dlg.hint.text(), "没有匹配的物品")
+        target_edit.setText("")
+        self.assertIsNone(dlg.target.currentData())
+        self.assertFalse(dlg.ok_button.isEnabled())
+        self.assertFalse(dlg.hint.isVisible())
+        # Missing saved order target keeps the unavailable-target hint visible.
+        missing_dlg = MemberDialog(self.tab, Member("order", "999999"))
+        self.addCleanup(missing_dlg.deleteLater)
+        missing_dlg.open()
+        self.qt_app.processEvents()
+        self.assertFalse(missing_dlg.ok_button.isEnabled())
+        self.assertTrue(missing_dlg.hint.isVisible())
+        self.assertEqual(missing_dlg.hint.text(), "没有可用目标，请检查配置。")
+        missing_dlg.close()
         dlg.kind.setCurrentIndex(dlg.kind.findData("task"))
         self.qt_app.processEvents()
+        self.assertFalse(dlg.target.isEditable())
         self.assertTrue(dlg.options.isVisible())
         self.assertFalse(dlg.kiln.isVisible())
         self.assertEqual(dlg.pages.verticalScrollBar().maximum(), 0)

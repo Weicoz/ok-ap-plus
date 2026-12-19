@@ -14,6 +14,7 @@ from src.home.harvest import claim_home
 from src.home.hatch import HatchClaimFailed
 from src.tasks.onetime.daily_task import DailyTask
 from src.tasks.onetime.home_daily_task import HomeDailyTask
+from src.tasks.onetime.home_dining_task import HomeDiningTask
 from src.tasks.onetime.home_hatch_task import HomeHatchTask
 from src.tasks.onetime.home_incubate_task import HomeIncubateTask
 from src.tasks.onetime.seed_shop_task import SeedShopTask
@@ -223,6 +224,51 @@ class TestHomeDailyFlow(unittest.TestCase):
         self.steps.hatch.side_effect = HatchClaimFailed()
         with self.assertRaises(HatchClaimFailed):
             self.home.run()
+
+    def test_auto_dining_is_off_by_default_and_runs_as_explicit_sub_task(self):
+        self.assertIs(self.home.config["自动补餐桌"], False)
+        self.assertFalse(any(isinstance(task, HomeDiningTask) for task in self.executor.onetime_tasks))
+        self.home.run()
+        self.assertEqual(self.steps.mock_calls, [call.claim(self.home), call.hatch(), call.ui_ensure(page_main)])
+
+        dining = HomeDiningTask(self.executor, self.app)
+        dining.config = dict(dining.default_config)
+        self.executor.onetime_tasks.append(dining)
+        dining.run = self.steps.dining
+        self.home.config["自动补餐桌"] = True
+        self.steps.mock_calls.clear()
+        self.home.run()
+        self.assertEqual(
+            self.steps.mock_calls,
+            [call.claim(self.home), call.hatch(), call.dining(), call.ui_ensure(page_main)],
+        )
+
+    def test_missing_enabled_dining_task_fails_home_daily(self):
+        self.home.config["自动补餐桌"] = True
+        with self.assertRaisesRegex(RuntimeError, "自动补餐桌"):
+            self.home.run()
+
+    def test_daily_applies_dining_options_per_account_without_leaking(self):
+        dining = HomeDiningTask(self.executor, self.app)
+        dining.config = dict(dining.default_config)
+        self.executor.onetime_tasks.append(dining)
+        daily = DailyTask(self.executor, self.app)
+        daily.running = True
+        daily.config = {"多账户独立配置": True}
+        recorded = []
+        dining.run = lambda: recorded.append((dining.current_user, dining._sub_task_cfg("自动做波波饼")))
+        overrides = {
+            ("first", "HomeDailyTask"): {"自动补餐桌": "true"},
+            ("first", "HomeDiningTask"): {"自动做波波饼": "true"},
+            ("second", "HomeDailyTask"): {"自动补餐桌": True},
+        }
+        with patch("src.account.override_mixin.get_account_task_overrides") as lookup:
+            lookup.side_effect = lambda account, name, **kwargs: overrides.get((account, name))
+            for daily.current_user in ("first", "second", "third"):
+                daily.home_daily.run()
+        self.assertEqual(recorded, [("first", True), ("second", False)])
+        self.assertIsNone(dining._account_override_provider)
+        self.assertIs(dining._sub_task_cfg("自动做波波饼"), False)
 
 
 class TestHomeHarvest(unittest.TestCase):

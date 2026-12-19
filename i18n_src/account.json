@@ -1,0 +1,220 @@
+{
+  "从账号列表或已有覆盖中选择": {
+    "zh_TW": "從帳號列表或已有覆蓋設定中選擇",
+    "ja_JP": "アカウント一覧または設定済みのアカウントから選択"
+  },
+  "任务": {
+    "zh_TW": "任務",
+    "en_US": "Task",
+    "ja_JP": "タスク",
+    "ko_KR": "작업"
+  },
+  "任务属性配置": {
+    "zh_TW": "任務屬性配置",
+    "en_US": "Task Attribute Settings",
+    "ja_JP": "タスク属性設定",
+    "ko_KR": "작업 속성 설정"
+  },
+  "保存当前账号的完整任务配置快照。任务默认值变化不会影响已保存账号。": {
+    "zh_TW": "儲存目前帳號的完整任務設定快照。任務預設值變更不會影響已儲存的帳號。",
+    "en_US": "Save a full snapshot of task settings for this account. Changes to task defaults will not affect saved accounts.",
+    "ja_JP": "現在のアカウントのタスク設定をすべて保存します。初期設定が変わっても、保存済みの設定には影響しません。",
+    "ko_KR": "현재 계정의 작업 설정 전체를 저장합니다. 작업 기본값이 바뀌어도 저장된 계정에는 영향을 주지 않습니다."
+  },
+  "保存当前账号配置": {
+    "zh_TW": "儲存目前帳號配置",
+    "en_US": "Save Current Account Settings",
+    "ja_JP": "現在のアカウント設定を保存",
+    "ko_KR": "현재 계정 설정 저장"
+  },
+  "保存账号列表": {
+    "zh_TW": "儲存帳號列表",
+    "en_US": "Save Account List",
+    "ja_JP": "アカウントリストを保存",
+    "ko_KR": "계정 목록 저장"
+  },
+  "多账户模式": {
+    "zh_TW": "多帳號模式",
+    "ja_JP": "複数アカウントモード"
+  },
+  "多账户独立配置": {
+    "zh_TW": "各帳號獨立設定",
+    "ja_JP": "アカウント別設定"
+  },
+  "就绪": {
+    "zh_TW": "就緒",
+    "en_US": "Ready",
+    "ja_JP": "準備完了",
+    "ko_KR": "준비됨"
+  },
+  "已保存当前账号配置": {
+    "zh_TW": "已儲存目前帳號配置",
+    "en_US": "Current account settings saved",
+    "ja_JP": "現在のアカウント設定を保存しました",
+    "ko_KR": "현재 계정 설정이 저장되었습니다"
+  },
+  "已清空账号全部覆盖：{account}": {
+    "zh_TW": "已清空帳號全部覆蓋：{account}",
+    "en_US": "Cleared all account overrides: {account}",
+    "ja_JP": "アカウントの全上書きをクリアしました：{account}",
+    "ko_KR": "계정의 모든 재정의가 지워졌습니다: {account}"
+  },
+  "已清空：{account} / {task} 覆盖": {
+    "zh_TW": "已清空：{account} / {task} 覆蓋",
+    "en_US": "Cleared override: {account} / {task}",
+    "ja_JP": "上書きをクリアしました：{account} / {task}",
+    "ko_KR": "재정의가 지워졌습니다: {account} / {task}"
+  },
+  "开启后同一任务可为不同账号使用不同参数\n在「账号配置」页为每个账号设置要覆盖的项": {
+    "zh_TW": "開啟後，同一任務可為不同帳號使用不同參數。\n請在「帳號配置」頁為各帳號設定要覆蓋的項目。",
+    "ja_JP": "同じタスクでもアカウントごとに異なる設定を使えます。\n「アカウント設定」で各アカウントの設定を上書きしてください。"
+  },
+  "开启后按账号列表逐个切换账号执行": {
+    "zh_TW": "開啟後依照帳號列表逐一切換帳號執行。",
+    "ja_JP": "オンにすると、一覧の順にアカウントを切り替えて実行します。"
+  },
+  "开始第 {idx}/{total} 个账号({suffix}){log_suffix}": {
+    "zh_TW": "開始第 {idx}/{total} 個賬號({suffix}){log_suffix}",
+    "en_US": "Starting account {idx}/{total} ({suffix}){log_suffix}",
+    "ja_JP": "アカウント {idx}/{total}（{suffix}）を開始します{log_suffix}",
+    "ko_KR": "계정 {idx}/{total}({suffix}) 시작{log_suffix}"
+  },
+  "当前账号配置没有变化": {
+    "zh_TW": "目前帳號配置沒有變化",
+    "en_US": "No changes to current account settings",
+    "ja_JP": "現在のアカウント設定に変更はありません",
+    "ko_KR": "현재 계정 설정에 변경 사항이 없습니다"
+  },
+  "按账号和任务配置独立参数。先选账号，再选任务，下面会自动出现该任务的属性控件。账号页只需要填写账号名，无需填写密码。系统兼容旧格式 `账号,密码` 但不会保存密码。": {
+    "zh_TW": "可為每個帳號的各項任務分別設定參數。先選擇帳號，再選擇任務，下方就會顯示設定項目。帳號頁只需填寫帳號名稱，無須填寫密碼。系統仍支援舊的「帳號,密碼」格式，但不會儲存密碼。",
+    "ja_JP": "アカウントとタスクごとに設定を変更できます。アカウントを選んでからタスクを選ぶと、下に設定項目が表示されます。アカウント欄には名前だけを入力してください。従来の「アカウント,パスワード」形式にも対応していますが、パスワードは保存しません。"
+  },
+  "未能确认切换账号，已停止日常任务。": {
+    "zh_TW": "無法確認帳號切換，已停止日常任務。",
+    "en_US": "Could not verify the account switch. Daily tasks stopped.",
+    "ja_JP": "アカウントの切り替えを確認できなかったため、デイリータスクを停止しました。",
+    "ko_KR": "계정 전환을 확인할 수 없어 일일 작업을 중지했습니다."
+  },
+  "每行一个账号名，无需密码": {
+    "zh_TW": "每行一個帳號名，無需密碼",
+    "en_US": "One account name per line, no password needed",
+    "ja_JP": "1行にアカウント名を1つ、パスワード不要",
+    "ko_KR": "한 줄에 계정 이름 하나, 비밀번호 불필요"
+  },
+  "每行一个账号，切换顺序即执行顺序": {
+    "zh_TW": "每行填寫一個帳號，依列表順序切換並執行。",
+    "ja_JP": "1行につき1つのアカウントを入力します。上から順に切り替えて実行します。"
+  },
+  "清空当前任务覆盖": {
+    "zh_TW": "清空目前任務覆蓋",
+    "en_US": "Clear Current Task Override",
+    "ja_JP": "現在のタスク上書きをクリア",
+    "ko_KR": "현재 작업 재정의 지우기"
+  },
+  "清空当前账号全部覆盖": {
+    "zh_TW": "清空目前帳號全部覆蓋",
+    "en_US": "Clear All Account Overrides",
+    "ja_JP": "アカウントの全上書きをクリア",
+    "ko_KR": "계정의 모든 재정의 지우기"
+  },
+  "第 {idx}/{total} 个账号为空，已跳过": {
+    "zh_TW": "第 {idx}/{total} 個賬號為空，已跳過",
+    "en_US": "Skipped empty account {idx}/{total}",
+    "ja_JP": "アカウント {idx}/{total} は空のためスキップしました",
+    "ko_KR": "계정 {idx}/{total}이 비어 있어 건너뛰었습니다."
+  },
+  "该任务暂无可编辑配置项": {
+    "zh_TW": "該任務暫無可編輯配置項",
+    "en_US": "This task has no editable settings",
+    "ja_JP": "このタスクには編集可能な設定がありません",
+    "ko_KR": "이 작업에는 편집 가능한 설정이 없습니다"
+  },
+  "请先选择账号": {
+    "zh_TW": "請先選擇帳號",
+    "en_US": "Select an account first",
+    "ja_JP": "先にアカウントを選択してください",
+    "ko_KR": "먼저 계정을 선택하세요"
+  },
+  "请先选择账号与任务": {
+    "zh_TW": "請先選擇帳號與任務",
+    "en_US": "Select an account and a task first",
+    "ja_JP": "先にアカウントとタスクを選択してください",
+    "ko_KR": "먼저 계정과 작업을 선택하세요"
+  },
+  "请返回游戏登录页，等待切换账号。": {
+    "zh_TW": "請返回遊戲登入頁，等待切換帳號。",
+    "en_US": "Return to the game login screen and wait for the account switch.",
+    "ja_JP": "ゲームのログイン画面に戻り、アカウントの切り替えをお待ちください。",
+    "ko_KR": "게임 로그인 화면으로 돌아가 계정 전환을 기다려 주세요."
+  },
+  "账号": {
+    "zh_TW": "帳號",
+    "en_US": "Account",
+    "ja_JP": "アカウント",
+    "ko_KR": "계정"
+  },
+  "账号A\n账号B": {
+    "zh_TW": "帳號A\n帳號B",
+    "ja_JP": "アカウントA\nアカウントB"
+  },
+  "账号任务覆盖操作": {
+    "zh_TW": "帳號任務覆蓋操作",
+    "en_US": "Account Task Override Actions",
+    "ja_JP": "アカウントタスク上書き操作",
+    "ko_KR": "계정 작업 재정의 작업"
+  },
+  "账号任务选择": {
+    "zh_TW": "帳號任務選擇",
+    "en_US": "Account Task Selection",
+    "ja_JP": "アカウントタスク選択",
+    "ko_KR": "계정 작업 선택"
+  },
+  "账号列表": {
+    "zh_TW": "帳號列表",
+    "en_US": "Account List",
+    "ja_JP": "アカウントリスト",
+    "ko_KR": "계정 목록"
+  },
+  "账号列表已保存（新建 {created}，复用 {reused}）": {
+    "zh_TW": "帳號列表已儲存（新建 {created}，復用 {reused}）",
+    "en_US": "Account list saved (created {created}, reused {reused})",
+    "ja_JP": "アカウントリストを保存しました（新規 {created}、再利用 {reused}）",
+    "ko_KR": "계정 목록이 저장되었습니다 (새로 만듦 {created}, 재사용 {reused})"
+  },
+  "账号列表操作": {
+    "zh_TW": "帳號列表操作",
+    "en_US": "Account List Actions",
+    "ja_JP": "アカウントリスト操作",
+    "ko_KR": "계정 목록 작업"
+  },
+  "账号基础设置": {
+    "zh_TW": "帳號基礎設定",
+    "en_US": "Account Basic Settings",
+    "ja_JP": "アカウント基本設定",
+    "ko_KR": "계정 기본 설정"
+  },
+  "账号格式错误，已跳过: {line}": {
+    "zh_TW": "賬號格式錯誤，已跳過: {line}",
+    "en_US": "Skipped an invalid account entry: {line}",
+    "ja_JP": "形式が正しくないためアカウントをスキップしました：{line}",
+    "ko_KR": "계정 형식이 잘못되어 건너뛰었습니다. {line}"
+  },
+  "账号配置": {
+    "zh_TW": "帳號配置",
+    "en_US": "Account Settings",
+    "ja_JP": "アカウント設定",
+    "ko_KR": "계정 설정"
+  },
+  "账号配置中心": {
+    "zh_TW": "帳號配置中心",
+    "en_US": "Account Settings Center",
+    "ja_JP": "アカウント設定センター",
+    "ko_KR": "계정 설정 센터"
+  },
+  "选择任务后自动渲染属性控件": {
+    "zh_TW": "選擇任務後自動渲染屬性控制項",
+    "en_US": "Renders the attribute widgets after selecting a task",
+    "ja_JP": "タスク選択後に属性ウィジェットを描画します",
+    "ko_KR": "작업 선택 후 속성 위젯을 렌더링합니다"
+  }
+}

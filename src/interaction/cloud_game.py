@@ -1,8 +1,10 @@
 """ok-script capture and input for the private cloud game window."""
 
+import logging
 import math
 import threading
 import time
+from collections.abc import Callable
 
 from ok.device.capture import BaseCaptureMethod
 from ok.device.interaction import BaseInteraction
@@ -45,6 +47,22 @@ class CloudCapture(BaseCaptureMethod):
 
 _MODIFIERS = {"Alt": 1, "Control": 2, "Shift": 8}
 _CLOUD_IDLE_POS = idle_cursor_pos(1920, 1080) or (1912, 1072)
+# Chromium CDP normalizes wheelDelta to ±120 and Welink SDK clamps every mousewheel
+# event to a single ±120 notch (~26.5ms/tick sequentially when minimized).
+CLOUD_WHEEL_TICK_BUDGET = 0.04
+CLOUD_SCROLL_CHUNK_TICKS = 8
+
+
+def cloud_scroll_budget(target, ticks: int, calls: int = 1) -> float:
+    """Return extra timeout seconds needed for sequential per-tick cloud scrolling."""
+    interaction = (
+        target
+        if isinstance(target, CloudInteraction)
+        else getattr(getattr(target, "executor", None), "interaction", None)
+    )
+    if not isinstance(interaction, CloudInteraction):
+        return 0.0
+    return abs(int(ticks)) * max(0, int(calls)) * CLOUD_WHEEL_TICK_BUDGET
 
 
 class CloudInteraction(BaseInteraction):
@@ -61,6 +79,7 @@ class CloudInteraction(BaseInteraction):
         self.buttons = set()
         self._releasing_buttons = set()
         self.position = (960, 540)
+        self._position_synced = False
         self._park_after_release = False
 
     @property
@@ -185,6 +204,7 @@ class CloudInteraction(BaseInteraction):
         self._call("mouse", type=event, **fields)
         self.buttons = held
         self.position = fields["x"], fields["y"]
+        self._position_synced = True
 
     def park_cursor(self, *, delay=IDLE_CURSOR_RESTORE_DELAY):
         with self.lock:
@@ -210,6 +230,7 @@ class CloudInteraction(BaseInteraction):
                 return
             if delivered:
                 self.position = _CLOUD_IDLE_POS
+                self._position_synced = True
 
     def move(self, x, y):
         with self.lock:
@@ -252,10 +273,61 @@ class CloudInteraction(BaseInteraction):
             finally:
                 self.mouse_up(key=key)
 
+    def tap_flash_control(
+        self, key: str, button: str | None, duration: float, timeout: float, wait: Callable[[float], object]
+    ) -> bool:
+        """Return whether the browser confirmed the press, independently of the release receipt."""
+        if not self.lock.acquire(blocking=False):
+            return False
+        try:
+            if not self.capture or not self.capture.connected():
+                return False
+            if button is None:
+                name, code, vk = key_fields(key_mapping.resolve(normalize_key(key)))
+                if code in self.keys:
+                    return False
+                op, down, up = "key", "keyDown", "keyUp"
+                fields = {"key": name, "code": code, "windowsVirtualKeyCode": vk}
+            else:
+                if button in self.buttons:
+                    return False
+                op, down, up = "mouse", "mousePressed", "mouseReleased"
+                x, y = self.position
+                fields = {"x": round(x), "y": round(y), "button": button, "clickCount": 1}
+            session = self.capture.session
+            # The browser tracks transient presses and releases them at expiry even
+            # when the caller times out before receiving the press acknowledgement.
+            deadline = time.monotonic() + timeout
+            if not session.call(op, type=down, key_deadline=deadline, timeout=timeout, **fields):
+                return False
+            try:
+                wait(duration)
+            finally:
+                try:
+                    released = session.call(op, type=up, timeout=timeout, **fields)
+                except TimeoutError:
+                    # BrowserInput shields the up task and retries via the press deadline.
+                    # A missing receipt must not cause a second defensive press.
+                    released = None
+                if not released:
+                    logging.getLogger(__name__).warning("Cloud flash %s confirmed, %s unconfirmed", down, up)
+            return True
+        finally:
+            self.lock.release()
+
     def scroll(self, x, y, scroll_amount):
+        ticks = int(scroll_amount)
+        if not ticks:
+            return
+        step = -120 if ticks > 0 else 120
         with self.lock:
-            self.move(x, y)
-            self._mouse("mouseWheel", x, y, deltaX=0, deltaY=-120 * scroll_amount)
+            if x >= 0 and y >= 0:
+                target = (round(x), round(y))
+                if not self._position_synced or target != self.position:
+                    self.move(x, y)
+            px, py = self.position
+            for _ in range(abs(ticks)):
+                self._mouse("mouseWheel", px, py, deltaX=0, deltaY=step)
 
     def drag_to(self, start, end, duration):
         with self.lock:
@@ -333,11 +405,15 @@ class CloudInteraction(BaseInteraction):
         self._releasing_keys.clear()
         self.buttons.clear()
         self._releasing_buttons.clear()
+        self._position_synced = False
         self._park_after_release = False
 
     def on_destroy(self):
         with self.lock:
             if self.capture and self.capture.session.connected():
-                self.release_inputs()
+                try:
+                    self.release_inputs()
+                except ConnectionError:
+                    self._clear_inputs()
             else:
                 self._clear_inputs()

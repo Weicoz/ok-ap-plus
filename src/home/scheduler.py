@@ -18,6 +18,8 @@ from src.home.production import ProductionPanel
 from src.home.reading import HomeReadError
 from src.home.terminal import MAX_QUANTITY, EquipRequest, Slot, terminal_store
 from src.home.workshop import Running, Workshop
+from src.image.home_buildings import building_scroll_distance
+from src.interaction.cloud_game import CloudInteraction
 
 
 @dataclass(frozen=True)
@@ -50,13 +52,34 @@ class TerminalRunner:
     def _index(self, jobs, *, exhaustive=False):
         needed = {b for job in jobs for b in job.recipe.buildings}
         self.nav.ensure_list()
+        cloud = isinstance(getattr(getattr(self.task, "executor", None), "interaction", None), CloudInteraction)
+        previous = None
+        seen = defaultdict(list)
+        offset = 0
         for page in range(self.nav.MAX_SCROLLS):
             if page and self.nav.scroll(down=True):
                 break
             self.page = page
             frame = self.nav.list_frame()
+            # The cloud client can advance just 34 px per wheel event. A single
+            # workshop must not become several matching candidates on resume.
+            if cloud:
+                if previous is not None:
+                    distance = building_scroll_distance(previous, frame)
+                    if distance is None:
+                        seen.clear()
+                        offset = 0
+                    else:
+                        offset += distance
+                previous = frame.copy()
             for building in needed:
                 for target in self.nav.cards(building, frame).values():
+                    if cloud:
+                        x, y = target.center()
+                        y += offset
+                        if any(abs(x - a) < 12 and abs(y - b) < 14 for a, b in seen[building]):
+                            continue
+                        seen[building].append((x, y))
                     self.locations[building].append((page, target))
             if not exhaustive and all(any(b in self.locations for b in j.recipe.buildings) for j in jobs):
                 break

@@ -14,8 +14,10 @@ from src.interaction.child_session import (
     device_uses_child_session,
 )
 from src.interaction.game_interaction import GameInteraction
+from src.patches.language_patch import install_language_patch
 from src.patches.window_capture_patch import install_window_capture_patch
 
+install_language_patch()
 install_window_capture_patch()
 
 version = "dev"
@@ -194,6 +196,7 @@ config: AppConfig = {
     "onetime_tasks": [  # 用户点击触发的任务（一次性业务任务在前，调试/测试任务在后）
         ["src.tasks.onetime.daily_task", "DailyTask"],
         ["src.tasks.onetime.home_daily_task", "HomeDailyTask"],
+        ["src.tasks.onetime.home_dining_task", "HomeDiningTask"],
         ["src.tasks.onetime.home_hatch_task", "HomeHatchTask"],
         ["src.tasks.onetime.home_incubate_task", "HomeIncubateTask"],
         ["src.tasks.onetime.commission_daily_task", "CommissionDailyTask"],
@@ -221,7 +224,6 @@ config: AppConfig = {
         ["src.gui.account_config_tab", "AccountConfigTab"],
     ],
     "trigger_tasks": [  # 不断执行的触发式任务
-        ["src.tasks.trigger.auto_flash_defense_task", "AutoFlashDefenseTask"],
         ["src.tasks.trigger.auto_combat_task", "AutoCombatTask"],
         ["src.tasks.trigger.skip_dialog_task", "SkipDialogTask"],
         ["src.tasks.trigger.star_link_assist_task", "StarLinkAssistTask"],

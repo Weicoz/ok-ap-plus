@@ -37,15 +37,24 @@ from PySide6.QtWidgets import (
 from src.account.store import account_key, account_label, get_account_list_text, parse_account_list_text
 from src.core.queue_plans import plan_names
 from src.core.user_data import QUEUE_PLANS_FILE
-from src.data.home_orders import BACKPACK_ITEMS, ITEM_RECIPES
-from src.gui.home_item_grid import priority_names
+from src.data.home_orders import ITEM_RECIPES
+from src.data.lang import get_lang_accessor
+from src.gui.home_item_grid import (
+    ChoiceItem,
+    SearchableChoiceBox,
+    backpack_item_names,
+    build_recipe_choices,
+    format_graded_name,
+    priority_names,
+    warm_pinyin_async,
+)
 from src.gui.queue_plan_dialogs import choose_plan_name, confirm_overwrite
 from src.home.terminal import terminal_store
 from src.patrol.store import patrol_store
 from src.route.registry import route_labels
 from src.route.store import RouteStore, route_store
 from src.super_queue.model import PRODUCTION, Member, Plan, Schedule, new_id
-from src.super_queue.store import TimingStore, legacy_plans, load_plan, save_plan, select_plan, selected_plan
+from src.super_queue.store import TimingStore, legacy_plans, load_plan, load_selected_plan, save_plan, select_plan
 from src.tasks.account_session import resolve_ledger_accounts
 from src.tasks.onetime.super_queue_task import SuperQueueTask
 from src.tasks.queue_members import registered, task_options
@@ -118,8 +127,13 @@ class MemberDialog(Dialog):
         self.body.addWidget(self.pages, 1)
         form = self.form = self._form("member", self.tr("成员"))
         self.kind = _choices(page.kinds, m.kind)
-        self.target = ComboBox()
-        self.target.setSizeAdjustPolicy(ComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
+        self._chinese = get_lang_accessor(page).locale.startswith("zh")
+        self.target = SearchableChoiceBox(
+            searchable=False,
+            chinese=self._chinese,
+            placeholder=self.tr("搜索物品、全拼或首字母") if self._chinese else self.tr("搜索物品"),
+            empty_text=self.tr("没有匹配的物品"),
+        )
         self.label = QLineEdit(m.label)
         self.enabled = _check(self.tr("启用"), m.enabled)
         self.quantity = _number(m.options.get("quantity", 1) if m.kind == "order" else 1, 1, 99999)
@@ -193,7 +207,7 @@ class MemberDialog(Dialog):
         self.error.hide()
         self.body.addWidget(self.error)
         self.kind.currentIndexChanged.connect(self._targets)
-        self.target.currentIndexChanged.connect(self._hint)
+        self.target.selection_changed.connect(self._hint)
         self.options.textChanged.connect(self._clear_error)
         self._targets()
         self.pages.stack.installEventFilter(self)
@@ -230,16 +244,29 @@ class MemberDialog(Dialog):
 
     def _targets(self):
         kind = self.kind.currentData()
-        choices = self.page.choices(kind)
+        is_order = kind == "order"
         with QSignalBlocker(self.target):
-            self.target.clear()
-            for key, label in choices.items():
-                self.target.addItem(label, key)
+            self.target.set_searchable(is_order)
+            if is_order:
+                order_items = self.page.order_choices()
+                self.target.set_choices(order_items, with_icons=True)
+                if self._chinese:
+                    warm_pinyin_async(item.label for item in order_items)
+            else:
+                choices = self.page.choices(kind)
+                self.target.set_choices(
+                    [ChoiceItem(key=key, label=label) for key, label in choices.items()],
+                    with_icons=False,
+                )
             if self.member and self.member.kind == kind:
-                self.target.setCurrentIndex(self.target.findData(self.member.target))
-        self.target.setEnabled(bool(choices))
-        self.form.setRowVisible(self.quantity, kind == "order")
-        self.form.setRowVisible(self.kiln, kind == "order")
+                self.target.select_key(self.member.target)
+            elif self.target.choice_model.rowCount():
+                self.target.setCurrentIndex(0)
+            else:
+                self.target.setCurrentIndex(-1)
+        self.target.setEnabled(bool(self.target.choice_model.rowCount()))
+        self.form.setRowVisible(self.quantity, is_order)
+        self.form.setRowVisible(self.kiln, is_order)
         self.form.setRowVisible(self.options, kind == "task")
         self._hint()
 
@@ -252,7 +279,13 @@ class MemberDialog(Dialog):
         self.hint.setToolTip("")
         self.form.setRowVisible(self.hint, not key or kind == "task")
         if not key:
-            self.hint.setText(self.tr("没有可用目标，请检查配置。"))
+            if kind == "order" and self.target.is_searching and self.target.choice_model.rowCount():
+                has_matches = self.target.count() > 0
+                self.form.setRowVisible(self.hint, not has_matches)
+                if not has_matches:
+                    self.hint.setText(self.tr("没有匹配的物品"))
+            else:
+                self.hint.setText(self.tr("没有可用目标，请检查配置。"))
         elif kind == "task":
             task = registered(self.page.executor)[key]
             self.options.setPlaceholderText(json.dumps(task.default_config, ensure_ascii=False, default=str))
@@ -442,13 +475,21 @@ class SuperQueueTab(CustomTab):
         row.addWidget(button)
         return button
 
+    def order_choices(self):
+        cached = getattr(self, "_order_choices", None)
+        if cached is not None:
+            return cached
+        names = backpack_item_names(self, ITEM_RECIPES)
+        names.update(priority_names(self))
+        cached = build_recipe_choices(names, names, key_transform=str, include_icons=True)
+        self._order_choices = cached
+        return cached
+
     def choices(self, kind):
         if kind == "task":
             return {key: self.tr(t.name) for key, t in registered(self.executor).items()} if self.executor else {}
         if kind == "order":
-            choices = {str(key): f"{self.tr(BACKPACK_ITEMS[key].name)} · {key}" for key in ITEM_RECIPES}
-            choices.update({str(key): name for key, name in priority_names(self).items()})
-            return choices
+            return {item.key: format_graded_name(item.label, item.grade) for item in self.order_choices()}
         return _folders(route_store if kind == "route" else patrol_store)
 
     def set_plan(self, plan, name=""):
@@ -460,11 +501,12 @@ class SuperQueueTab(CustomTab):
 
     def _restore_plan(self):
         try:
-            if name := selected_plan(self.plans):
-                self.set_plan(load_plan(name, self.plans), name)
+            if saved := load_selected_plan(self.plans):
+                name, plan = saved
+                self.set_plan(plan, name)
                 return
         except (OSError, KeyError, TypeError, AttributeError, ValueError, RuntimeError, OverflowError) as exc:
-            self.logger.warning(f"Could not restore the last queue plan: {exc}")
+            self.logger.warning(f"Could not display the last queue plan: {exc}")
         self.set_plan(Plan())
 
     def _open(self):
@@ -777,7 +819,7 @@ class SuperQueueTab(CustomTab):
         if not self.executor:
             return
         plan = self.plan
-        if (trial or not plan.production) and not any(m.enabled and not (trial and m.schedule) for m in plan.members):
+        if not plan.can_start(trial=trial):
             raise ValueError(self.tr("请先添加并启用成员。"))
         self._require_idle()
         t = self.host = self.get_task(SuperQueueTask)

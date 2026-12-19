@@ -12,6 +12,7 @@ from ok.feature.FeatureSet import FeatureSet
 from onnxocr.onnx_paddleocr import ONNXPaddleOcr
 
 from src.config import config
+from src.core.i18n import ensure_mo_compiled
 from src.data.feature_list import FeatureList
 from src.data.lang import get_lang_accessor
 from src.tasks.onetime.commission_daily_task import (
@@ -341,6 +342,7 @@ class TestEventCommission(unittest.TestCase):
 class TestCommissionOcr(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
+        ensure_mo_compiled()
         cls.ocr = ONNXPaddleOcr(
             logger=logging.getLogger(__name__), use_angle_cls=False, use_npu=False, use_openvino=True
         )

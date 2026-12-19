@@ -4,11 +4,11 @@ from unittest.mock import Mock, patch
 
 import cv2
 import numpy as np
-import polib
 from ok import Box, WaitFailedException
 from ok.feature.FeatureSet import FeatureSet
 
 from src.config import config
+from src.core.i18n import ensure_mo_compiled, mo_path_for, read_mo
 from src.data.feature_list import FeatureList
 from src.data.lang import SUPPORTED_LOCALES
 from src.home.hatch import HatchCollector
@@ -71,10 +71,11 @@ class HomeIncubateTests(unittest.TestCase):
         self.assertIn([HomeIncubateTask.__module__, HomeIncubateTask.__name__], config["onetime_tasks"])
         self.assertTrue(task.visible)
         self.assertIs(task.config["孵化带特殊标志的蛋"], False)
+        ensure_mo_compiled()
         for locale in SUPPORTED_LOCALES:
-            catalog = polib.mofile(str(ROOT / "i18n" / locale / "LC_MESSAGES/ok.mo"))
+            catalog = read_mo(mo_path_for(locale, ROOT / "i18n"))
             for key in [task.name, task.description, *task.default_config, *task.config_description.values()]:
-                self.assertTrue(catalog.find(key).msgstr, (locale, key))
+                self.assertTrue(catalog.get(key), (locale, key))
         task.config["孵化带特殊标志的蛋"] = True
         with patch("src.tasks.onetime.home_incubate_task.HatchIncubator") as make:
             task.info_set = Mock()

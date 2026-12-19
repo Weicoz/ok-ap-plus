@@ -42,7 +42,8 @@ def task_with_mocks(ocr=None, size=(800, 450)):
         task.ocr = Mock(return_value=[])
     task.log_info = Mock()
     task.info_set = Mock()
-    task.purchase = task.upgrade = None
+    task._reset_shop()
+    task.upgrade = None
     task.maxed_bonuses = set()
     task.ss_trial = False
     return task
@@ -213,6 +214,57 @@ class TestChiyoActions(unittest.TestCase):
         self.assertTrue(task.ending_rewards_verified)
         self.assertFalse(task.pending_reward)
 
+    def test_japanese_formation_button_with_real_ocr(self):
+        ocr = ONNXPaddleOcr(logger=logging.getLogger(__name__), use_angle_cls=False, use_npu=False, use_openvino=True)
+        for size in ((800, 450), (1280, 720), (1920, 1080), (2560, 1440)):
+            with self.subTest(size=size):
+                task = task_with_mocks(ocr, size)
+                task.lang = get_lang_accessor("zh_CN")
+                task._progress_reset()
+                task.fighting = task.opening = False
+                task.in_event = True
+                task.direction = task.focus = 2
+                task.active_time = Mock(return_value=0.0)
+                frame = cv2.resize(read("picked"), size)
+                self.assertIsNone(task._step(frame))
+                task.active_time.return_value = 1.1
+                action, (x, y) = task._step(frame)
+                self.assertEqual(action, "team")
+                self.assertAlmostEqual(x, 526, delta=3)
+                self.assertAlmostEqual(y, 88, delta=2)
+
+    def test_directions_exclude_tutorial_and_find_only_the_selected_formation(self):
+        task = task_with_mocks()
+        task._progress_reset()
+        task.fighting = task.opening = False
+        task.in_event = True
+        task.direction = task.focus = 2
+        task._stable = Mock(return_value=True)
+        task.lang = get_lang_accessor("ja_JP")
+        # 国服难度开关位于旧的固定偏移处。切换方向时上一栏的编队文字可能仍在画面内。
+        words = [("困难", (527, 88)), ("编队", (325, 109))]
+
+        def recognize(*, match, **kwargs):
+            return [
+                SimpleNamespace(center=Mock(return_value=p))
+                for text, p in words
+                if any(re.search(m, text) for m in match)
+            ]
+
+        task.ocr.side_effect = recognize
+        frame = read("picked")
+        with patch.object(ui, "tutorial", return_value=(200, 175)) as tutorial:
+            self.assertEqual(task._step(read("cn_directions")), ("direction", (529, 206)))
+            self.assertIsNone(task._step(frame))
+            words.append(("编队", (525, 111)))
+            for _ in range(3):
+                self.assertEqual(task._step(frame), ("team", (525, 111)))
+            words.append(("編隊", (521, 115)))
+            self.assertIsNone(task._step(frame))
+            tutorial.assert_not_called()
+        task.team_done = True
+        self.assertEqual(task._step(frame), ("begin", (467, 376)))
+
     def test_movement_releases_keys_on_cancellation(self):
         task = task_with_mocks()
         task.sleep = Mock(side_effect=InterruptedError)
@@ -222,8 +274,6 @@ class TestChiyoActions(unittest.TestCase):
 
     def test_shop_retries_only_the_same_item(self):
         task = task_with_mocks()
-        task.purchase = None
-        task.pages = set()
         task.focus = 1
         frame = read("merchant")
         task._numbers = Mock(side_effect=[[30600], [1200], [1800]] * 3 + [[30500], [30600], [2000], [3000]])
@@ -236,6 +286,158 @@ class TestChiyoActions(unittest.TestCase):
         self.assertTrue(task._price_matches(1425, (1500,)))
         self.assertTrue(task._price_matches(605, (750,)))
         self.assertFalse(task._price_matches(3400, (3200,)))
+
+    @patch("src.tasks.onetime.chiyo_task.Combat")
+    def test_shop_retries_swallowed_clicks_but_stops_at_first_sign_of_debit(self, _combat):
+        task = task_with_mocks()
+        task.active_time = Mock(return_value=0.0)
+        frame = read("merchant")
+
+        def frames(**kwargs):
+            task.focus = 1
+            for t, cash in (
+                (0.0, 30600),
+                (1.0, 30600),
+                (2.1, 30600),
+                (4.2, 30600),
+                (4.6, 30500),  # 冷却期内出现部分扣款。
+                (6.4, 30600),
+                (7.1, 30500),
+                (30.0, 30500),
+            ):
+                task.active_time.return_value = t
+                task._numbers = Mock(side_effect=[[cash], [1200], [1800]])
+                yield frame
+
+        task.loop = frames
+        with self.assertRaises(TimeoutError):
+            task.run()
+        self.assertEqual(task.click_relative.call_args_list, [call(712 / 800, 159 / 450)] * 3)
+        self.assertEqual(task.purchase, (2, (712, 159), 30600, 1200))
+        self.assertFalse(task.shopped)
+
+    def test_shop_late_charm_debit_is_confirmed_only_on_original_tab(self):
+        task = task_with_mocks()
+        task._progress_reset()
+        task.focus = 1
+        task.active_time = Mock(return_value=0.0)
+        charm = read("talisman")
+        task._numbers = Mock(side_effect=[[11000], [3040], [2000]])
+        task._read = Mock(side_effect=[[SimpleNamespace(name="300%")], []])
+        self.assertEqual(task._shop(charm, charm), ("buy", (712, 159)))
+        for t, frame, cash in (
+            (2.1, charm, 10900),
+            (3.1, charm, 10900),
+            (4.2, read("merchant"), 9000),
+            (5.0, charm, 11000),
+        ):
+            task.active_time.return_value = t
+            task._numbers = Mock(return_value=[cash])
+            self.assertIsNone(task._step(frame))
+            self.assertEqual(task.purchase, (1, (712, 159), 11000, 2000))
+            self.assertFalse(task.bond_boost)
+            self.assertFalse(task.pages)
+        task._numbers.return_value = [9000]
+        self.assertIsNone(task._step(charm))
+        self.assertTrue(task.bond_boost)
+        self.assertIsNone(task.purchase)
+
+    def test_shop_does_not_replay_after_offer_or_source_changes(self):
+        merchant = read("merchant")
+        changed = merchant.copy()
+        ui.shop_item(changed, (712, 159))[:] = 0
+        for case, frame, numbers in (
+            ("item", changed, [[30600], [1200], [1800]]),
+            ("price", merchant, [[30600], [2000], [3000]]),
+            ("debt", merchant, [[30600], [1200], [3000]]),
+            ("another tab", read("talisman"), [[30600]]),
+            ("unknown", np.zeros_like(merchant), []),
+        ):
+            with self.subTest(case=case):
+                task = task_with_mocks()
+                task.focus = 1
+                task.active_time = Mock(return_value=0.0)
+                task._numbers = Mock(side_effect=[[30600], [1200], [1800]])
+                self.assertEqual(task._shop(merchant, merchant), ("buy", (712, 159)))
+                task.active_time.return_value = 3.5
+                task._numbers = Mock(side_effect=numbers)
+                self.assertIsNone(task._step(frame))
+                task._numbers = Mock(side_effect=[[30600], [1200], [1800]])
+                self.assertIsNone(task._step(merchant))
+                self.assertEqual(task.purchase, (2, (712, 159), 30600, 1200))
+                task._numbers = Mock(return_value=[29400])
+                self.assertIsNone(task._step(merchant))
+                self.assertIsNone(task.purchase)
+
+    def test_shop_does_not_buy_stale_goods_or_skip_a_new_equipment_level(self):
+        task = task_with_mocks()
+        task._progress_reset()
+        task.focus = 1
+        frame = read("merchant")
+        task._numbers = Mock(side_effect=[[30600], [1200], [1800], [29400], [29400], [1200], [1800]])
+        self.assertEqual(task._shop(frame, frame)[0], "buy")
+        self.assertIsNone(task._shop(frame, frame))
+        self.assertIsNone(task._shop(frame, frame))
+        self.assertIsNone(task.purchase)
+        task._numbers = Mock(side_effect=[[29400], [2000], [3000]])
+        self.assertEqual(task._shop(frame, frame), ("buy", (712, 159)))
+        self.assertEqual(task.purchase, (2, (712, 159), 29400, 2000))
+
+    def test_unavailable_dessert_does_not_block_other_offers(self):
+        task = task_with_mocks()
+        task.pages.add(0)
+        frame = read("dessert")
+        task._numbers = Mock(side_effect=[[12300], [600], [450]])
+        task._read = Mock(side_effect=[[Mock()], []])
+        self.assertEqual(task._shop(frame, frame), ("buy", (471, 363)))
+        self.assertEqual(
+            task._read.call_args_list,
+            [
+                call(ANY, (541, 307, 758, 350), "shop_unavailable"),
+                call(ANY, (300, 307, 517, 350), "shop_unavailable"),
+            ],
+        )
+        task._numbers = Mock(return_value=[11850])
+        self.assertIsNone(task._shop(frame, frame))
+        self.assertEqual(task._shop(frame, frame)[0], "equipment_tab")
+        self.assertIn("dessert", task.pages)
+
+    def test_shop_skips_only_stable_empty_tabs(self):
+        task = task_with_mocks()
+        task._progress_reset()
+        task._numbers = Mock(return_value=[12300])
+        task.active_time = Mock(return_value=0.0)
+        single = read("dishes")
+        single[57:71, 424:657] = 232
+        for t in (0.0, 0.9, 1.8):
+            task.active_time.return_value = t
+            self.assertEqual(task._shop(single, single)[0], "food_scroll")
+        for t in (2.7, 4.2):
+            task.active_time.return_value = t
+            self.assertIsNone(task._shop(single, single))
+        task.active_time.return_value = 5.3
+        self.assertEqual(task._shop(single, single)[0], "leave_shop")
+        self.assertTrue(task.shopped)
+        self.assertEqual(task.pages, {0, "dessert"})
+
+    def test_delayed_equipment_tab_is_still_shopped(self):
+        task = task_with_mocks()
+        task._progress_reset()
+        task.focus = 1
+        task.pages.update((0, "dessert"))
+        task._numbers = Mock(return_value=[30600])
+        task.active_time = Mock(return_value=0.0)
+        food = read("dishes")
+        unknown = food.copy()
+        unknown[57:71, 548:657] = 0
+        self.assertIsNone(task._shop(unknown, unknown))
+        for t in (0.0, 0.9, 1.8, 2.7, 3.6):
+            task.active_time.return_value = t
+            self.assertEqual(task._shop(food, food), ("equipment_tab", (604, 64)))
+            self.assertNotIn(2, task.pages)
+        merchant = read("merchant")
+        task._numbers = Mock(side_effect=[[30600], [1200], [1800]])
+        self.assertEqual(task._shop(merchant, merchant), ("buy", (712, 159)))
 
     def test_repeated_reward_check(self):
         task = task_with_mocks()
@@ -685,7 +887,9 @@ class TestChiyoActions(unittest.TestCase):
         self.assertEqual(task._lobby(wrong, wrong)[0], "close_directions")
         self.assertEqual((task.direction, task.focus), (4, 0))
         with patch.object(ui, "selected_start", return_value=(4, 665, 376)):
-            self.assertEqual(task._lobby(wrong, wrong), ("team", (725, 88)))
+            self.assertIsNone(task._lobby(wrong, wrong))
+            task.ocr.return_value = [SimpleNamespace(center=Mock(return_value=(725, 110)))]
+            self.assertEqual(task._lobby(wrong, wrong), ("team", (725, 110)))
             task.team_done = True
             self.assertEqual(task._lobby(wrong, wrong), ("begin", (665, 376)))
         star = read("star")

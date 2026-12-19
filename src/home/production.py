@@ -29,7 +29,8 @@ from src.image.home_recipes import (
     recipe_tab_pos,
     visible_recipe_tabs,
 )
-from src.image.stability import hamming_distance, perceptual_hash
+from src.image.stability import RegionSettle, hamming_distance, perceptual_hash, stability_sample
+from src.interaction.cloud_game import CloudInteraction, cloud_scroll_budget
 
 QUEUE_CAPACITY = 4
 IDLE_SLOT_BOX = (0.105, 0.510, 0.165, 0.866)
@@ -41,6 +42,12 @@ PICKER_CLOSE_POS: tuple[float, float] = (0.822, 0.264)
 QUEUE_CLAIM_BOX = (0.210, 0.490, 0.248, 0.883)
 QUEUE_SLOT_CENTERS = tuple(0.540 + index * 0.092 for index in range(QUEUE_CAPACITY))
 MAX_RECIPE_SCROLLS = 18
+SCROLL_AFTER_SLEEP = 0.0
+SCROLL_SETTLE_SECONDS = 0.18
+SCROLL_MIN_WAIT = 0.36
+SCROLL_SETTLE_POLL = 0.05
+SCROLL_SETTLE_MAX_RATIO = 0.02
+SCROLL_BOUNCE_MIN_RATIO = 0.12
 ALL_RECIPES_TAB = 201
 RECIPE_TAB_LABELS = {
     301: "production",
@@ -82,17 +89,37 @@ def count_idle_slots(task, frame: MatLike) -> int:
     )
 
 
-def scroll_views(panel, region, scroll: Callable[[], None], limit: int) -> Generator[MatLike, None, None]:
-    """只交付新页面。滚轮可能丢失，连续三次没有位移才判定边界。"""
+def scroll_views(
+    panel,
+    region,
+    scroll: Callable[[], None],
+    limit: int,
+    *,
+    ticks: int = 0,
+) -> Generator[MatLike, None, None]:
+    """只交付静止后的新页面。观测到触边弹性回弹即确认边界，否则连续三次无位移判定边界。"""
     previous = None
     misses = pages = 0
-    for frame in panel.task.loop(5 + limit * 2, raise_if_time_out=False):
+    settle: RegionSettle | None = None
+    timeout = 5 + limit * 2 + cloud_scroll_budget(panel.task, ticks, limit + 3)
+    for frame in panel.task.loop(timeout, raise_if_time_out=False):
         if frame is None or not panel.on_building(frame):
+            if settle is not None:
+                settle.reset_baseline()
             continue
-        fingerprint = perceptual_hash(crop(frame, *region))
+        view = crop(frame, *region)
+        sample = stability_sample(view)
+        bounced = False
+        if settle is not None:
+            if not settle.update(sample, panel.task.active_time()):
+                panel.task.sleep(SCROLL_SETTLE_POLL)
+                continue
+            bounced = settle.bounced(sample)
+            settle = None
+        fingerprint = perceptual_hash(view)
         if previous is not None and hamming_distance(previous, fingerprint) <= 2:
             misses += 1
-            if misses >= 3:
+            if bounced or misses >= 3:
                 return
         else:
             yield frame
@@ -102,6 +129,14 @@ def scroll_views(panel, region, scroll: Callable[[], None], limit: int) -> Gener
             misses = 0
             previous = fingerprint
         scroll()
+        settle = RegionSettle(
+            sample,
+            panel.task.active_time(),
+            settle_seconds=SCROLL_SETTLE_SECONDS,
+            min_wait=SCROLL_MIN_WAIT,
+            max_settle_ratio=SCROLL_SETTLE_MAX_RATIO,
+            min_bounce_ratio=SCROLL_BOUNCE_MIN_RATIO,
+        )
     raise HomeReadError("Screenshot timed out while scrolling recipes")
 
 
@@ -219,9 +254,9 @@ class ProductionPanel:
             raise HomeReadError("Screenshot timed out while reading home production")
         return frame
 
-    def _scroll_views(self, region, scroll, limit):
+    def _scroll_views(self, region, scroll, limit, *, ticks: int = 0):
         """Yield the initial view and each changed view, including the last page."""
-        return scroll_views(self, region, scroll, limit)
+        return scroll_views(self, region, scroll, limit, ticks=ticks)
 
     def _select_visible_recipe(self, frame, recipe: HomeRecipe):
         return select_card(
@@ -245,14 +280,16 @@ class ProductionPanel:
             page_scroll = -21  # Five rows of wide cards.
         for _ in self._scroll_views(
             RECIPE_GRID,
-            lambda: self.task.scroll_relative(0.46, 0.49, 90, after_sleep=0.35),
+            lambda: self.task.scroll_relative(0.46, 0.49, 90, after_sleep=SCROLL_AFTER_SLEEP),
             MAX_RECIPE_SCROLLS,
+            ticks=90,
         ):
             pass
         views = self._scroll_views(
             RECIPE_GRID,
-            lambda: self.task.scroll_relative(0.46, 0.49, page_scroll, after_sleep=0.30),
+            lambda: self.task.scroll_relative(0.46, 0.49, page_scroll, after_sleep=SCROLL_AFTER_SLEEP),
             MAX_RECIPE_SCROLLS,
+            ticks=page_scroll,
         )
         for current in views:
             if self.on_recipe(current, recipe):
@@ -343,8 +380,58 @@ class ProductionPanel:
 
     has_red_ingredient_count = staticmethod(has_red_ingredient_count)
 
+    def _cloud_quantity(self, verify, limit: int):
+        """Keep focus off the cloud IME. The caller accounts for the actual batch size."""
+        previous = None
+        tried_max = False
+        requested_max_from = None
+        increased_from = None
+        increments = 0
+        for frame in self.task.loop(30, raise_if_time_out=False):
+            if frame is None or not verify(frame):
+                previous = None
+                continue
+            count = 0 if self.has_red_ingredient_count(frame) else self._quantity(frame)
+            if count is None or count != previous:
+                previous = count
+                self.task.sleep(0.12)
+                continue
+            if count == 0 or count == limit:
+                return frame, count
+            if requested_max_from is not None and requested_max_from < count < limit:
+                return frame, count
+            requested_max_from = None
+            if increased_from is not None and increased_from < count < limit:
+                increments += 1
+            increased_from = None
+            # Accept a smaller confirmed batch if repeated steps are expensive.
+            # The remaining quantity stays in the plan.
+            if increments >= 8 and 1 < count < limit:
+                return frame, count
+            hold = 0.02
+            if not tried_max and limit > 8:
+                x = 0.858  # MAX
+            elif count > limit and count - limit >= min(limit, 16):
+                x = 0.657  # MIN
+            elif count > limit:
+                x = 0.678  # minus
+            else:
+                x = 0.835  # plus
+                if limit - count > 12 and increments < 3:
+                    hold = 0.85
+            if self.task.click(x, QUANTITY_ROW_Y, down_time=hold, after_sleep=0.20) is not False:
+                if x == 0.858:
+                    tried_max = True
+                    requested_max_from = count
+                elif x == 0.835:
+                    increased_from = count
+            previous = None
+        raise HomeReadError("Could not verify cloud production quantity")
+
     def _quantity_preview(self, verify, limit=None):
         """少输一位、失焦或吞回车都会留下旧值。每次重新聚焦并输入整个数量。"""
+        if limit is not None and isinstance(self.task.executor.interaction, CloudInteraction):
+            return self._cloud_quantity(verify, limit)
         previous = entered_from = None
         retry_at = 0.0
         for frame in self.task.loop(8, raise_if_time_out=False):

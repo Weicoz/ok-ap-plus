@@ -27,7 +27,7 @@ from src.route.store import route_store
 from src.route.task import BaseRouteTask
 from src.super_queue.model import PRODUCTION, Plan
 from src.super_queue.scheduler import Defer, Done, Entry, Scheduler, State, Yield
-from src.super_queue.store import TimingStore
+from src.super_queue.store import TimingStore, load_selected_plan
 from src.tasks.account_session import resolve_ledger_accounts
 from src.tasks.queue_members import InvalidMember, MemberSession, ReviewRequired, registered
 
@@ -54,11 +54,13 @@ class SuperQueueTask(BaseRouteTask):
         super().__init__(*args, **kwargs)
         self.name = self.tr("超级队列")
         self.visible = False
+        self.support_schedule_task = True
         self.single_kind = ""
         self.pending_plan: Plan | None = None
         self.queue_context: MemberSession | None = None
         self.progress = None
         self._capturing = False
+        self._preparing_member = False
         self._queue = None
         self._timing: TimingStore | None = None
         self.snapshot: State | None = None
@@ -68,10 +70,41 @@ class SuperQueueTask(BaseRouteTask):
         self.skip_id = ""
         self.trial = False
 
+    def load_scheduled_plan(self) -> Plan:
+        saved = load_selected_plan()
+        if saved is None:
+            raise ValueError(self.tr("请先在「超级队列」中读取或保存有效方案，再运行计划任务。"))
+        name, plan = saved
+        if not plan.can_start():
+            raise ValueError(self.tr("请先添加并启用成员。"))
+        self.logger.info(f"Scheduled Super Queue plan: {name}")
+        return plan
+
+    def disable(self):
+        # The executor can cancel an enqueued launch before run() consumes the plan.
+        if self.pending_plan is not None:
+            self.pending_plan = None
+            self.trial = False
+        super().disable()
+
     def next_frame(self):
         if self._capturing:
             return capture_manual_frame(self.executor.device_manager)
         return super().next_frame()
+
+    def _inspect_frame(self, frame):
+        # 归位时尚未开始移动，空帧交给页面循环跳过。路线运行时仍须立即中止。
+        if frame is None and self._preparing_member:
+            return
+        super()._inspect_frame(frame)
+
+    def _prepare_member(self):
+        self._logged_in = False
+        self._preparing_member = True
+        try:
+            self.ensure_main(time_out=self.start_ensure_main_timeout)
+        finally:
+            self._preparing_member = False
 
     def capture_point(self, area_id):
         # The editor may start on an already open regional map or on the ordinary HUD.
@@ -327,8 +360,7 @@ class SuperQueueTask(BaseRouteTask):
                 raise InvalidMember(m.target)
         except (KeyError, ValueError, OSError) as exc:
             raise InvalidMember(str(exc)) from exc
-        self._logged_in = False
-        self.ensure_main(time_out=self.start_ensure_main_timeout)
+        self._prepare_member()
         if m.kind == "route":
             self.run_route(plan)
         else:
@@ -337,8 +369,7 @@ class SuperQueueTask(BaseRouteTask):
 
     def _produce(self, ctx):
         state = terminal_store.read()
-        self._logged_in = False
-        self.ensure_main(time_out=self.start_ensure_main_timeout)
+        self._prepare_member()
         if state.deliver_after and state.delivery <= state.stock and not state.running and not state.stale:
             ctx.retry_allowed = False
             # Disarm before clicking. Always reopen the board and verify each current card.

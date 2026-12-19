@@ -10,6 +10,8 @@ import unittest
 from pathlib import Path
 from zipfile import ZipFile
 
+from src.core.i18n import SUPPORTED_LOCALES
+
 ROOT = Path(__file__).resolve().parents[1]
 GIT = shutil.which("git")
 
@@ -300,7 +302,7 @@ class TestReleaseAssets(unittest.TestCase):
         self.dist = self.directory / "pyappify_dist"
         self.dist.mkdir()
 
-    def build(self, *, include_exe=True):
+    def build(self, *, include_exe=True, include_mo=True, extra_locale=None):
         for region in ("China", "Global"):
             base = f"ok-ap-win32-{region}"
             (self.dist / f"{base}-setup.exe").write_bytes(b"git installer")
@@ -312,6 +314,11 @@ class TestReleaseAssets(unittest.TestCase):
                 archive.writestr("ok-ap/ok-ap-updater.cmd", "@echo off\n")
                 if include_exe:
                     archive.writestr("ok-ap/ok-ap.exe", b"launcher")
+                if include_mo:
+                    for locale in SUPPORTED_LOCALES:
+                        archive.writestr(f"ok-ap/data/apps/ok-ap/working/i18n/{locale}/LC_MESSAGES/ok.mo", b"mo")
+                    if extra_locale:
+                        archive.writestr(f"ok-ap/data/apps/ok-ap/i18n/{extra_locale}/LC_MESSAGES/ok.mo", b"stale")
             index = {
                 "app": "ok-ap",
                 "platform": "win32",
@@ -381,6 +388,18 @@ class TestReleaseAssets(unittest.TestCase):
         result = self.run_step()
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("Missing ok-ap/ok-ap.exe", result.stderr)
+
+    def test_rejects_missing_compiled_i18n_catalog(self):
+        self.build(include_mo=False)
+        result = self.run_step()
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("Missing compiled i18n catalog", result.stderr)
+
+    def test_rejects_stale_compiled_i18n_catalog(self):
+        self.build(extra_locale="xx_XX")
+        result = self.run_step()
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("Unexpected i18n catalog", result.stderr)
 
 
 if __name__ == "__main__":

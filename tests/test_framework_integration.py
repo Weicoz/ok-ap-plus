@@ -35,6 +35,90 @@ from src.tasks.trigger.auto_sprint_task import AutoSprintTask
 
 
 class TestFrameworkIntegration(unittest.TestCase):
+    def test_debug_translation_actions_compile_json_and_ignore_legacy_po(self):
+        from ok.core import translation
+        from ok.ui.qt.debug import diagnosis_page
+        from ok.ui.qt.util import Alert
+        from PySide6.QtCore import QCoreApplication
+
+        from src.core import i18n
+
+        app = QApplication.instance() or QApplication(["test", "-platform", "offscreen"])
+        with TemporaryDirectory() as tmp:
+            src, out = Path(tmp) / "i18n_src", Path(tmp) / "i18n"
+            src.mkdir()
+            module = src / "common.json"
+            module.write_bytes(i18n.format_source_json({"确认": {"en_US": "Confirm"}}).encode())
+            i18n.compile_all(src, out)
+            old_po = i18n.mo_path_for("en_US", out).with_suffix(".po")
+            old_po.write_bytes(b'msgid "Confirm"\nmsgstr ""\n')
+            legacy_app = Mock()
+            with (
+                patch.multiple(i18n, I18N_SRC_DIR=src, I18N_OUT_DIR=out),
+                patch.object(og, "app", legacy_app),
+                patch.object(translation, "convert_to_mo_files") as legacy_convert,
+                patch.object(diagnosis_page, "reveal_in_explorer") as reveal,
+                patch.object(Alert, "alert_error") as alert,
+            ):
+                page = diagnosis_page.DiagnosisPage(debug=True)
+                self.addCleanup(app.sendPostedEvents, page, QEvent.Type.DeferredDelete)
+                self.addCleanup(page.deleteLater)
+                actions = {action.text(): action for action in page.dev_menu.actions()}
+                self.assertIn(page.reload_action, actions.values())
+                for label, value in (("Generate i18n files", "OK"), ("Convert i18n files", "Accept")):
+                    with self.subTest(label=label):
+                        module.write_bytes(i18n.format_source_json({"确认": {"en_US": value}}).encode())
+                        actions[QCoreApplication.translate("DebugTab", label)].trigger()
+                        app.processEvents()
+                        for locale, expected in i18n.load_catalogs(src).items():
+                            self.assertEqual(i18n.read_mo(i18n.mo_path_for(locale, out)), expected)
+                alert.assert_not_called()
+                compiled = {path: path.read_bytes() for path in out.rglob("*.mo")}
+                module.write_bytes(b'{"Test":{"en_US":null}}')
+                page.gen_tr()
+                alert.assert_called_once()
+                alert.reset_mock()
+                module.unlink()
+                src.rmdir()
+                page.convert_tr()
+                alert.assert_called_once()
+                for path, original in compiled.items():
+                    self.assertEqual(path.read_bytes(), original)
+                legacy_app.gen_tr_po_files.assert_not_called()
+                legacy_convert.assert_not_called()
+                reveal.assert_called_once_with(out)
+                self.assertEqual(list(out.rglob("*.po")), [old_po])
+
+    def test_language_menu_matches_supported_catalogs_and_saves_the_right_locale(self):
+        from ok.ui.qt.common import config as preferences
+        from ok.ui.qt.settings import settings_page
+
+        from src.core.i18n import SUPPORTED_LOCALES
+
+        app = QApplication.instance() or QApplication(["test", "-platform", "offscreen"])
+        self.assertIs(settings_page.Language, preferences.Language)
+        self.assertEqual(
+            [lang.value.name() for lang in preferences.Language if lang.name != "AUTO"], list(SUPPORTED_LOCALES)
+        )
+        with TemporaryDirectory() as tmp:
+            path = Path(tmp) / "ui_config.json"
+            path.write_text('{"MainWindow": {"Language": "xx_XX"}, "theme": "dark"}', encoding="utf-8")
+            cfg = preferences.UiConfig(str(path))
+            self.assertEqual(cfg.language, preferences.Language.AUTO)
+            with patch.object(settings_page, "cfg", cfg), patch.object(og, "executor", None):
+                page = settings_page.SettingsPage()
+                self.addCleanup(page.close)
+                combo = page.language_combo
+                expected = ["简体中文", "繁體中文", "English", "日本語", "한국어"]
+                self.assertEqual(combo.count(), len(preferences.Language))
+                for index, locale in enumerate(SUPPORTED_LOCALES):
+                    self.assertEqual(combo.itemText(index), expected[index])
+                    combo.activated.emit(index)
+                    app.processEvents()
+                    saved = preferences.UiConfig(str(path))
+                    self.assertEqual(saved.language.value.name(), locale)
+                    self.assertEqual(saved.theme_mode, "dark")
+
     def test_loop_reacquires_frames_and_obeys_active_timeout(self):
         executor = Mock(exit_event=Event(), pause_start=None)
         task = BaseGameTask(executor, SimpleNamespace(tr=str))

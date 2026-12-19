@@ -108,9 +108,12 @@
 ## 代码风格
 
 - Python 模块文件用 `snake_case.py`，`tests/` 下用 `test_*.py`；类名仍用 `PascalCase`。
+- 发布流程专用脚本和 Git 钩子放在 `scripts/release/`。`tools/` 放开发、维护和诊断工具，
+  CI 也可以调用。UI 翻译统一通过 `tools/i18n.py` 维护，共用读写与编译逻辑放在 `src/core/i18n.py`。
 - 任务类基于 ok-script：`BaseTask` / `TriggerTask`，
   **本项目通用基类为 `src/core/base_game_task.py`**（不要直接继承 `BaseTask`）。
-- 任务字符串国际化：UI 文案走 `self.tr()` + `i18n/*/LC_MESSAGES/ok.po`；
+- 任务字符串国际化：UI 文案走 `self.tr()` + `i18n_src/<模块>.json`
+  （编译产物 `i18n/*/LC_MESSAGES/ok.mo` 不入库）；
   OCR 匹配文本走 `assets/lang/*.json` + `self.lang.<模块>.<key>`。两者**不要混用**。
 - 新增任务后必须在 `src/config.py` 的 `onetime_tasks` / `trigger_tasks` 中注册。
 - **改动本仓库代码前**：先看[开发指南中的目录职责表](docs/dev/development.md#目录职责)，确认这段逻辑该放哪一层哪个目录；
@@ -131,13 +134,13 @@
    先用 `migrate_config_file_keys(<任务名>, migrations)`（见
    `src/core/config_migration.py`）跑迁移测试，确认旧值已复制到新键。
 
-3. **同步 i18n**：键名变化后必须同步全部 `i18n/*/LC_MESSAGES/ok.po` 的 msgid
-   （msgid 必须与代码键名一致），再编译 `.mo` 并查重：
+3. **同步 i18n**：键名变化后必须同步 `i18n_src/<模块>.json` 中对应的 msgid
+   （msgid 必须与代码键名一致；`zh_CN` 与 msgid 相同时省略），
+   再格式化、校验并编译 `.mo`：
 
    ```bash
-   python tools/task_i18n_helper.py compile --i18n i18n  # 编译全部 .mo
-   python tools/task_i18n_helper.py check --i18n i18n    # 重复时退出码为 1
-   python scripts/validate_all.py                      # 编译并严查空 msgstr
+   uv run --locked python tools/i18n.py format
+   uv run --locked python tools/i18n.py compile --strict-format
    ```
 
 4. **同步文档**：搜索 `docs/` 中出现的旧键名并更新。
@@ -151,17 +154,20 @@
 `assets/lang/` 下的语言 JSON 中：
 
 - **新增 key 用语义化命名**，不要沿用旧的 `k_<md5前8位>` hash 风格。
-- 每个 key 下为 6 种语言节点
-  （`zh_CN`/`zh_TW`/`en_US`/`ja_JP`/`ko_KR`/`es_ES`），
+- 每个 key 下为 5 种语言节点
+  （`zh_CN`/`zh_TW`/`en_US`/`ja_JP`/`ko_KR`），
   格式 `{"string": "..."}` 或 `{"pattern": "..."}`。
 - 代码通过 `self.lang.<模块名>.<语义化key>` 读取，自动按当前 UI 语言选择（见 `src/data/lang/`）。
 - **lang JSON 只放 OCR 匹配文本**。UI 说明（如 `instructions` 富文本）
   **不用 lang JSON**，改用 `self.tr("中文msgid")` 走 ok 的 gettext i18n：
-  msgid 写入 `i18n/*/LC_MESSAGES/ok.po`（msgid 必须与代码字符串逐字一致，
-  含全角标点/`{占位符}`），再用
-  `python tools/task_i18n_helper.py compile --i18n i18n` 编译 `ok.mo` 生效。
-  加新文案时先用 `python tools/task_i18n_helper.py scan --task <任务文件>`
-  把该进 `.po` 的字符串列出来，避免漏翻。
+  msgid 按功能模块写入 `i18n_src/<模块>.json`（每个条目聚合 `zh_TW`/`en_US`/`ja_JP`/`ko_KR`，
+  `zh_CN` 默认等于 msgid 可省略；msgid 必须与代码字符串逐字一致，含全角标点/`{占位符}`）。
+  编译产物 `i18n/*/LC_MESSAGES/ok.mo` 不提交到 Git：本地启动与单元测试会按修改时间自动重新编译，
+  提交前可用 `uv run --locked python tools/i18n.py check --strict-format` 只做校验。
+  发版与 PR 测试自动运行 `tools/i18n.py compile --strict-format`。
+  加新文案时先用 `uv run --locked python tools/i18n.py scan --task <任务文件> --missing`
+  把尚未收录的字符串列出来，修改后运行
+  `uv run --locked python tools/i18n.py format` 保持排序规范。
 - **最小原则**：emoji、`└─`/`├─`、HTML
   标签/颜色等无需翻译的内容一律留在代码里拼，只把需翻译的纯文本放进 i18n 数据。
 

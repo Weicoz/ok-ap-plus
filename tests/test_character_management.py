@@ -26,6 +26,7 @@ from src.combat.meta import META
 from src.combat.team_manager import TeamManager
 from src.config import config
 from src.core.base_game_task import BaseGameTask
+from src.core.i18n import ensure_mo_compiled
 from src.data.char_templates import CharTemplateStore
 from src.gui.character_tab import CharacterTab
 from src.gui.combat_tab import CombatTab
@@ -41,6 +42,7 @@ def game_frame(name):
 class TestCharacterManagement(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
+        ensure_mo_compiled()
         cls.frame = game_frame("20261127_005435")
 
     def setUp(self):
@@ -444,7 +446,7 @@ class TestCharacterManagement(unittest.TestCase):
         app = QApplication.instance() or QApplication(["test", "-platform", "offscreen"])
         image = np.zeros((48, 48, 3), np.uint8)
         first, second = self.store.add([(image, "RetiredChar"), (image, "Starborn")])
-        translations = gettext.translation("ok", ROOT / "i18n", languages=["es_ES"])
+        translations = gettext.translation("ok", ROOT / "i18n", languages=["ko_KR"])
         self.enterContext(patch.object(og, "app", SimpleNamespace(tr=translations.gettext)))
         tab = CharacterTab(self.manager)
         tab.show()

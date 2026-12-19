@@ -8,12 +8,19 @@ import re
 import sys
 from pathlib import Path
 
-import polib
-
 if __package__ in (None, ""):
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from scripts._lang_sync_common import sync_po_entries
+from src.core.i18n import (
+    I18N_OUT_DIR,
+    I18N_SRC_DIR,
+    compile_all,
+    ensure_mo_compiled,
+    load_catalogs,
+    mo_path_for,
+    read_mo,
+    update_source_entries,
+)
 from src.data.game_map import map_catalog
 from src.data.home_buildings import HomeBuilding
 from src.data.home_forging import EQUIPMENT_TARGETS, FORGING_RECIPES, ROMAN_DIFFICULTY
@@ -25,10 +32,6 @@ from tools.game_cdn import CACHE, GameResources, package_language
 ROOT = Path(__file__).resolve().parents[1]
 LANG = ROOT / "assets/lang"
 LOCALES = {"cn": "zh_CN", "jp": "ja_JP", "tw": "zh_TW"}
-
-
-def po_path(locale: str) -> Path:
-    return ROOT / "i18n" / locale / "LC_MESSAGES/ok.po"
 
 
 def fixture_path(server: str) -> Path:
@@ -130,7 +133,7 @@ def game_names(cn: GameText, game: GameText):
     pair("currency", 709)
     for key in (3602, 7901, 80004):
         pair("guide_pic", key, "title")
-    for key in ("ui_moduleProduct_01", "ui_moduleProduct_02", "ui_home_common_1"):
+    for key in ("ui_moduleProduct_01", "ui_moduleProduct_02", "ui_home_common_1", "puzzle_qiboconnect_name"):
         add_name(names, cn.word(key), game.word(key))
 
     # 简中保留项目任务名和分组格式，其他语言取游戏对应该分类的名称。
@@ -232,6 +235,11 @@ def ocr_examples(game: GameText, stages, maps):
             "activity_menu": [text("ui_top_bar", 2, "backTxt")],
             "skip_scene": [word("ui_plot_skip"), word("ui_repeat_skip")],
             "leave_map": [word("ui_cul_events_tips")],
+            "formation_button": [word("ui_cul_starting_choose_3")],
+            "shop_unavailable": [
+                word("Scenario_pageScenarioShop_1001"),
+                word("Cul104001_pageScenarioTravel_cul104001_1040"),
+            ],
             "claim": [word("ui_cul_101010_trail_desc_22")],
             "milestone_complete": [word("Cul104001_pageScenarioTravel_cul104001_1069")],
             "claimed": [word("ui_novicetask_alreadyreceived")],
@@ -258,6 +266,11 @@ def ocr_examples(game: GameText, stages, maps):
             "no_upgrade_chance": [word("ui_page_products_probability") + word("ui_page_products_probability_0")],
             "prefer_low_quality": [word("ui_moduleProduct_01")],
             "prefer_high_quality": [word("ui_moduleProduct_02")],
+        },
+        "kibo_pair": {
+            "title": [word("puzzle_qiboconnect_name")],
+            # 右下角是 UI 组合标签，配置表只有各自的词条。按实机“剩余奇波”的顺序组装样本。
+            "remaining_label": [word("notice_DungeonCountDown") + word("notice_pagePet_01")],
         },
         "login": {"resource_update": [word("client_not_latest"), text("errorCode", 1909)]},
         "map_names": {k: [v] for k, v in maps.items()},
@@ -286,6 +299,7 @@ def ocr_examples(game: GameText, stages, maps):
                 for i, key in enumerate(signs, 70103)
             },
         },
+        "navigation": {"panel_exit": [word("ui_shortcut_text_back"), word("ui_shortcut_text_close")]},
         "resource_gathering": {
             "egg_name": [text("common_tab", 1006)],
             "gather_result": [word("ui_pageReward")],
@@ -334,7 +348,6 @@ def check_ocr(examples, locale, *, exclusions=None, write_maps=False):
 
 def sync_text(cn: GameText, game: GameText, *, write: bool):
     locale = LOCALES[game.server]
-    path = po_path(locale)
     fixture = fixture_path(game.server)
     names, stages, maps = game_names(cn, game)
     examples = ocr_examples(game, stages, maps)
@@ -344,27 +357,37 @@ def sync_text(cn: GameText, game: GameText, *, write: bool):
             # 花会缘结之约与源千代共用活动类型和未选中图标。
             "event": [game.text("game_events", 60001)],
             "quest_prompt": [game.word("ui_cul_restart"), game.word("Cul104001_pageScenarioTravel_cul104001_1024")],
+            "formation_button": [
+                game.word("Cul104001_pageScenarioTravel_cul104001_1089"),
+                game.word("Cul104001_pageScenarioTravel_cul104001_1090"),
+            ],
+            "shop_unavailable": [game.word("Cul_Scenario_pageScenarioShop_btnCost")],
             "claim": [game.word("ui_novicetask_alreadyreceived")],
         },
         "home_production": {"hatch_card_prompt": [game.word("ui_eggSelectCard_tip_text_1")]},
         "login": {"resource_update": [game.word("notice_res_check_content")]},
+        "navigation": {"panel_exit": [game.word("common_window_1"), game.word("ui_challenge_retry_defeat_btn")]},
     }
     snapshot = {"cn": cn.version, game.server: game.version, "examples": examples, "exclusions": exclusions}
     check_ocr(examples, locale, exclusions=exclusions, write_maps=write)
     if write:
-        sync_po_entries({k: {locale: v} for k, v in names.items()}, (locale,), ROOT / "i18n")
+        counts, _ = update_source_entries(
+            {source: {locale: target} for source, target in names.items()},
+            src_dir=I18N_SRC_DIR,
+            locales=(locale,),
+        )
+        print(f"  [i18n] {locale} 更新 {counts[locale]} 条译文")
         fixture.write_text(json.dumps(snapshot, indent=2, ensure_ascii=False) + "\n", encoding="utf-8", newline="\n")
+        compile_all(I18N_SRC_DIR, I18N_OUT_DIR)
+    else:
+        ensure_mo_compiled(I18N_SRC_DIR, I18N_OUT_DIR)
     if json.loads(fixture.read_text(encoding="utf-8")) != snapshot:
         raise ValueError(f"{locale} OCR 样本或资源版本已变化，请检查差异并用 --write 更新")
-    catalog = polib.pofile(str(path))
-    if write:
-        # PO 已经同步但 MO 缺失或过期时也重新编译。
-        catalog.save_as_mofile(str(path.with_suffix(".mo")))
-    po = {entry.msgid: entry.msgstr for entry in catalog}
-    mo = {entry.msgid: entry.msgstr for entry in polib.mofile(str(path.with_suffix(".mo")))}
+    catalog = load_catalogs(I18N_SRC_DIR)[locale]
+    mo = read_mo(mo_path_for(locale, I18N_OUT_DIR))
     for source, target in names.items():
-        if po.get(source) != target or mo.get(source) != target:
-            raise ValueError(f"{locale} PO/MO 与解包数据不符：{source} → {target}")
+        if catalog.get(source) != target or mo.get(source) != target:
+            raise ValueError(f"{locale} i18n_src/MO 与解包数据不符：{source} → {target}")
     samples = sum(len(samples) for module in examples.values() for samples in module.values())
     print(
         f"{locale} {game.version}：{len(names)} 条 UI 名称，{sum(map(len, examples.values()))} 个 OCR 键、{samples} 条样本校验通过。"
@@ -376,7 +399,9 @@ def main(argv=None):
     parser.add_argument("--cache", type=Path, default=CACHE)
     parser.add_argument("--server", choices=LOCALES, help="只检查指定区服，默认检查所有区服")
     parser.add_argument("--version", help="试用指定区服的配置表版本")
-    parser.add_argument("--write", action="store_true", help="写入 PO、MO、地图名称和 OCR 样本，保留手写匹配规则")
+    parser.add_argument(
+        "--write", action="store_true", help="更新 UI 翻译、地图名称和 OCR 样本并编译 ok.mo，保留手写匹配规则"
+    )
     args = parser.parse_args(argv)
     if args.version and not args.server:
         parser.error("--version 需要同时指定 --server")

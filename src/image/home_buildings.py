@@ -189,6 +189,23 @@ def building_grid_clear(frame) -> bool:
     return bool(gap.size and margin.size and abs(gap.mean() - margin.mean()) < 5 and gap.std() < 5)
 
 
+def building_scroll_distance(before, after) -> int | None:
+    """Measure a short downward scroll in the 1080p stream. Keep ambiguous cards separate."""
+    if before.shape != after.shape or before.shape[:2] != (1080, 1920):
+        return None
+    shifts = []
+    for y in (394, 646):
+        template = before[y : y + 148, 190:1510, :3]
+        search = after[y - 200 : y + 150, 190:1510, :3]
+        response = cv2.matchTemplate(search, template, cv2.TM_CCOEFF_NORMED)
+        _, score, _, (_, pos) = cv2.minMaxLoc(response)
+        response[max(0, pos - 12) : pos + 13] = -1
+        if score < 0.82 or response.max() > score - 0.03 or pos >= 200:
+            return None
+        shifts.append(200 - pos)
+    return round(sum(shifts) / 2) if abs(shifts[0] - shifts[1]) <= 4 else None
+
+
 def find_building_cards(frame, building: HomeBuilding) -> dict[tuple[int, int], Box]:
     """Find candidate cards in every visible row. Identical sprites need a detail check."""
     cells: dict[tuple[int, int], Box] = {}

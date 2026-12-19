@@ -709,7 +709,7 @@ class TestDiningAutoCook(unittest.TestCase):
         task.find_one = Mock(side_effect=lambda feat, frame=None, **kw: close_box if frame == "harvest_popup" else None)
 
         with patch(
-            "src.tasks.onetime.home_dining_task._find_levelup_popup",
+                "src.tasks.onetime.home_dining_task.find_levelup_popup",
             side_effect=lambda t, f: Box(1, 1, 1, 1) if f == "levelup_popup" else None,
         ):
             self.assertTrue(task._collect_from_building_list(nav))
@@ -733,7 +733,7 @@ class TestDiningAutoCook(unittest.TestCase):
         task.find_one = Mock(return_value=None)
 
         with (
-            patch("src.tasks.onetime.home_dining_task._find_levelup_popup", return_value=None),
+        patch("src.tasks.onetime.home_dining_task.find_levelup_popup", return_value=None),
             self.assertRaises(WaitFailedException),
         ):
             task._collect_from_building_list(nav)

@@ -133,6 +133,14 @@
         "取消"
       ]
     },
+    "home_dining": {
+      "dining_fullness": [
+        "飽腹值+82"
+      ],
+      "dining_empty_slot": [
+        "未放入"
+      ]
+    },
     "home_order": {
       "praise_compass": [
         "恩贊星律羅盤"

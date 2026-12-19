@@ -5,6 +5,15 @@
     },
     "zh_TW": {
       "pattern": "飽腹值[+＋](\\d+)"
+    },
+    "en_US": {
+      "pattern": "(?i)Satiety[+＋](\\d+)"
+    },
+    "ja_JP": {
+      "pattern": "満腹値[+＋](\\d+)"
+    },
+    "ko_KR": {
+      "pattern": "포만감[+＋](\\d+)"
     }
   },
   "dining_empty_slot": {
@@ -13,6 +22,15 @@
     },
     "zh_TW": {
       "pattern": "未放入"
+    },
+    "en_US": {
+      "pattern": "(?i)^(?:Empty|Notplaced)$"
+    },
+    "ja_JP": {
+      "pattern": "^(?:未配置|未投入)$"
+    },
+    "ko_KR": {
+      "pattern": "^(?:비어있음|미배치)$"
     }
   }
 }

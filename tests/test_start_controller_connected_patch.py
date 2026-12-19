@@ -318,7 +318,7 @@ class TestStartControllerConnectedPatch(unittest.TestCase):
         feature_set = Mock()
         feature_set.check_size.return_value = True
         feature_set.find_feature.side_effect = lambda frame, name, **kw: (
-            [object()] if frame is login_frame and name == FeatureList.login_out.value else []
+            [object()] if frame is login_frame and name == FeatureList.login_setting.value else []
         )
 
         device = {
@@ -431,7 +431,7 @@ class TestStartControllerConnectedPatch(unittest.TestCase):
         feature_set = Mock()
         feature_set.check_size.return_value = True
         feature_set.find_feature.side_effect = lambda frame, name, **kw: (
-            [object()] if name == FeatureList.login_out.value else []
+            [object()] if name == FeatureList.login_setting.value else []
         )
 
         device = {

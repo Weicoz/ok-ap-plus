@@ -133,6 +133,14 @@
         "キャンセル"
       ]
     },
+    "home_dining": {
+      "dining_fullness": [
+        "満腹値+55"
+      ],
+      "dining_empty_slot": [
+        "未配置"
+      ]
+    },
     "home_order": {
       "praise_compass": [
         "恩恵の星律コンパス"

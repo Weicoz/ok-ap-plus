@@ -15,7 +15,7 @@ from src.data.home_buildings import ITEM_DIR, HomeBuilding
 from src.data.home_recipes import HOME_RECIPES, HomeRecipe
 from src.data.page import page_home_restaurant, page_main
 from src.home.buildings import BuildingNavigator
-from src.home.harvest import _find_levelup_popup
+from src.home.harvest import find_levelup_popup
 from src.home.production import (
     QUEUE_CLAIM_BOX,
     QUEUE_SLOT_CENTERS,
@@ -352,7 +352,7 @@ class HomeDiningTask(BaseGameTask):
             if frame is None or self.is_loading_screen(frame):
                 list_since = None
                 continue
-            if _find_levelup_popup(self, frame):
+            if find_levelup_popup(self, frame):
                 self.click(self.safe_box)
                 list_since = None
                 self.sleep(0.2)

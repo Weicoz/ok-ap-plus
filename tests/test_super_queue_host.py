@@ -631,7 +631,8 @@ class HostCase(QueueFixture):
 
     def test_hidden_entries_and_unarmed_launch(self):
         names = [n for _, n in config["onetime_tasks"]]
-        self.assertEqual(names[8:10], ["SuperQueueTask", "HomeProductionTask"])
+        queue_index = names.index("SuperQueueTask")
+        self.assertEqual(names[queue_index : queue_index + 2], ["SuperQueueTask", "HomeProductionTask"])
         self.assertFalse({"RunRouteTask", "RunPatrolTask"}.intersection(names))
         self.assertEqual(list(registered(self.executor).values()), [self.child])
         for task in (self.host, self.production):

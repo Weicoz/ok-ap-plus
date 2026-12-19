@@ -10,6 +10,7 @@ from ok import Box, TaskDisabledException, WaitFailedException
 from ok.feature.FeatureSet import FeatureSet
 
 from src.config import config
+from src.core.i18n import ensure_mo_compiled
 from src.data.feature_list import FeatureList
 from src.data.home_buildings import HomeBuilding
 from src.data.lang import SUPPORTED_LOCALES, get_lang_accessor
@@ -134,6 +135,7 @@ class TestDiningTable(unittest.TestCase):
 
     def test_config_defaults_and_translations(self):
         task = self.task
+        ensure_mo_compiled()
         self.assertIn([HomeDiningTask.__module__, HomeDiningTask.__name__], config["onetime_tasks"])
         self.assertIs(task.default_config["自动做波波饼"], False)
         self.assertIs(task.config["自动做波波饼"], False)

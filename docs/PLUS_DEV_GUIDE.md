@@ -115,3 +115,17 @@ uv run --locked python -m unittest discover -s tests
   stderr 输出脱敏告警，绝不抛出、吞错或改变任务成败判定；失败检测保持原 Fail-Closed
   语义与异常向外传播。
 - **验证**：`uv run --locked python -m unittest discover -s tests -p test_daily_run_log.py`。
+
+## 六、导航超时诊断与家园过渡弹窗加固（plus 扩展）
+
+- `UIMixin.ui_goto` 在未知页与超时场景补充脱敏上下文日志（最后识别页、未知页容忍度、
+  动作/被拒次数、缺帧与加载帧计数），原异常类型、`Unknown page.`/超时文案与 Fail-Closed
+  语义保持不变；`_ui_execute_action` 透传并告警输入后端返回 `False` 的动作。
+- 新增 `UIMixin._handle_transient_overlay` 钩子，由 `src/patches/transient_overlay_patch.py`
+  挂接 `src/plus/ui_overlays.py`：仅在页面拓扑未命中时，按严格模板确认后关闭家园升级弹窗
+  （点空白安全区）或收获结果页关闭叉（复用带亮度门槛的唯一关闭叉校验，遮罩下层暗叉不点）；
+  存在 `on_unknown` 回调时保持其优先级，单次导航最多触发 4 次真实弹窗点击，超限或未知画面
+  不点击并继续按原超时/未知页失败；被节流或检测期间的停止/完成控制信号原样传播。
+- `SeedShopTask._switch_home` 对确认点击统一按 1 秒节流（被拒绝时不再逐帧重点）并在失败
+  日志中区分未到主界面/未发送 H/提示未确认；`claim_home` 超时保留原 `TimeoutError` 并补充
+  帧统计日志。新增 `tests/test_ui_resilience.py` 覆盖以上路径。

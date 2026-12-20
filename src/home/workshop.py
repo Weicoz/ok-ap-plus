@@ -1,13 +1,11 @@
-"""Select the planned ingredients and observe new production slots without collecting them."""
+"""Select the planned ingredients and verify production starts and free slots."""
 
 from dataclasses import dataclass, replace
 
-from src.data.feature_list import FeatureList
-from src.data.home_orders import BACKPACK_ITEMS, FOOD_PRIORITIES, output_ids
+from src.data.home_orders import BACKPACK_ITEMS, FOOD_PRIORITIES
 from src.home.planner import PARTICLES, Batch
 from src.home.production import (
     QUEUE_CAPACITY,
-    QUEUE_SLOT_CENTERS,
     ProductionPanel,
     apply_material_choice,
     open_material_picker,
@@ -197,41 +195,7 @@ class Workshop:
         self.task.log_info(f"Queued {self.building}: {job.recipe.name} × {started.quantity}")
         return Running(replace(job, quantity=started.quantity), started.slot, started.started)
 
-    def matches_slots(self, rows: list[Running]) -> bool:
-        """Disambiguate buildings of the same type without collecting or starting anything."""
-        frame, free = self.panel.read_queue("production slots on return")
-        if any(row.slot >= QUEUE_CAPACITY - free for row in rows):
-            return False
-        for row in rows:
-            quantity = self.panel.slot_quantity(frame, row.slot)
-            if quantity is None:
-                # An unreadable occupied slot could be a second match.
-                raise HomeReadError(f"Cannot read {self.building} slot {row.slot + 1}")
-            if quantity != row.batch.quantity:
-                return False
-            # The icon sits below the count's baseline on the tilted queue panel.
-            y = round(1080 * QUEUE_SLOT_CENTERS[row.slot]) + 17
-            area = detail_area(frame, (250 + 3 * row.slot, y, 80))
-            if item_score(area, BACKPACK_ITEMS[output_ids(row.batch.item)[0]].icon) < 0.70:
-                return False
-        return True
-
-    def remaining(self, running: Running) -> int:
-        """Observe only. A ready slot calls for a refresh, never an inventory credit."""
-        index = running.slot
-        y = QUEUE_SLOT_CENTERS[index]
-        total = running.batch.quantity
-        area = self.task.box_of_screen(0.210, y - 0.05, 0.248, y + 0.04)
-        for frame in self.task.loop(8, raise_if_time_out=False):
-            if frame is None or not self.panel.on_building(frame):
-                continue
-            value = self.panel.slot_progress(frame, index)
-            if value and value[1] == total and value[0].isdecimal() and int(value[0]) < total:
-                return total - int(value[0])
-            if (
-                self.task.find_one(FeatureList.home_hatch_collect, box=area, frame=frame)
-                and self.panel.slot_quantity(frame, index) == total
-            ):
-                return 0
-            self.task.sleep(0.12)
-        raise HomeReadError(f"Cannot verify {self.building} slot {index + 1}")
+    def idle(self) -> bool:
+        """Check for occupied slots only before spending more inputs on a shortfall."""
+        _, free = self.panel.read_queue("idle production queue")
+        return free == QUEUE_CAPACITY

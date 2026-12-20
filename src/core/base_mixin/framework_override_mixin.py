@@ -11,6 +11,7 @@ from src.core.base_mixin._typing import TaskMixinBase
 from src.interaction import mouse
 from src.interaction.child_session import is_child_session_interaction, is_child_session_window
 from src.interaction.cloud_game import CLOUD_SCROLL_CHUNK_TICKS, CloudInteraction
+from src.interaction.game_interaction import GameInteraction
 from src.interaction.key import release_held_input
 from src.interaction.mouse import run_at_window_pos
 
@@ -199,9 +200,43 @@ class FrameworkOverrideMixin(TaskMixinBase):
             x = x.box
         elif isinstance(x, list):
             x = [b.box if hasattr(b, "box") else b for b in x]
-        if isinstance(x, (Box, list, str)) or "box" in kwargs or 0 < x < 1 or 0 < y < 1:
+        if isinstance(x, (Box, list, str)) or "box" in kwargs:
             return super().click(x, y, *args, **kwargs)
+        if 0 < x < 1 or 0 < y < 1:
+            return self._dispatch_relative_click(x, y, *args, **kwargs)
         return self._click_pixels(x, y, *args, **kwargs)
+
+    def _dispatch_relative_click(
+        self,
+        x,
+        y,
+        move_back=False,
+        name=None,
+        interval=-1,
+        move=True,
+        down_time=0.02,
+        after_sleep=0,
+        key="left",
+        hcenter=False,
+        vcenter=False,
+        *,
+        keep_cursor=False,
+    ):
+        extra = {"keep_cursor": True} if keep_cursor else {}
+        return self.click_relative(
+            x,
+            y,
+            move_back=move_back,
+            hcenter=hcenter,
+            vcenter=vcenter,
+            move=move,
+            after_sleep=after_sleep,
+            name=name,
+            interval=interval,
+            down_time=down_time,
+            key=key,
+            **extra,
+        )
 
     def _click_pixels(
         self,
@@ -216,6 +251,8 @@ class FrameworkOverrideMixin(TaskMixinBase):
         key="left",
         hcenter=False,
         vcenter=False,
+        *,
+        keep_cursor=False,
     ):
         if not self.check_interval(interval):
             self.executor.reset_scene()
@@ -223,8 +260,10 @@ class FrameworkOverrideMixin(TaskMixinBase):
         marker = Box(max(0, x - 10), max(0, y - 10), 20, 20, name="click", confidence=-1)
         communicate.emit_draw_box(f"{key}_click", [marker], "green")
         try:
-            accepted = self.executor.interaction.click(
-                x, y, move_back=move_back, name=name, move=move, down_time=down_time, key=key
+            interaction = self.executor.interaction
+            extra = {"keep_cursor": True} if keep_cursor and isinstance(interaction, GameInteraction) else {}
+            accepted = interaction.click(
+                x, y, move_back=move_back, name=name, move=move, down_time=down_time, key=key, **extra
             )
             if name:
                 self.logger.info(f"{key}_click {name} {(x, y)} after_sleep {after_sleep}")
@@ -247,6 +286,8 @@ class FrameworkOverrideMixin(TaskMixinBase):
         interval=-1,
         down_time=0.02,
         key="left",
+        *,
+        keep_cursor=False,
     ):
         if self.out_of_ratio():
             width = self.executor.device_manager.supported_ratio * self.height
@@ -264,6 +305,7 @@ class FrameworkOverrideMixin(TaskMixinBase):
             )
         else:
             x, y = int(self.width * x), int(self.height * y)
+        extra = {"keep_cursor": True} if keep_cursor else {}
         return self.click(
             x,
             y,
@@ -274,6 +316,7 @@ class FrameworkOverrideMixin(TaskMixinBase):
             after_sleep=after_sleep,
             interval=interval,
             key=key,
+            **extra,
         )
 
     def click_box(self, box=None, *args, **kwargs):
@@ -315,30 +358,19 @@ class FrameworkOverrideMixin(TaskMixinBase):
         ):
             effective_step = CLOUD_SCROLL_CHUNK_TICKS
         chunks = _scroll_chunks(int(count), effective_step)
-        park_cursor = getattr(interaction, "park_cursor", None) if px >= 0 and py >= 0 else None
         if is_child_session_interaction(interaction) or is_child_session_window(getattr(self, "hwnd", None)):
-            try:
-                for idx, chunk in enumerate(chunks):
-                    super().scroll(px, py, chunk)
-                    if idx + 1 < len(chunks) and step_sleep > 0:
-                        self.sleep(step_sleep)
-            finally:
-                if callable(park_cursor):
-                    park_cursor()
+            for idx, chunk in enumerate(chunks):
+                super().scroll(px, py, chunk)
+                if idx + 1 < len(chunks) and step_sleep > 0:
+                    self.sleep(step_sleep)
         elif len(chunks) == 1 or mouse.window_input_handlers is not None:
-            try:
-                for idx, chunk in enumerate(chunks):
-                    run_at_window_pos(
-                        self.get_game_hwnd(), super().scroll, px, py, self.scroll_cursor_delay, px, py, chunk
-                    )
-                    if idx + 1 < len(chunks):
-                        if step_sleep > 0:
-                            self.sleep(step_sleep)
-                        elif session := vars(self).get("queue_context"):
-                            session.check()
-            finally:
-                if callable(park_cursor):
-                    park_cursor()
+            for idx, chunk in enumerate(chunks):
+                run_at_window_pos(self.get_game_hwnd(), super().scroll, px, py, self.scroll_cursor_delay, px, py, chunk)
+                if idx + 1 < len(chunks):
+                    if step_sleep > 0:
+                        self.sleep(step_sleep)
+                    elif session := vars(self).get("queue_context"):
+                        session.check()
         else:
             super_scroll = super().scroll
 

@@ -24,7 +24,7 @@ MAX_ARCHIVE = 32 * 1024 * 1024
 MAX_UNPACKED = 96 * 1024 * 1024
 MAX_ENTRIES = 1000
 MARKER = ".ok-ap-workshop"
-SUFFIXES = {".py", ".json", ".jsonl", ".md", ".txt", ".png", ".webp"}
+SUFFIXES = {".py", ".json", ".jsonl", ".md", ".txt", ".png", ".webp", ".npz"}
 COVERS = ("cover.webp", "cover.png")
 
 

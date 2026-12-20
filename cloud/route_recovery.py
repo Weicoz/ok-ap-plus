@@ -7,8 +7,9 @@ from cloud.stream_recovery import CloudStreamInterrupted, _page, recover_stream
 from src.combat.combat_state import CombatOutcome
 from src.core.base_mixin.map_mixin import MapUnavailableError
 from src.image.combat_hud import battle_visible
+from src.interaction.key import InputReleaseError
 from src.interaction.mouse import InputFocusError
-from src.route.navigation import RouteInputReleaseError, RouteNavigationError, party_and_minimap_visible
+from src.route.navigation import RouteNavigationError, party_and_minimap_visible
 from src.route.shiny_scheduler import ShinyScheduler
 from src.tasks.onetime.super_queue_task import SuperQueueTask as NativeSuperQueueTask
 
@@ -54,7 +55,7 @@ class CloudRouteRecovery(NativeSuperQueueTask):
             self._watch_stream = True
             try:
                 return super().run_route(route, scheduler=scheduler)
-            except (TaskDisabledException, FinishedException, RouteInputReleaseError, InputFocusError):
+            except (TaskDisabledException, FinishedException, InputReleaseError, InputFocusError):
                 raise
             except Exception as exc:
                 self.logger.warning(f"Cloud route interrupted: {type(exc).__name__}: {exc}")
@@ -76,7 +77,7 @@ class CloudRouteRecovery(NativeSuperQueueTask):
                         device.release_inputs()
                         self.logger.info("Cloud route: 串流已恢复，从本轮起点继续")
                         break
-                    except (TaskDisabledException, FinishedException, RouteInputReleaseError, InputFocusError):
+                    except (TaskDisabledException, FinishedException, InputReleaseError, InputFocusError):
                         raise
                     except (ConnectionError, TimeoutError, PlaywrightError) as exc:
                         self.logger.warning(f"Cloud recovery: 保留当前轮次，15 秒后重试：{exc}")

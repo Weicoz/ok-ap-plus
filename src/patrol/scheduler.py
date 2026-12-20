@@ -21,7 +21,14 @@ from src.data.map_images import request_map
 from src.image.kibo_hunt import ShinyBadge, ShinyConfirmation, draw_shiny_badges
 from src.image.route_navigation import MinimapLocator, minimap_heading
 from src.patrol.progress import Discoveries, Progress, marker_bearing, marker_position, save_report
-from src.route.navigation import DIRECTIONS, FlightControl, RouteKeys, RouteNavigationError, RoutePathBlocked
+from src.route.navigation import (
+    DIRECTIONS,
+    FlightControl,
+    RouteFocusError,
+    RouteKeys,
+    RouteNavigationError,
+    RoutePathBlocked,
+)
 from src.route.store import RoutePose
 
 
@@ -85,6 +92,7 @@ class PatrolScheduler:
         self._speed_sample = None
         self._last_publish = -math.inf
         self._started = None
+        self._started_at = None
 
     def _current_subroute(self):
         return self.plan.subroutes[self.subroute if self.subroute is not None else 0]
@@ -135,6 +143,7 @@ class PatrolScheduler:
             self.remaining_seconds() if state == "running" else None,
             error=error,
             subroute=self.subroute,
+            started=self._started_at,
         )
         self._last_publish = self.task.active_time()
 
@@ -149,6 +158,7 @@ class PatrolScheduler:
         catalog = map_catalog()
         self._map_requests = tuple(request_map(catalog[area_id]) for area_id in self.plan.areas)
         started = datetime.now().astimezone()
+        self._started_at = started
         self._started = self.task.active_time()
         self._publish("starting")
         try:
@@ -167,12 +177,17 @@ class PatrolScheduler:
                 self._publish("completed")
         finally:
             result = self.task.progress
+            finished = datetime.now().astimezone()
             try:
-                folder = save_report(result, started, self._seconds(), self.track, tracks=self.tracks)
-                self.task.progress = replace(result, report=folder)
+                folder = save_report(
+                    result, started, self._seconds(), self.track, tracks=self.tracks, finished=finished
+                )
+                self.task.progress = replace(result, report=folder, started=started, finished=finished)
                 self.task.info_set(self.task.tr("巡游报告"), str(folder))
             except Exception as exc:
-                self.task.progress = replace(result, state="failed", error=f"{result.error} {exc}".strip())
+                self.task.progress = replace(
+                    result, state="failed", error=f"{result.error} {exc}".strip(), started=started, finished=finished
+                )
                 if result.state == "completed":
                     raise
                 self.task.logger.exception("Cannot save patrol report")
@@ -187,6 +202,8 @@ class PatrolScheduler:
             if sub_index < start:
                 self.completed.update(indices)
                 continue
+            if ctx:
+                ctx.replay_checkpoint = {"next_subroute": sub_index}
             self.go_to_start(sub_index)
             for index in indices:
                 self.go_to_point(index)
@@ -263,7 +280,10 @@ class PatrolScheduler:
     def _check_control(self):
         self.task.executor.check_enabled()
         if not self._can_move():
-            raise RouteNavigationError(self.task.tr("游戏窗口已失去焦点。"))
+            handle = getattr(self.task, "_handle_drive_blocked", None)
+            if callable(handle) and handle() is True and self._can_move():
+                return
+            raise RouteFocusError(self.task.tr("游戏窗口已失去焦点。"))
 
     def _confirm_rest(self):
         # Never retry a movement from the last fix before a stall or HUD loss.
@@ -298,7 +318,11 @@ class PatrolScheduler:
             reverse = math.degrees(math.atan2(anchor[0] - here[0], anchor[1] - here[1]))
             relative = reverse - camera + locator.area.projection.rotation_deg
             self._check_control()
-            with RouteKeys(self.task.executor.interaction, self._can_move) as keys:
+            with RouteKeys(
+                self.task.executor.interaction,
+                self._can_move,
+                on_blocked=getattr(self.task, "_handle_drive_blocked", None),
+            ) as keys:
                 keys.set(*DIRECTIONS[round(relative / 45) % 8], max_hold=0.18)
                 self.task.sleep(0.18)
             return
@@ -333,7 +357,11 @@ class PatrolScheduler:
         if self.locator is None:
             raise ValueError("Start the patrol before approaching a point")
         climbed = False
-        with RouteKeys(self.task.executor.interaction, self._can_move) as keys:
+        with RouteKeys(
+            self.task.executor.interaction,
+            self._can_move,
+            on_blocked=getattr(self.task, "_handle_drive_blocked", None),
+        ) as keys:
             for attempt in range(3):
                 self._check_control()
                 failure = None
@@ -407,12 +435,19 @@ class PatrolScheduler:
         key = "space" if height > 0 else "ctrl"
         anchor = self.locator.position
         try:
-            with RouteKeys(self.task.executor.interaction, self._can_move) as keys:
+            with RouteKeys(
+                self.task.executor.interaction,
+                self._can_move,
+                on_blocked=getattr(self.task, "_handle_drive_blocked", None),
+            ) as keys:
                 for attempt in range(2):
                     self._lifting_until = self.task.active_time() + seconds
                     keys.set(key, max_hold=seconds)
+                    if key not in keys.held and self._can_move():
+                        self._lifting_until = self.task.active_time() + seconds
+                        keys.set(key, max_hold=seconds)
                     if key not in keys.held:
-                        raise RouteNavigationError(self.task.tr("游戏窗口已失去焦点。"))
+                        raise RouteFocusError(self.task.tr("游戏窗口已失去焦点。"))
                     for frame in self.task.loop(time_out=seconds, raise_if_time_out=False):
                         here = self.locator.locate(frame)
                         remaining = self._lifting_until - self.task.active_time()

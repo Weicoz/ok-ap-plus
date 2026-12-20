@@ -90,8 +90,9 @@ class AccountMixin(BaseGameTask):
         ctx = vars(self).get("queue_context")
         options = ctx.member.options if ctx else {}
         independent = self.config.get("多账户独立配置", False)
-        prepare_account_switch(self, ctx)
         for index, account in enumerate(accounts):
+            # The previous round can have created new crafting requests or reservations.
+            prepare_account_switch(self, ctx)
             username = account["username"]
             self.log_info(
                 self.tr("开始第 {idx}/{total} 个账号({suffix}){log_suffix}").format(

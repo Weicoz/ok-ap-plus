@@ -143,12 +143,6 @@ class GameChildSessionInteraction(ChildSessionInteraction):
         self._pressed_keys: dict[str, tuple[str, int]] = {}  # logical key -> (agent key, hold count)
         self._pending_key_releases: set[str] = set()
         self._held_buttons: set[str] = set()
-        self._park_after_release = False
-
-    @_serialized_input
-    def park_cursor(self) -> None:
-        if not self._held_buttons:
-            self._call_ok("park")
 
     def _call_ok(self, cmd: str, **kwargs) -> bool:
         return self._call(cmd, **kwargs) is not None
@@ -233,32 +227,20 @@ class GameChildSessionInteraction(ChildSessionInteraction):
     @_serialized_input
     def click(self, x=-1, y=-1, move_back=False, name=None, move=True, down_time=0.05, key="left"):
         BaseInteraction.click(self, x, y, move_back=move_back, name=name, move=move, down_time=down_time, key=key)
-        payload: dict[str, Any] = {"x": int(x), "y": int(y), "key": key, "down_time": float(down_time)}
-        if x >= 0 and y >= 0 and not self._held_buttons:
-            payload["park"] = True
-        return self._call_ok("click", **payload)
+        return self._call_ok("click", x=int(x), y=int(y), key=key, down_time=float(down_time))
 
     @_serialized_input
     def mouse_down(self, x=-1, y=-1, name=None, key="left"):
-        position = x >= 0 and y >= 0
         if self._call_ok("mouse_down", x=int(x), y=int(y), key=key):
             self._held_buttons.add(key)
-            if position:
-                self._park_after_release = True
             return True
         return False
 
     @_serialized_input
     def mouse_up(self, key="left", name=None):
-        releasing_last = key in self._held_buttons and len(self._held_buttons) == 1
-        payload: dict[str, Any] = {"key": key}
-        if releasing_last and self._park_after_release:
-            payload["park"] = True
-        ok = self._call_ok("mouse_up", **payload)
+        ok = self._call_ok("mouse_up", key=key)
         if ok:
             self._held_buttons.discard(key)
-            if not self._held_buttons:
-                self._park_after_release = False
         return ok
 
     @_serialized_input
@@ -292,17 +274,15 @@ class GameChildSessionInteraction(ChildSessionInteraction):
 
     @_serialized_input
     def swipe(self, from_x, from_y, to_x, to_y, duration, settle_time=0):
-        payload: dict[str, Any] = {
-            "from_x": int(from_x),
-            "from_y": int(from_y),
-            "to_x": int(to_x),
-            "to_y": int(to_y),
-            "duration": float(duration) / 1000,
-            "settle_time": float(settle_time or 0),
-        }
-        if from_x >= 0 and from_y >= 0 and not self._held_buttons:
-            payload["park"] = True
-        return self._call_ok("swipe", **payload)
+        return self._call_ok(
+            "swipe",
+            from_x=int(from_x),
+            from_y=int(from_y),
+            to_x=int(to_x),
+            to_y=int(to_y),
+            duration=float(duration) / 1000,
+            settle_time=float(settle_time or 0),
+        )
 
     def send_key(self, key, down_time=0.02):
         BaseInteraction.send_key(self, key, down_time)
@@ -384,7 +364,6 @@ class GameChildSessionInteraction(ChildSessionInteraction):
         self._pressed_keys.clear()
         self._pending_key_releases.clear()
         self._held_buttons.clear()
-        self._park_after_release = False
 
 
 _EXPLORER_POLICIES_KEY = r"Software\Microsoft\Windows\CurrentVersion\Policies\Explorer"

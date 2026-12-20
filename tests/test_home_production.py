@@ -452,12 +452,10 @@ class ProductionPanelTests(unittest.TestCase):
         panel.open_recipe = Mock()
         panel.has_red_ingredient_count = Mock(return_value=False)
         panel.count_idle_slots = Mock(return_value=3)
-        panel.slot_quantity = Mock(return_value=2)
         panel._quantity_preview = Mock(return_value=(object(), 2))
         with self.assertRaises(BatchUnconfirmed):
             panel.start_batch(HOME_RECIPES[ORNAMENT], 2)
         self.assertEqual(self.task.click.call_args_list.count(call(0.820, 0.839)), 1)
-        panel.slot_quantity.assert_not_called()
 
     def test_lost_start_reuses_one_pending_record_and_stops_on_first_queue_change(self):
         panel = self.worker
@@ -471,26 +469,26 @@ class ProductionPanelTests(unittest.TestCase):
         panel.has_red_ingredient_count = Mock(return_value=False)
         panel._quantity = Mock(return_value=1)
         panel.count_idle_slots = Mock(side_effect=lambda frame: frame)
-        panel.slot_quantity = Mock(return_value=1)
         pending = Mock()
         batch = panel.start_batch(HOME_RECIPES[ORNAMENT], 1, before_start=pending)
         pending.assert_called_once_with(1)
         self.assertEqual(batch.quantity, 1)
         self.assertEqual(self.task.click.call_count, 3)
 
-    def test_new_batch_reads_only_the_newly_occupied_slot(self):
+    def test_stable_new_slot_confirms_start_without_reading_its_quantity(self):
         panel = self.building(HomeBuilding.MILL)
         preview, unchanged, transitioning, stable = (object() for _ in range(4))
         panel._require_building = Mock()
         panel.count_idle_slots = Mock(side_effect=[3, 3, 2, 2])
-        panel.slot_quantity = Mock(return_value=1)
+        panel._text = Mock(side_effect=AssertionError("Slot totals are not receipts"))
         panel._quantity_preview = Mock(return_value=(preview, 1))
         self.task.loop = Mock(return_value=[unchanged, transitioning, stable])
         self.task.sleep = Mock()
         self.task.click = Mock()
         started = panel.start_batch(HOME_RECIPES["tomato_sauce"], 1)
         self.assertEqual(started.quantity, 1)
-        panel.slot_quantity.assert_called_once_with(stable, 1)
+        self.assertEqual(started.slot, 1)
+        panel._text.assert_not_called()
 
     def test_cancellation_during_confirmation_is_not_a_read_failure(self):
         panel = self.worker
@@ -601,13 +599,11 @@ class ProductionPanelTests(unittest.TestCase):
         panel.on_recipe = Mock(return_value=True)
         panel.has_red_ingredient_count = Mock(return_value=False)
         panel.count_idle_slots = Mock(side_effect=[HomeReadError("Could not read an occupied queue slot"), 2, 1, 1])
-        panel.slot_quantity = Mock(return_value=3)
         result = panel.start_batch(HOME_RECIPES[ORNAMENT], 3, selection_ok=lambda f: f is retry)
         self.assertEqual((result.quantity, result.slot), (3, 2))
         self.task.loop.assert_called_once()
         self.assertEqual(panel.count_idle_slots.call_args_list[:2], [call(preview), call(retry)])
         self.task.click.assert_called_once_with(0.820, 0.839)
-        panel.slot_quantity.assert_called_once()
 
     def test_queue_retry_cannot_start_a_batch_when_the_preview_quantity_changes(self):
         panel = self.worker
@@ -650,6 +646,13 @@ class ProductionPanelTests(unittest.TestCase):
         self.task.loop = Mock(return_value=[1, 1, 1, 2, 2, 2, 2, 12, 12])
         self.assertEqual(panel._quantity_preview(lambda _: True, 12), (12, 12))
         self.assertEqual([c.args[0] for c in self.task.send_key.call_args_list], ["1", "2", "enter"] * 4)
+        self.assertTrue(all(c.kwargs.get("after_sleep") == 0.15 for c in self.task.click.call_args_list))
+        self.assertTrue(
+            all(c.kwargs.get("after_sleep") == 0.05 for c in self.task.send_key.call_args_list if c.args[0] != "enter")
+        )
+        self.assertTrue(
+            all(c.kwargs.get("after_sleep") == 0.5 for c in self.task.send_key.call_args_list if c.args[0] == "enter")
+        )
         self.task.active_time = Mock(return_value=0.0)
         self.task.loop = Mock(return_value=[3] * 10)
         with self.assertRaises(HomeReadError):
@@ -674,23 +677,19 @@ class ProductionPanelTests(unittest.TestCase):
         frame[492:522, 1280:1420] = 0
         self.assertFalse(self.worker.has_red_ingredient_count(frame))
 
-    def test_new_slot_reads_quantity_with_slash_recovery(self):
-        panel = self.worker
-        frame = np.zeros((1080, 1920, 3), dtype=np.uint8)
-        for reads, completed, expected in (
-            (["0/28"], False, 28),
-            (["019", "0/9"], False, 9),
-            (["92192", "92192"], True, 92),
-            (["92192", "92192"], False, None),
-        ):
-            with self.subTest(reads=reads, completed=completed):
-                panel._text = Mock(side_effect=reads)
-                self.task.find_one = Mock(return_value=object() if completed else None)
-                self.task.box_of_screen = Mock()
-                self.assertEqual(panel.slot_quantity(frame, 2), expected)
-                self.assertEqual(panel._text.call_args_list[0].args[0].shape, frame.shape)
-                if len(reads) == 2:
-                    self.assertNotEqual(panel._text.call_args_list[-1].args[0].shape, frame.shape)
+    def test_unknown_or_unstable_slot_changes_never_trigger_a_second_start(self):
+        for frames in ([None, 3, None, 3], [None, 2, 3, 3], [2, 1, 1, 1]):
+            with self.subTest(frames=frames):
+                panel = self.worker
+                self.task.loop = Mock(return_value=frames)
+                self.task.sleep = Mock()
+                self.task.click = Mock()
+                panel._quantity_preview = Mock(return_value=(3, 8))
+                panel.on_building = Mock(return_value=True)
+                panel.count_idle_slots = Mock(side_effect=lambda frame: frame)
+                with self.assertRaises(BatchUnconfirmed):
+                    panel.start_batch(HOME_RECIPES[ORNAMENT], 8)
+                self.task.click.assert_called_once_with(0.820, 0.839)
 
 
 class ProductionScreenTest(unittest.TestCase):

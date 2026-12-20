@@ -282,36 +282,19 @@ class TestGameChildSessionInteraction(unittest.TestCase):
         self.assertEqual(interaction._pressed_keys, {})
         self.assertEqual(interaction._held_buttons, set())
 
-    def test_idle_cursor_parking_matches_local_triggers(self):
-        # 1) Coordinate click/scroll/swipe and last mouse_up pass park=True to the agent.
+    def test_mouse_actions_and_scroll_chunks_do_not_park_cursor(self):
         interaction, client, _ = self._make_interaction()
         self.assertTrue(interaction.click(100, 200, down_time=0.02))
-        self.assertEqual(
-            client.calls[-1], ("click", {"x": 100, "y": 200, "key": "left", "down_time": 0.02, "park": True})
-        )
+        self.assertEqual(client.calls[-1], ("click", {"x": 100, "y": 200, "key": "left", "down_time": 0.02}))
 
-        # Coordinate-less combat clicks never park.
         client.calls.clear()
-        self.assertTrue(interaction.click(down_time=0.02))
-        self.assertEqual(client.calls, [("click", {"x": -1, "y": -1, "key": "left", "down_time": 0.02})])
-        client.calls.clear()
-        self.assertTrue(interaction.mouse_down(key="left"))
+        self.assertTrue(interaction.mouse_down(120, 240, key="left"))
         self.assertTrue(interaction.mouse_up(key="left"))
         self.assertEqual(
             client.calls,
-            [("mouse_down", {"x": -1, "y": -1, "key": "left"}), ("mouse_up", {"key": "left"})],
+            [("mouse_down", {"x": 120, "y": 240, "key": "left"}), ("mouse_up", {"key": "left"})],
         )
 
-        # Multi-button release only parks when the last held button is released.
-        client.calls.clear()
-        self.assertTrue(interaction.mouse_down(120, 240, key="left"))
-        self.assertTrue(interaction.mouse_down(key="right"))
-        self.assertTrue(interaction.mouse_up(key="left"))
-        self.assertEqual(client.calls[-1], ("mouse_up", {"key": "left"}))
-        self.assertTrue(interaction.mouse_up(key="right"))
-        self.assertEqual(client.calls[-1], ("mouse_up", {"key": "right", "park": True}))
-
-        # Swipe with coordinates passes park=True; raw interaction.scroll matches local mode (parked by FrameworkOverrideMixin).
         client.calls.clear()
         self.assertTrue(interaction.scroll(800, 600, -4))
         self.assertEqual(client.calls[-1], ("scroll", {"x": 800, "y": 600, "amount": -4}))
@@ -327,12 +310,10 @@ class TestGameChildSessionInteraction(unittest.TestCase):
                     "to_y": 400,
                     "duration": 0.1,
                     "settle_time": 0.0,
-                    "park": True,
                 },
             ),
         )
 
-        # 2) Task scroll parks once after all chunks complete, and still parks on mid-scroll abort.
         class _BaseScroll:
             def __init__(self, inter):
                 self.width, self.height = 1920, 1080
@@ -354,7 +335,6 @@ class TestGameChildSessionInteraction(unittest.TestCase):
                 ("scroll", {"x": 800, "y": 600, "amount": -4}),
                 ("scroll", {"x": 800, "y": 600, "amount": -4}),
                 ("scroll", {"x": 800, "y": 600, "amount": -1}),
-                ("park", {}),
             ],
         )
 
@@ -365,10 +345,7 @@ class TestGameChildSessionInteraction(unittest.TestCase):
         client.calls.clear()
         with self.assertRaisesRegex(RuntimeError, "cancelled"):
             _AbortTask(interaction).scroll(800, 600, -9, step=4, step_sleep=0.06)
-        self.assertEqual(
-            client.calls,
-            [("scroll", {"x": 800, "y": 600, "amount": -4}), ("park", {})],
-        )
+        self.assertEqual(client.calls, [("scroll", {"x": 800, "y": 600, "amount": -4})])
 
 
 class TestChildSessionAgentEnhancements(unittest.TestCase):
@@ -507,60 +484,6 @@ class TestChildSessionAgentEnhancements(unittest.TestCase):
         proc_same_session.kill.assert_called_once()
         proc_host_session.kill.assert_not_called()
         self.assertEqual(agent.window._hwnd, 0)
-
-    def test_agent_handle_parks_cursor_when_requested_and_foreground(self):
-        agent = cast(Any, object.__new__(agent_server.Agent))
-        agent.session = 3
-        agent.elevated = True
-        agent.window = SimpleNamespace(hwnd=555, exe_names=[], _hwnd=555)
-        positions = []
-
-        class _Mouse:
-            @property
-            def position(self):
-                return positions[-1] if positions else (0, 0)
-
-            @position.setter
-            def position(self, value):
-                positions.append(value)
-
-        agent.input = Mock()
-        agent.input.mouse = _Mouse()
-        agent.input._is_game = lambda fg, hwnd: fg == hwnd
-        agent.input._screen = lambda hwnd, x, y: (x + 10, y + 20)
-
-        with (
-            patch("win32gui.GetForegroundWindow", return_value=555),
-            patch("win32gui.GetClientRect", return_value=(0, 0, 1920, 1080)),
-            patch.object(child_session_agent.time, "sleep") as mock_sleep,
-        ):
-            reply, _ = agent.handle("click", {"x": 100, "y": 200, "key": "left", "down_time": 0.02, "park": True})
-        self.assertTrue(reply["ok"])
-        mock_sleep.assert_called_once_with(0.1)
-        self.assertEqual(positions, [(1922, 1092)])
-
-        # Explicit park command also parks the cursor when foreground.
-        positions.clear()
-        with (
-            patch("win32gui.GetForegroundWindow", return_value=555),
-            patch("win32gui.GetClientRect", return_value=(0, 0, 1920, 1080)),
-            patch.object(child_session_agent.time, "sleep") as mock_sleep,
-        ):
-            reply, _ = agent.handle("park", {})
-        self.assertTrue(reply["ok"])
-        mock_sleep.assert_called_once_with(0.1)
-        self.assertEqual(positions, [(1922, 1092)])
-
-        # Skips parking if the game lost foreground before settle finished.
-        positions.clear()
-        with (
-            patch("win32gui.GetForegroundWindow", return_value=999),
-            patch("win32gui.GetClientRect", return_value=(0, 0, 1920, 1080)),
-            patch.object(child_session_agent.time, "sleep"),
-        ):
-            reply, _ = agent.handle("park", {})
-        self.assertTrue(reply["ok"])
-        self.assertEqual(positions, [])
 
     def test_window_info_adds_iconic_pid_foreground_and_full_path(self):
         agent = cast(Any, object.__new__(agent_server.Agent))
@@ -1078,7 +1001,7 @@ class TestChildSessionCoreAndTasks(unittest.TestCase):
             task.click_at(960, 540)
             self.assertEqual(
                 client.calls[-1],
-                ("click", {"x": 960, "y": 540, "key": "left", "down_time": 0.02, "park": True}),
+                ("click", {"x": 960, "y": 540, "key": "left", "down_time": 0.02}),
             )
 
         with patch.object(runtime_mixin, "move_to_target_once_impl", side_effect=AssertionError("host move called")):
@@ -1097,7 +1020,7 @@ class TestChildSessionCoreAndTasks(unittest.TestCase):
             framework_override_mixin, "run_at_window_pos", side_effect=AssertionError("host scroll called")
         ):
             task.scroll(0.5, 0.5, -3)
-        self.assertEqual(client.calls[-2:], [("scroll", {"x": 960, "y": 540, "amount": -3}), ("park", {})])
+        self.assertEqual(client.calls[-1], ("scroll", {"x": 960, "y": 540, "amount": -3}))
 
         # Map pan routes through child-session interaction.
         client.calls.clear()
@@ -1108,7 +1031,7 @@ class TestChildSessionCoreAndTasks(unittest.TestCase):
             task._pan_map(1920, 1080, 200, 100)
         pan_cmds = [cmd for cmd, _ in client.calls]
         self.assertEqual(pan_cmds, ["move", "mouse_down", "smooth_drag", "mouse_up"])
-        self.assertEqual(client.calls[-1], ("mouse_up", {"key": "left", "park": True}))
+        self.assertEqual(client.calls[-1], ("mouse_up", {"key": "left"}))
 
     def test_combat_flash_route_editor_and_minigame_adaptations(self):
         task, interaction, _, window, _ = self._make_runtime_task(foreground=True)

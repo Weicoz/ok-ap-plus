@@ -7,7 +7,7 @@ from src.image.combat_hud import BOSS_BAR_WIDTH, battle_visible, boss_health_wid
 from src.image.kibo_hunt import ShinyConfirmation, draw_shiny_badges, has_kibo_target_lock
 from src.image.route_navigation import minimap_heading
 from src.route.default_scheduler import DefaultScheduler, PointResult
-from src.route.navigation import RouteNavigationError, party_and_minimap_visible
+from src.route.navigation import RouteFocusError, RouteNavigationError, party_and_minimap_visible
 from src.route.shiny_alert import ShinyAlert
 
 # Include the leading キ in the longer Japanese recall prompt.
@@ -198,7 +198,9 @@ class ShinyScheduler(DefaultScheduler):
             if now < next_press or deadline - now < down_time + settle_time + check_interval:
                 continue
             if not self.task._can_drive():
-                raise RouteNavigationError(self.task.tr("游戏窗口已失去焦点。"))
+                if self.task._handle_drive_blocked() is True and self.task._can_drive():
+                    continue
+                raise RouteFocusError(self.task.tr("游戏窗口已失去焦点。"))
             self.task.send_key("z", down_time=down_time)
             # Throttle only OCR so a lock or a boss bar still interrupts the wait.
             next_check = self.task.active_time() + settle_time
@@ -225,8 +227,12 @@ class ShinyScheduler(DefaultScheduler):
                     return frame, observed
                 if self.task.active_time() - sent_at < 0.55:
                     continue
+            if not self.task._can_drive():
+                if self.task._handle_drive_blocked() is True and self.task._can_drive():
+                    continue
+                raise RouteFocusError(self.task.tr("游戏窗口已失去焦点。"))
             if not self.task._route_turn(dx, 0):
-                raise RouteNavigationError(self.task.tr("游戏窗口已失去焦点。"))
+                raise RouteFocusError(self.task.tr("游戏窗口已失去焦点。"))
             sent_at = self.task.active_time()
             self.task.sleep(0.08)
         raise RouteNavigationError(self.task.tr("无法确认本途径点已清空。"))

@@ -38,6 +38,10 @@ class AccountOverrideMixin:
     _coerce_override_value = staticmethod(coerce_value)
 
     @property
+    def has_account_binding(self) -> bool:
+        return id(self) in _bindings.get()
+
+    @property
     def account_scope(self) -> AccountScope:
         if binding := _bindings.get().get(id(self)):
             return binding["scope"]
@@ -73,7 +77,7 @@ class AccountOverrideMixin:
         default = getattr(self, "sub_task_default_config", {}).get(key, default)
         value = (self.config or {}).get(key, default)
         # Scoped settings are already resolved, including explicit row overrides.
-        if id(self) in _bindings.get() or self._account_override_provider is None:
+        if self.has_account_binding or self._account_override_provider is None:
             return value
         try:
             overrides = self._account_override_provider(type(self).__name__) or {}

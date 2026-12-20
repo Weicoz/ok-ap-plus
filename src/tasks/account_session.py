@@ -15,6 +15,12 @@ def resolve_ledger_accounts(ledger):
     ledger.saved_rules = saved
 
 
+def check_terminal_account(task, ledger):
+    """A daily login must not apply another account's restock rules or replace its inventory."""
+    if ledger.account and task.current_account_id and account_key(ledger.account) != task.current_account_id:
+        raise RuntimeError(task.tr("请核对账号与家园终端的归属。"))
+
+
 def prepare_account_switch(task, ctx):
     """A scripted login invalidates the current backpack counts."""
     store = ctx.host.home_store if ctx else terminal_store

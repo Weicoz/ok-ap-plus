@@ -49,5 +49,6 @@ class DailyFeature:
                 getattr(self.host, "current_user", ""),
                 getattr(self.host, "_account_override_for", None),
             )
-        with impl.use_account(scope):
+        ctx = vars(self.host).get("queue_context")
+        with ctx.bind_task(impl, scope) if ctx else impl.use_account(scope):
             return getattr(impl, self.run_method)()

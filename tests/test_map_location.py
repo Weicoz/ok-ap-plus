@@ -42,7 +42,7 @@ class TestMapLocation(unittest.TestCase):
         assert button is not None
         view = locate_map_view(centered)
         self.assertIsNone(locate_player(edge, view))
-        task = Mock()
+        task = Mock(is_loading_screen=lambda frame: False)
         task.loop.return_value = [edge, centered, centered]
         with patch("src.core.base_mixin.map_mixin.locate_map_view", return_value=view):
             position = MapMixin._read_map_position(task)
@@ -98,7 +98,7 @@ class TestMapLocation(unittest.TestCase):
 
 class TestMapDecisions(unittest.TestCase):
     def test_capture_timeout_breaks_consecutive_position_observations(self):
-        task = Mock()
+        task = Mock(is_loading_screen=lambda frame: False)
         frame = np.zeros((36, 64, 3), np.uint8)
         task.loop.return_value = [frame, None, frame, frame]
         pose = SimpleNamespace(area_id=100000, x=2, z=3, heading_deg=359)
@@ -115,7 +115,7 @@ class TestMapDecisions(unittest.TestCase):
         area = map_catalog()[100000]
         point = area.waypoint(1000017)
         px, py = point.pixel
-        task = Mock()
+        task = Mock(is_loading_screen=lambda frame: False)
         task.loop = BaseGameTask.loop.__get__(task)
         task.next_frame.return_value = SimpleNamespace(shape=(1080, 1920, 3))
         task.active_time.side_effect = lambda: 2 * task._pan_map.call_count
@@ -130,7 +130,7 @@ class TestMapDecisions(unittest.TestCase):
         point = area.waypoint(1000017)
         px, py = point.pixel
         frame = SimpleNamespace(shape=(1080, 1920, 3))
-        task = Mock()
+        task = Mock(is_loading_screen=lambda frame: False)
         task.loop.return_value = [frame, None, frame]
         task.active_time.side_effect = [0, 0, 17, 18]
         locate.side_effect = [MapView(area, 1, px - x, py - 540, 50, 0.1) for x in (1800, 1300)]
@@ -144,7 +144,7 @@ class TestMapDecisions(unittest.TestCase):
         px, py = point.pixel
         for scenario, limit in (("oscillation", 18), ("lost terrain", 18), ("slow progress", 90)):
             with self.subTest(scenario=scenario):
-                task = Mock()
+                task = Mock(is_loading_screen=lambda frame: False)
                 task.loop = BaseGameTask.loop.__get__(task)
                 task.next_frame.return_value = SimpleNamespace(shape=(1080, 1920, 3))
                 task.active_time.side_effect = lambda: task.next_frame.call_count
@@ -165,7 +165,7 @@ class TestMapDecisions(unittest.TestCase):
 
     @patch("src.core.base_mixin.map_mixin.locate_map_view")
     def test_blocked_pan_changes_origin_before_zoom_and_resets_after_motion(self, locate):
-        task = Mock()
+        task = Mock(is_loading_screen=lambda frame: False)
         task.active_time.return_value = 0
         frame = SimpleNamespace(shape=(1080, 1920, 3))
         task.loop.return_value = [None] + [frame] * 5
@@ -196,7 +196,7 @@ class TestMapDecisions(unittest.TestCase):
         visible = MapView(area, 1.03, px - 1600 * 1.03, py - 540 * 1.03, 50, 0.1)
         for zoom_works in (True, False):
             with self.subTest(zoom_works=zoom_works):
-                task = Mock()
+                task = Mock(is_loading_screen=lambda frame: False)
                 task.active_time.return_value = 0
                 task.loop.return_value = [SimpleNamespace(shape=(1080, 1920, 3))] * 20
                 locate.side_effect = [blocked] * 6 + [visible if zoom_works else blocked]
@@ -221,7 +221,7 @@ class TestMapDecisions(unittest.TestCase):
         self.assertEqual(device.mouse_up.call_count, 2)
 
     def test_position_retries_blocked_pan_even_without_terrain_registration(self):
-        task = Mock()
+        task = Mock(is_loading_screen=lambda frame: False)
         frame = np.zeros((36, 64, 3), np.uint8)
         task.loop.return_value = [frame] * 4
         task.active_time.side_effect = [0, 4, 8]
@@ -237,7 +237,7 @@ class TestMapDecisions(unittest.TestCase):
         task.click_relative.assert_not_called()
 
     def test_remeasure_after_occlusion_needs_two_consistent_frames(self):
-        task = Mock()
+        task = Mock(is_loading_screen=lambda frame: False)
         frame = np.zeros((36, 64, 3), np.uint8)
         shifted = frame.copy()
         shifted[5:20, 10:35] = 255

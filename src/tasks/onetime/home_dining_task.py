@@ -5,6 +5,7 @@ from __future__ import annotations
 import re
 import unicodedata
 
+import cv2
 import numpy as np
 from cv2.typing import MatLike
 from ok import TaskDisabledException, WaitFailedException
@@ -17,17 +18,16 @@ from src.data.page import page_home_restaurant, page_main
 from src.home.buildings import BuildingNavigator
 from src.home.harvest import find_levelup_popup
 from src.home.production import (
-    QUEUE_CLAIM_BOX,
-    QUEUE_SLOT_CENTERS,
+    QUEUE_CAPACITY,
     BatchUnconfirmed,
     InsufficientMaterials,
     ProductionPanel,
     RecipeNotFoundError,
     StartedBatch,
 )
-from src.home.reading import HomeReadError
+from src.home.reading import HomeReadError, ratio
 from src.icons import Icons
-from src.image.home_items import detail_area, item_score
+from src.image.home_items import crop, detail_area, item_score
 
 # 奇波餐桌界面（1920x1080 实机核验）。
 _OCR_THRESHOLD = 0.55
@@ -57,6 +57,9 @@ _POT_MAX_BOX = (0.858, 0.740, 0.872, 0.766)
 # 经 home_buildings_idle.png 校准，落于左下角一键收取宝箱中心区域。
 _COLLECT_ALL_BOX = (0.030, 0.785, 0.072, 0.875)
 _QUEUE_WAIT_BUFFER_SECONDS = 30
+# 上游 v0.11.6 移除了生产队列 UI 数量读数接口，奇波餐桌任务保留自身完工判定所需的只读测量。
+_QUEUE_CLAIM_BOX = (0.210, 0.490, 0.248, 0.883)
+_QUEUE_SLOT_CENTERS = tuple(0.540 + index * 0.092 for index in range(QUEUE_CAPACITY))
 
 
 class _BuildingExitFailed(WaitFailedException):
@@ -322,11 +325,38 @@ class HomeDiningTask(BaseGameTask):
             self.sleep(0.15)
         return None
 
+    def _slot_quantity(self, panel: ProductionPanel, frame: MatLike, index: int) -> int | None:
+        """读取指定生产槽的「当前/上限」数量；无法确认时返回 None，由调用方按未完工处理。"""
+        if not 0 <= index < len(_QUEUE_SLOT_CENTERS):
+            return None
+        y = _QUEUE_SLOT_CENTERS[index]
+        region = (0.150, y - 0.016, 0.208, y + 0.018)
+        number = ratio(panel._text(frame, region))
+        if number is None:
+            count = crop(frame, region[0], region[1], 0.196, region[3])
+            count = cv2.resize(count, None, fx=2, fy=2, interpolation=cv2.INTER_CUBIC)
+            text = panel._text(count, (0, 0, 1, 1))
+            number = ratio(text)
+            # A completed batch can display the same number on both sides of the slash.
+            if (
+                number is None
+                and (repeated := re.fullmatch(r"([1-9]\d{0,4})1\1", text))
+                and self.find_one(
+                    FeatureList.home_hatch_collect,
+                    box=self.box_of_screen(_QUEUE_CLAIM_BOX[0], y - 0.05, _QUEUE_CLAIM_BOX[2], y + 0.04),
+                    frame=frame,
+                )
+            ):
+                number = repeated[1], int(repeated[1])
+        if number is not None and number[0].isdecimal() and int(number[0]) <= number[1]:
+            return number[1]
+        return None
+
     def _wait_batch_complete(self, panel: ProductionPanel, started: StartedBatch, recipe: HomeRecipe) -> bool:
         """轮询实际队列完成标志与数量，以 recipe.seconds 为基准设置超时上限。"""
         index = started.slot
-        y = QUEUE_SLOT_CENTERS[index]
-        claim_area = self.box_of_screen(QUEUE_CLAIM_BOX[0], y - 0.05, QUEUE_CLAIM_BOX[2], y + 0.04)
+        y = _QUEUE_SLOT_CENTERS[index]
+        claim_area = self.box_of_screen(_QUEUE_CLAIM_BOX[0], y - 0.05, _QUEUE_CLAIM_BOX[2], y + 0.04)
         timeout = started.quantity * recipe.seconds + _QUEUE_WAIT_BUFFER_SECONDS
         self.logger.info(
             f"自动做波波饼：已开始制作 {started.quantity} 个（槽位 {index + 1}），等待完工（超时 {timeout} 秒）"
@@ -336,7 +366,7 @@ class HomeDiningTask(BaseGameTask):
                 continue
             if (
                 self.find_one(FeatureList.home_hatch_collect, box=claim_area, frame=frame)
-                and panel.slot_quantity(frame, index) == started.quantity
+                and self._slot_quantity(panel, frame, index) == started.quantity
             ):
                 return True
             self.sleep(1.0)

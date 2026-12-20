@@ -3,6 +3,7 @@
 import ctypes
 import logging
 import time
+from contextlib import ExitStack
 from functools import wraps
 from threading import RLock
 
@@ -13,6 +14,7 @@ import win32gui
 from ok.device.interaction import BaseInteraction, PostMessageInteraction
 from pynput.keyboard import Controller, Key, KeyCode
 
+from src.interaction.key import InputReleaseError, release_held_input
 from src.interaction.key_mapping import KEYS, key_mapping, normalize_key
 from src.interaction.mouse import require_foreground, require_pointer_target
 
@@ -74,6 +76,24 @@ class GameInteraction(PostMessageInteraction):
     def try_activate(self, force=False):
         require_foreground(self.hwnd_window.hwnd, activate=not self._held_buttons)
 
+    @property
+    def has_held_inputs(self):
+        with self.input_lock:
+            return bool(self._held_buttons or self._pressed_keys)
+
+    @_serialized_input
+    def release_inputs(self):
+        """成员已退出后补松该设备仍持有的输入。某个释放失败时也尝试其余释放。"""
+        try:
+            with ExitStack() as releases:
+                for key, (_, count) in self._pressed_keys.items():
+                    for _ in range(count):
+                        releases.callback(release_held_input, self, key)
+                for button in self._held_buttons:
+                    releases.callback(release_held_input, self, button, mouse=True)
+        except Exception as exc:
+            raise InputReleaseError("Could not release game inputs after focus loss") from exc
+
     def post(self, message, wParam, lParam, hwnd=None):
         # 同时覆盖框架继承的滚轮、移动和逐字符输入。抬起必须发回按下时的窗口。
         if message not in (win32con.WM_LBUTTONUP, win32con.WM_RBUTTONUP):
@@ -104,8 +124,10 @@ class GameInteraction(PostMessageInteraction):
         return self.click(x, y, move_back=move_back, name=name, key="right")
 
     @_serialized_input
-    def click(self, x=-1, y=-1, move_back=False, name=None, down_time=0.001, move=True, key="left"):
-        self.mouse_down(x, y, name=name, key=key)
+    def click(
+        self, x=-1, y=-1, move_back=False, name=None, down_time=0.001, move=True, key="left", *, keep_cursor=False
+    ):
+        self.mouse_down(x, y, name=name, key=key, keep_cursor=keep_cursor)
         try:
             time.sleep(max(down_time, 0.02) if key == "middle" else down_time)
         finally:
@@ -113,7 +135,7 @@ class GameInteraction(PostMessageInteraction):
         return True
 
     @_serialized_input
-    def mouse_down(self, x=-1, y=-1, name=None, key="left", *, activate=True):
+    def mouse_down(self, x=-1, y=-1, name=None, key="left", *, activate=True, keep_cursor=False):
         if key not in ("left", "right", "middle"):
             raise ValueError(f"不支持的鼠标按键 {key}")
         if key in self._held_buttons:
@@ -129,7 +151,7 @@ class GameInteraction(PostMessageInteraction):
             x, y = width // 2, height // 2
         try:
             if position or key == "middle":
-                if position and self._restore_position is None:
+                if position and not keep_cursor and self._restore_position is None:
                     self._restore_position = win32api.GetCursorPos()
                 point = win32gui.ClientToScreen(hwnd, (x, y))
                 win32api.SetCursorPos(point)

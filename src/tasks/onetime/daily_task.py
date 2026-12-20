@@ -21,6 +21,8 @@ from src.tasks.daily.daily_task_runner import DailyTaskRunner
 from src.tasks.onetime.claim_daily_task import ClaimDailyTask
 from src.tasks.onetime.commission_daily_task import CommissionDailyTask
 from src.tasks.onetime.home_daily_task import HomeDailyTask
+from src.tasks.onetime.home_inventory_task import HomeInventoryTask
+from src.tasks.onetime.home_order_task import HomeOrderTask
 
 
 class DailyTask(AccountMixin, BaseGameTask):
@@ -59,6 +61,8 @@ class DailyTask(AccountMixin, BaseGameTask):
         self.claim_daily = DailyFeature(self, ClaimDailyTask, switch_key="每日收菜")
         # 委托每日子任务：消耗体力刷选定的每日委托
         self.commission_daily = DailyFeature(self, CommissionDailyTask, switch_key="委托每日")
+        self.home_order = DailyFeature(self, HomeOrderTask, switch_key="一键家园订单")
+        self.home_inventory = DailyFeature(self, HomeInventoryTask, switch_key="更新背包库存")
 
     def _init_default_config(self):
         """注册日常任务的配置项。"""
@@ -67,6 +71,8 @@ class DailyTask(AccountMixin, BaseGameTask):
                 "家园每日": True,
                 "委托每日": False,
                 "每日收菜": False,
+                "一键家园订单": False,
+                "更新背包库存": False,
                 "生成汇总文件": True,
                 "自动打开汇总文件": False,
             }
@@ -78,6 +84,8 @@ class DailyTask(AccountMixin, BaseGameTask):
                 ),
                 "委托每日": "执行委托每日：消耗体力刷选定的每日委托（需先解锁自动战斗）",
                 "每日收菜": "执行每日收菜：邮件、惊喜盒子、日常/周常活跃、大月卡",
+                "一键家园订单": self.tr("提交可交付的家园订单，缺少的物品加入家园终端。"),
+                "更新背包库存": self.tr("一键收集家园并扫描背包，按补货规则下单。"),
                 "生成汇总文件": self.tr("任务结束后将执行情况写入 {folder}").format(
                     folder=REPORTS_DIR.as_posix() + "/"
                 ),
@@ -114,8 +122,10 @@ class DailyTask(AccountMixin, BaseGameTask):
             (self.home_daily.switch_key, self._run_home_daily),
             # 委托每日在前：战斗会推进日常/周常活跃与大月卡任务进度
             self.commission_daily.plan_item(),
-            # 每日收菜殿后：把委托战斗产生的活跃度、任务进度一并领走
+            # 把委托战斗产生的活跃度、任务进度一并领走
             self.claim_daily.plan_item(),
+            self.home_order.plan_item(),
+            self.home_inventory.plan_item(),
         ]
 
     # ── 主执行入口 ────────────────────────────────────────

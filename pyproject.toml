@@ -35,6 +35,8 @@ dev = [
     "ruff==0.16.7",
     "ty>=1.2.0",
     "pre-commit>=4,<5",
+    # Ubuntu 上的 ty 需要 pycaw 及其依赖 comtypes 才能检查 WASAPI，版本与 ok-script 的 Windows 依赖一致。
+    "pycaw==20240210",
     "types-pywin32>=312.0.0.20261202",
     "UnityPy>=1.25,<2",
 ]

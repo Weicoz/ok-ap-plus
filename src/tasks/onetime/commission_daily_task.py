@@ -466,6 +466,7 @@ class CommissionDailyTask(BaseGameTask):
         return event
 
     def _finish_commission(self, auto_confirmed, cost, *, event_names=None):
+        ctx = vars(self).get("queue_context")
         power_box = EVENT_CHEST_POWER_BOX if event_names else CHEST_POWER_BOX
         submitted_power = None
         settled = False
@@ -491,6 +492,8 @@ class CommissionDailyTask(BaseGameTask):
                 thresholds=COMMISSION_RETURN_BUTTON,
             ):
                 settled = True
+                if ctx:
+                    ctx.pending_review = ""
                 if self.active_time() >= next_return:
                     self.click(box)
                     next_return = self.active_time() + 0.6
@@ -503,20 +506,28 @@ class CommissionDailyTask(BaseGameTask):
                 power = self._read_power(frame, power_box)
                 if submitted_power is not None and power is not None and power != submitted_power:
                     settled = True
+                    if ctx:
+                        ctx.pending_review = ""
                 if (
                     not settled
                     and power is not None
                     and (action := self._chest_action(frame, claim, cost, power=power))
                 ):
-                    if action is claim:
+                    accepted = self.click(action)
+                    if action is claim and accepted is not False:
                         submitted_power = power
-                    self.click(action)
+                        if ctx:
+                            ctx.pending_review = self.tr("未能确认活动入口、关卡或体力，已停止委托。")
                 self.sleep(self.once_sleep_time)
                 continue
             if event_names:
                 if settled and self._event_challenge(frame, event_names):
+                    if ctx:
+                        ctx.pending_review = ""
                     return
             elif any(self._ui_page_appear_in_frame(page, frame) for page in COMMISSION_PAGES.values()):
+                if ctx:
+                    ctx.pending_review = ""
                 break
 
     def run(self):

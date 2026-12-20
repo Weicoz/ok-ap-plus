@@ -22,7 +22,10 @@ from src.image.combat_hud import battle_visible, on_foot_attack_visible
 from src.image.route_navigation import MinimapLocator, Scenery, encode_scene, minimap_heading, scene_image
 from src.image.team_portraits import read_team_hud
 from src.interaction.child_session import child_session_window_id, is_child_session_window
+from src.interaction.game_interaction import GameInteraction
+from src.interaction.key import InputReleaseError
 from src.interaction.key_mapping import key_mapping
+from src.interaction.mouse import require_foreground
 from src.route.store import POINT_RADIUS, Route, RoutePose
 
 if TYPE_CHECKING:
@@ -42,7 +45,11 @@ class RouteNavigationError(RuntimeError):
     pass
 
 
-class RouteInputReleaseError(RuntimeError):
+class RouteFocusError(RouteNavigationError):
+    """被动输入未获许可。宿主先核对暂停、取消和设备，再决定能否恢复前台。"""
+
+
+class RouteInputReleaseError(InputReleaseError):
     """The route stopped without confirming that all movement keys were released."""
 
 
@@ -98,13 +105,34 @@ def _finish_releasing_keys(interaction, held):
     raise RouteInputReleaseError(f"未能确认路线按键 {', '.join(sorted(held))} 已松开") from error
 
 
+def _drive_control_state(task) -> tuple[bool, bool]:
+    """区分路线/巡游被动输入是被取消、被暂停，还是单纯失去窗口焦点。"""
+    executor = task.executor
+    job = getattr(executor, "current_job", None)
+    control = getattr(task, "_control", None)
+    exit_event = getattr(executor, "exit_event", None)
+    current_task = getattr(executor, "current_task", None)
+    exclusive_owner = getattr(executor, "exclusive_owner", None)
+    cancelled = bool(
+        (exit_event is not None and exit_event.is_set() is True)
+        or (control is not None and control.cancel.is_set() is True)
+        or (job is not None and getattr(job, "cancel_requested", False) is True)
+        or (current_task is task and getattr(task, "enabled", True) is False)
+        or (current_task is task and exclusive_owner is not None and (job is None or job.owner != exclusive_owner))
+    )
+    ignore_pause = getattr(job, "ignore_pause", False) is True
+    paused = not ignore_pause and (getattr(executor, "paused", False) is True or getattr(task, "paused", False) is True)
+    return cancelled, paused
+
+
 class RouteKeys:
     """Keep common keys down between fixes. Only the executor can start movement."""
 
-    def __init__(self, interaction, can_move):
+    def __init__(self, interaction, can_move, *, on_blocked=None):
         self.interaction = interaction
         self.hold_route_key = getattr(interaction, "hold_route_key", None)
         self.can_move = can_move
+        self.on_blocked = on_blocked
         self.held = set()
         self.lock = Lock()
         self.closed = Event()
@@ -116,21 +144,38 @@ class RouteKeys:
         return self
 
     def set(self, *keys, max_hold=0.65):
+        blocked = False
+        refused = False
         with self.lock:
             self.until = time.monotonic() + min(0.65, max_hold)
             wanted = set(keys) if self.can_move() else set()
             _release_keys(self.interaction, self.held, self.held - wanted)
-            for key in keys:
-                if key not in wanted:
-                    continue
-                if self.hold_route_key is not None:
-                    accepted = self.hold_route_key(key, self.until, can_move=self.can_move)
-                elif key not in self.held:
-                    accepted = self.interaction.send_key_down(key, activate=False)
-                else:
-                    continue
-                if accepted is not False:
-                    self.held.add(key)
+            if keys and not wanted:
+                blocked = True
+            else:
+                for key in keys:
+                    if key not in wanted:
+                        continue
+                    if self.hold_route_key is not None:
+                        accepted = self.hold_route_key(key, self.until, can_move=self.can_move)
+                    elif key not in self.held:
+                        accepted = self.interaction.send_key_down(key, activate=False)
+                    else:
+                        continue
+                    if accepted is not False:
+                        self.held.add(key)
+                    else:
+                        _release_keys(self.interaction, self.held, self.held.copy())
+                        refused = True
+                        break
+        if blocked or refused:
+            if self.on_blocked is not None:
+                self.on_blocked(refused=refused)
+            elif isinstance(self.interaction, GameInteraction):
+                if blocked:
+                    require_foreground(getattr(self.interaction.hwnd_window, "hwnd", None))
+                elif refused:
+                    raise RouteFocusError("Route key press refused")
 
     def _watch(self):
         # A paused task or a blocked capture cannot reach its next frame/finally.
@@ -584,7 +629,7 @@ class RouteNavigationMixin(_RouteNavigationBase):
         try:
             for key in keys:
                 if press(key) is False:
-                    raise RouteNavigationError(self.tr("游戏窗口已失去焦点。"))
+                    raise RouteFocusError(self.tr("游戏窗口已失去焦点。"))
                 held.append(key)
             timer.start()
             for _ in self.loop(time_out=seconds, raise_if_time_out=False):
@@ -595,13 +640,8 @@ class RouteNavigationMixin(_RouteNavigationBase):
                 _finish_releasing_keys(interaction, held)
 
     def _can_drive(self):
-        job = self.executor.current_job
-        if (
-            self.executor.exit_event.is_set()
-            or (self._control and self._control.cancel.is_set())
-            or (job and job.cancel_requested)
-            or (self.executor.paused and not (job and job.ignore_pause))
-        ):
+        cancelled, paused = _drive_control_state(self)
+        if cancelled or paused:
             return False
         if is_child_session_window(self.hwnd):
             return bool(self.hwnd.exists and self.hwnd.is_foreground())
@@ -611,10 +651,29 @@ class RouteNavigationMixin(_RouteNavigationBase):
             or hwnd == getattr(getattr(self.executor, "interaction", None), "background_route_hwnd", None)
         )
 
+    def _handle_drive_blocked(self, *, refused=False) -> bool:
+        """被动输入未发出时，优先响应取消和暂停，仅在真正失焦时报告焦点异常。"""
+        cancelled, paused = _drive_control_state(self)
+        if cancelled:
+            raise TaskDisabledException()
+        if paused:
+            self.executor.sleep(0.1)
+            if _drive_control_state(self)[0]:
+                raise TaskDisabledException()
+            return True
+        if isinstance(self.executor.interaction, GameInteraction):
+            require_foreground(getattr(self.hwnd, "hwnd", None))
+            if refused:
+                raise RouteFocusError("Route key press refused")
+        return False
+
     def _route_turn(self, dx, dy):
-        return self._can_drive() and self.active_and_send_mouse_delta(
+        turned = self._can_drive() and self.active_and_send_mouse_delta(
             dx=dx, dy=dy, activate=False, steps=3, delay=0.002
         )
+        if not turned and isinstance(self.executor.interaction, GameInteraction):
+            self._handle_drive_blocked()
+        return turned
 
     def _face_departure(self, locator, *, line=None, direction=None) -> bool:
         # A stationary rider's chevron keeps its old heading while the view cone turns.
@@ -1160,7 +1219,7 @@ class RouteNavigationMixin(_RouteNavigationBase):
         if not self._set_mounted(first.flying):
             raise RouteNavigationError(self.tr("未能确认骑乘状态。"))
         start = 0
-        with RouteKeys(self.executor.interaction, self._can_drive) as keys:
+        with RouteKeys(self.executor.interaction, self._can_drive, on_blocked=self._handle_drive_blocked) as keys:
             while start < len(path):
                 mode = path[start].flying
                 end = start + 1
@@ -1291,7 +1350,9 @@ class RouteNavigationMixin(_RouteNavigationBase):
             bearing = math.degrees(math.atan2(points[1][0] - here[0], points[1][1] - here[1]))
             self._face_departure(locator, direction=bearing)
             try:
-                with RouteKeys(self.executor.interaction, self._can_drive) as keys:
+                with RouteKeys(
+                    self.executor.interaction, self._can_drive, on_blocked=self._handle_drive_blocked
+                ) as keys:
                     self._follow_line(locator, [RoutePose(p, False) for p in points], keys)
                 return
             except RouteNavigationError:

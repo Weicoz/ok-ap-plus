@@ -10,11 +10,16 @@
 """
 
 import unittest
+from unittest.mock import Mock
 
+from src.account.context import AccountScope
 from src.tasks.daily.daily_feature import DailyFeature
 from src.tasks.onetime.claim_daily_task import ClaimDailyTask
 from src.tasks.onetime.commission_daily_task import CommissionDailyTask
+from src.tasks.onetime.daily_task import DailyTask
 from src.tasks.onetime.home_daily_task import HomeDailyTask
+from src.tasks.onetime.home_inventory_task import HomeInventoryTask
+from src.tasks.onetime.home_order_task import HomeOrderTask
 
 
 def _make_impl(config=None, provider=None):
@@ -157,8 +162,38 @@ class TestNewSubTaskParams(unittest.TestCase):
 
     def test_sub_task_config_name_matches_class_name(self):
         # 「账号配置」页的覆盖按任务类名存储，_sub_task_cfg 的查询名必须与之一致
-        for cls in (HomeDailyTask, ClaimDailyTask, CommissionDailyTask):
+        for cls in (HomeDailyTask, ClaimDailyTask, CommissionDailyTask, HomeOrderTask, HomeInventoryTask):
             self.assertEqual(cls.sub_task_config_name, cls.__name__)
+
+    def test_daily_appends_optional_home_tasks_and_respects_account_settings(self):
+        executor, app = Mock(), Mock(tr=str)
+        daily = DailyTask(executor, app)
+        order = HomeOrderTask(executor, app)
+        inventory = HomeInventoryTask(executor, app)
+        executor.onetime_tasks = [daily, order, inventory]
+        keys = [key for key, _ in daily.build_task_plan()]
+        self.assertEqual(keys, ["家园每日", "委托每日", "每日收菜", "一键家园订单", "更新背包库存"])
+        self.assertFalse(daily.default_config["一键家园订单"])
+        self.assertFalse(daily.default_config["更新背包库存"])
+        daily.config = {"家园每日": False, "每日收菜": True, "生成汇总文件": False}
+        daily.ensure_main = Mock()
+        daily.log_info = Mock()
+        order.config = dict(order.default_config)
+        inventory.config = dict(inventory.default_config)
+        seen = []
+        daily.claim_daily.run = lambda: seen.append("claim")
+        order.run = lambda: seen.append(("order", order.config["自动开始制作并提交"]))
+        inventory.run = lambda: seen.append(("inventory", inventory.config["自动开始制作"]))
+        overrides = {
+            "DailyTask": {"一键家园订单": True, "更新背包库存": True},
+            "HomeOrderTask": {"自动开始制作并提交": False},
+        }
+        with daily.use_account(AccountScope("first", "user", overrides.get)):
+            daily.run()
+        self.assertEqual(seen, ["claim", ("order", False), ("inventory", True)])
+        assert daily.daily_runner is not None
+        self.assertEqual(daily.daily_runner.final_summary["per_round"][0]["success"], keys[-3:])
+        self.assertTrue(order.config["自动开始制作并提交"])
 
     def test_commission_reads_own_config(self):
         impl = object.__new__(CommissionDailyTask)

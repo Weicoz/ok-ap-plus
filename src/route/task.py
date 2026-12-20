@@ -61,7 +61,7 @@ class BaseRouteTask(RouteNavigationMixin, BaseGameTask):
         if self._control:
             self._control.check()
         if frame is None:
-            if self._waiting_for_arrival:
+            if self._waiting_for_arrival or self._recovering_focus:
                 return
             raise RouteNavigationError(self.tr("未能获取游戏画面，请重试。"))
         if self.scheduler:

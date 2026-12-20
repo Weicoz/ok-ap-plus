@@ -24,18 +24,6 @@ user32 = _load_user32()
 # Windows 鼠标事件：相对移动
 MOUSEEVENTF_MOVE = 0x0001
 
-# 子会话与云游戏无操作时的安全停靠点（客户区右下角内缩 8px，避开界面控件与云游戏浮窗）
-IDLE_CURSOR_MARGIN = 8
-IDLE_CURSOR_RESTORE_DELAY = 0.1
-
-
-def idle_cursor_pos(width: int, height: int) -> tuple[int, int] | None:
-    """返回隔离会话无操作时的默认安全停靠坐标。"""
-    if width <= 0 or height <= 0:
-        return None
-    return (max(0, int(width) - IDLE_CURSOR_MARGIN), max(0, int(height) - IDLE_CURSOR_MARGIN))
-
-
 # Tasks import these functions directly, sometimes before a device is configured.
 window_input_handlers: dict[str, Callable[..., object]] | None = None
 
@@ -55,6 +43,12 @@ def _window_input(native):
 
 class InputFocusError(RuntimeError):
     """窗口或鼠标目标失效，本次输入已取消。"""
+
+    def __init__(self, message="", *, hwnd=None, activate=True):
+        super().__init__(message)
+        self.hwnd = hwnd
+        # 光标偏移或遮挡时只能被动复核。不得移动光标去重试旧落点。
+        self.activate = activate
 
 
 def ensure_foreground(hwnd, *, activate=True) -> bool:
@@ -95,7 +89,7 @@ def ensure_foreground(hwnd, *, activate=True) -> bool:
 
 def require_foreground(hwnd, *, activate=False):
     if not ensure_foreground(hwnd, activate=activate):
-        raise InputFocusError(f"游戏窗口未处于前台，已取消输入 (hwnd={hwnd})")
+        raise InputFocusError(f"游戏窗口未处于前台，已取消输入 (hwnd={hwnd})", hwnd=hwnd)
 
 
 def require_pointer_target(hwnd, point):
@@ -106,7 +100,7 @@ def require_pointer_target(hwnd, point):
     target = win32gui.WindowFromPoint(actual)
     near = abs(actual[0] - point[0]) <= 1 and abs(actual[1] - point[1]) <= 1
     if not near or not (target == hwnd or win32gui.IsChild(hwnd, target)):
-        raise InputFocusError("鼠标未指向目标游戏位置，已取消输入")
+        raise InputFocusError("鼠标未指向目标游戏位置，已取消输入", hwnd=hwnd, activate=False)
 
 
 @_window_input

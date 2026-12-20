@@ -688,15 +688,26 @@ class TestDiningAutoCook(unittest.TestCase):
         task = self.task
         panel = Mock()
         panel.on_building.return_value = True
-        panel.slot_quantity.return_value = 42
+        task._slot_quantity = Mock(return_value=42)
         task.find_one = Mock(side_effect=[None, Box(420, 620, 30, 30)])
         task.loop = Mock(return_value=["frame1", "frame2"])
         started = StartedBatch(slot=1, quantity=42, started=0.0)
 
         self.assertTrue(task._wait_batch_complete(panel, started, dining._BOBO_RECIPE))
-        panel.slot_progress.assert_not_called()
+        task._slot_quantity.assert_called_once_with(panel, "frame2", 1)
         self.assertEqual(dining._BOBO_RECIPE.seconds, 10)
         task.loop.assert_called_once_with(42 * 10 + dining._QUEUE_WAIT_BUFFER_SECONDS, raise_if_time_out=False)
+
+    def test_wait_batch_complete_requires_matching_slot_quantity(self):
+        task = self.task
+        panel = Mock()
+        panel.on_building.return_value = True
+        task._slot_quantity = Mock(return_value=None)
+        task.find_one = Mock(return_value=Box(420, 620, 30, 30))
+        task.loop = Mock(return_value=["frame1"])
+        started = StartedBatch(slot=0, quantity=5, started=0.0)
+
+        self.assertFalse(task._wait_batch_complete(panel, started, dining._BOBO_RECIPE))
 
     def test_collect_from_building_list_dismisses_harvest_and_levelup_popups(self):
         task = self.task
@@ -711,7 +722,7 @@ class TestDiningAutoCook(unittest.TestCase):
         task.find_one = Mock(side_effect=lambda feat, frame=None, **kw: close_box if frame == "harvest_popup" else None)
 
         with patch(
-                "src.tasks.onetime.home_dining_task.find_levelup_popup",
+            "src.tasks.onetime.home_dining_task.find_levelup_popup",
             side_effect=lambda t, f: Box(1, 1, 1, 1) if f == "levelup_popup" else None,
         ):
             self.assertTrue(task._collect_from_building_list(nav))
@@ -735,7 +746,7 @@ class TestDiningAutoCook(unittest.TestCase):
         task.find_one = Mock(return_value=None)
 
         with (
-        patch("src.tasks.onetime.home_dining_task.find_levelup_popup", return_value=None),
+            patch("src.tasks.onetime.home_dining_task.find_levelup_popup", return_value=None),
             self.assertRaises(WaitFailedException),
         ):
             task._collect_from_building_list(nav)

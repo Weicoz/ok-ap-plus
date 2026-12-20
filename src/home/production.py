@@ -5,7 +5,6 @@ from collections.abc import Callable, Generator
 from dataclasses import dataclass
 from itertools import chain
 
-import cv2
 from cv2.typing import MatLike
 from ok import WaitFailedException
 
@@ -15,7 +14,7 @@ from src.data.home_orders import CRAFTS_BY_BUILDING
 from src.data.home_recipes import HomeRecipe
 from src.data.page import PageNotFoundError
 from src.home.buildings import BuildingNavigator
-from src.home.reading import HomeReadError, clean, item_name, ratio
+from src.home.reading import HomeReadError, clean, item_name
 from src.image.home_items import crop, reference_frame
 from src.image.home_recipes import (
     RECIPE_GRID,
@@ -39,8 +38,6 @@ UPGRADE_CHANCE = (0.758, 0.348, 0.877, 0.409)
 QUANTITY_ROW_Y = 0.762
 PICKER_USE_POS: tuple[float, float] = (0.729, 0.694)
 PICKER_CLOSE_POS: tuple[float, float] = (0.822, 0.264)
-QUEUE_CLAIM_BOX = (0.210, 0.490, 0.248, 0.883)
-QUEUE_SLOT_CENTERS = tuple(0.540 + index * 0.092 for index in range(QUEUE_CAPACITY))
 MAX_RECIPE_SCROLLS = 18
 SCROLL_AFTER_SLEEP = 0.0
 SCROLL_SETTLE_SECONDS = 0.18
@@ -453,12 +450,14 @@ class ProductionPanel:
                         return frame, number
             if limit is not None and number and number != limit and self.task.active_time() >= retry_at:
                 entered_from = None
-                if self.task.click(0.765, QUANTITY_ROW_Y) is not False:
-                    typed = all(self.task.send_key(digit) is not False for digit in str(limit))
-                    accepted = self.task.send_key("enter", after_sleep=0.4)
+                # 点击后先等输入框完成聚焦并全选旧值，避免首个数字抢在焦点切换前被吞；
+                # 再结合回车后等待越过约 0.5s 的点击星光涟漪，避免残影拉低 OCR 置信度。
+                if self.task.click(0.765, QUANTITY_ROW_Y, after_sleep=0.15) is not False:
+                    typed = all(self.task.send_key(digit, after_sleep=0.05) is not False for digit in str(limit))
+                    accepted = self.task.send_key("enter", after_sleep=0.5)
                     if typed and accepted is not False:
                         entered_from = number
-                retry_at = self.task.active_time() + 0.6
+                retry_at = self.task.active_time() + 0.8
                 previous = None
             else:
                 previous = number
@@ -522,7 +521,9 @@ class ProductionPanel:
                     previous = free
                     if free != free_before:
                         changed = True
-                        if stable and free == free_before - 1 and self.slot_quantity(current, slot) == actual:
+                        # One stable new slot confirms the start only. The backpack
+                        # will tell us how many units the request actually gained.
+                        if stable and free == free_before - 1:
                             return StartedBatch(slot, actual, self.task.active_time())
                         self.task.sleep(0.1)
                         continue
@@ -542,31 +543,3 @@ class ProductionPanel:
             if free_before is None:
                 raise
             raise BatchUnconfirmed(f"Could not confirm {recipe.name} in slot {slot + 1}") from exc
-
-    def slot_progress(self, frame, index: int):
-        y = QUEUE_SLOT_CENTERS[index]
-        return ratio(self._text(frame, (0.150, y - 0.016, 0.208, y + 0.018)))
-
-    def slot_quantity(self, frame, index):
-        y = QUEUE_SLOT_CENTERS[index]
-        region = (0.150, y - 0.016, 0.208, y + 0.018)
-        number = ratio(self._text(frame, region))
-        if number is None:
-            count = crop(frame, region[0], region[1], 0.196, region[3])
-            count = cv2.resize(count, None, fx=2, fy=2, interpolation=cv2.INTER_CUBIC)
-            text = self._text(count, (0, 0, 1, 1))
-            number = ratio(text)
-            # A completed batch can display the same number on both sides of the slash.
-            if (
-                number is None
-                and (repeated := re.fullmatch(r"([1-9]\d{0,4})1\1", text))
-                and self.task.find_one(
-                    FeatureList.home_hatch_collect,
-                    box=self.task.box_of_screen(QUEUE_CLAIM_BOX[0], y - 0.05, QUEUE_CLAIM_BOX[2], y + 0.04),
-                    frame=frame,
-                )
-            ):
-                number = repeated[1], int(repeated[1])
-        if number is not None and number[0].isdecimal() and int(number[0]) <= number[1]:
-            return number[1]
-        return None

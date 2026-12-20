@@ -397,9 +397,11 @@ class SeedShopTests(unittest.TestCase):
         self.click.assert_not_called()
 
     def test_dropped_checkout_retries_until_receipt_without_replaying_an_old_cart(self):
+        ctx = self.task.__dict__["queue_context"] = Mock(pending_review="")
         self.walk_frames(*([self.batch] * 9), self.receipt, self.batch)
         self.task._checkout(self.cart())
         self.assertEqual(self.click.call_count, 3)
+        self.assertFalse(ctx.pending_review)
         self.info.assert_called_once()
 
     def test_checkout_rechecks_cart_after_notice_and_only_waits_for_receipt_if_submitted(self):
@@ -419,9 +421,11 @@ class SeedShopTests(unittest.TestCase):
         self.click.assert_not_called()
 
     def test_missing_receipt_never_retries_or_reports_success_after_cart_changes(self):
+        ctx = self.task.__dict__["queue_context"] = Mock(pending_review="")
         self.frames(self.batch, self.empty, self.batch)
         self.task.active_time = Mock(side_effect=range(0, 30, 3))
         with self.assertRaisesRegex(WaitFailedException, "未确认到账"):
             self.task._checkout(self.cart())
         self.click.assert_called_once()
+        self.assertIn("未确认到账", ctx.pending_review)
         self.info.assert_not_called()

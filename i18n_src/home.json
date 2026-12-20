@@ -29,6 +29,12 @@
     "ja_JP": "戻る",
     "ko_KR": "이전"
   },
+  "上次开工结果不明，请核对生产槽后更新背包库存。": {
+    "zh_TW": "上次開工結果不明，請核對生產槽後更新揹包庫存。",
+    "en_US": "The last start could not be confirmed. Check the production slots and update inventory.",
+    "ja_JP": "前回の製作開始を確認できませんでした。生産スロットを確認し、バッグを更新してください。",
+    "ko_KR": "지난 제작이 시작됐는지 확인할 수 없습니다. 생산 슬롯을 확인한 뒤 가방 재고를 갱신하세요."
+  },
   "上次更新 {time}": {
     "zh_TW": "上次更新 {time}",
     "en_US": "Last updated {time}",
@@ -94,12 +100,6 @@
     "en_US": "Elemental particles will be checked before crafting.",
     "ja_JP": "製作前に元素の微粒子の数を確認します。",
     "ko_KR": "제작 전에 원소 입자 수량을 확인합니다."
-  },
-  "入包数量按相邻两次背包库存的净增量确认。": {
-    "zh_TW": "入包數量按相鄰兩次揹包庫存的淨增量確認。",
-    "en_US": "Received amounts use the net increase between consecutive backpack scans.",
-    "ja_JP": "連続する2回のバッグ確認での純増分を入手数とします。",
-    "ko_KR": "연속된 두 가방 확인 사이의 순증가량을 획득 수량으로 계산합니다."
   },
   "全部分类": {
     "zh_TW": "全部分類",
@@ -190,6 +190,12 @@
     "en_US": "Target slot is counted automatically when crafting",
     "ja_JP": "製作時に対象部位を自動で確認します",
     "ko_KR": "제작 시 대상 부위를 자동으로 확인합니다"
+  },
+  "制作缺少的物品，确认入包后返回看板交单。超级队列调用时由随队制作接管。": {
+    "zh_TW": "製作缺少的物品，確認放入揹包後返回看板交單。由超級隊列執行時，交由「隨隊製作」處理。",
+    "en_US": "Craft the missing items, then return to the board to submit the orders once the items are in your backpack. Super Queue uses the “Craft with queue” setting instead.",
+    "ja_JP": "不足分を製作し、バッグへの入荷を確認してから掲示板に戻って納品します。スーパーキューでは「キューと一緒に製作」の設定に従います。",
+    "ko_KR": "부족한 물품을 제작하고 가방에 들어온 것을 확인한 뒤 게시판으로 돌아가 납품합니다. 슈퍼 대기열에서는 ‘대기열과 함께 제작’ 설정을 따릅니다."
   },
   "制作详情": {
     "zh_TW": "製作詳情",
@@ -316,6 +322,12 @@
     "en_US": "Order placed. Deliver again after crafting.",
     "ja_JP": "発注しました。製作後に再度納品してください。",
     "ko_KR": "주문했습니다. 제작 후 다시 납품하세요."
+  },
+  "已停止。下次运行时会继续处理已开工的批次。": {
+    "zh_TW": "已停止。下次執行時會繼續處理已開工的批次。",
+    "en_US": "Stopped. Batches already in production will resume on the next run.",
+    "ja_JP": "停止しました。次回の実行時に製作中の分から再開します。",
+    "ko_KR": "중지했습니다. 다음 실행 시 이미 시작한 제작을 이어서 처리합니다."
   },
   "已停止。再次生产前请更新库存。": {
     "zh_TW": "已停止。再次生產前請更新庫存。",
@@ -587,6 +599,12 @@
     "ja_JP": "武器工房の画面を読み取れません",
     "ko_KR": "무기 공방 화면을 읽을 수 없음"
   },
+  "更新库存后执行终端待办。家园终端和超级队列调用时自动关闭。": {
+    "zh_TW": "更新庫存後執行終端待辦。從家園終端或超級隊列執行時自動關閉。",
+    "en_US": "Process pending crafting requests after updating inventory. This option is disabled when launched from the Home Terminal or Super Queue.",
+    "ja_JP": "在庫の更新後、端末の未完了の製作依頼を処理します。農園端末やスーパーキューから実行する場合は自動的にオフになります。",
+    "ko_KR": "재고 갱신 후 터미널에 남아 있는 제작 요청을 처리합니다. 홈 터미널이나 슈퍼 대기열에서 실행할 때는 자동으로 꺼집니다."
+  },
   "更新库存时，低于阈值就按设定数量下单。同一物品有待办时不重复下单。": {
     "zh_TW": "更新庫存時，低於閾值就按設定數量下單。同一物品有待辦時不重複下單。",
     "en_US": "An inventory update orders the set quantity if stock is below the threshold. Items with a pending request are skipped.",
@@ -604,12 +622,6 @@
     "en_US": "In stock only",
     "ja_JP": "在庫あり",
     "ko_KR": "재고 있음"
-  },
-  "有批次尚未核实入包，请检查游戏后更新库存。": {
-    "zh_TW": "有批次尚未覈實入包，請檢查遊戲後更新庫存。",
-    "en_US": "Some batches are unverified. Check the game and update inventory.",
-    "ja_JP": "入手を確認できない製作があります。ゲーム内で確認してから在庫を更新してください。",
-    "ko_KR": "일부 제작품의 획득이 확인되지 않았습니다. 게임을 확인한 뒤 재고를 갱신하세요."
   },
   "未找到可购买的种子": {
     "zh_TW": "未找到可購買的種子",
@@ -897,6 +909,12 @@
     "ja_JP": "バッグ内で達成したい対象装備の合計所持数です。すでに達成している場合は即座に完了し、不足時は生産・受け取り・再確認を繰り返します。",
     "ko_KR": "가방에 보유할 목표 장비의 총 개수입니다. 이미 달성했으면 즉시 종료하며, 부족하면 제작·수령·재확인을 반복합니다."
   },
+  "背包相对开工前的净增量达到请求数量时，制作即完成。": {
+    "zh_TW": "背包相對開工前的淨增量達到請求數量時，製作即完成。",
+    "en_US": "Crafting is complete when the net increase in your backpack since the start reaches the requested quantity.",
+    "ja_JP": "製作開始前と比べてバッグの所持数が依頼数以上増えると、製作完了となります。",
+    "ko_KR": "제작 시작 전보다 가방 수량이 요청 수량만큼 늘어나면 제작이 완료됩니다."
+  },
   "自动买种子": {
     "zh_TW": "自動買種子",
     "en_US": "Buy seeds",
@@ -918,6 +936,18 @@
     "en_US": "Auto Hatch Eggs",
     "ja_JP": "卵の自動孵化",
     "ko_KR": "알 자동 부화"
+  },
+  "自动开始制作": {
+    "zh_TW": "自動開始製作",
+    "en_US": "Start crafting automatically",
+    "ja_JP": "自動で製作を開始",
+    "ko_KR": "자동으로 제작 시작"
+  },
+  "自动开始制作并提交": {
+    "zh_TW": "自動開始製作並提交",
+    "en_US": "Automatically craft items and submit orders",
+    "ja_JP": "自動で製作して納品",
+    "ko_KR": "자동으로 제작 후 납품"
   },
   "自动添加种子": {
     "zh_TW": "自動新增種子",
@@ -972,6 +1002,12 @@
     "en_US": "Equipment forging",
     "ja_JP": "装備製作",
     "ko_KR": "장비 제작"
+  },
+  "装备在开工盘点的起始件数基础上按新增入包件数核销。双击装备行可修改数量。": {
+    "zh_TW": "裝備在開工盤點的起始件數基礎上按新增入包件數核銷。雙擊裝備行可修改數量。",
+    "en_US": "Equipment counts new pieces received above the starting baseline. Double-click an equipment row to edit the quantity.",
+    "ja_JP": "装備は開始時に確認した所持数を基準に新規入手数で確認します。装備行をダブルクリックすると数量を変更できます。",
+    "ko_KR": "장비는 시작 시 확인한 보유 수량을 기준으로 신규 획득 수량을 계산합니다. 장비 행을 더블클릭하여 수량을 수정할 수 있습니다."
   },
   "装备在开工盘点的起始件数基础上按新增入包件数核销。双击装备行可修改数量或删除。": {
     "zh_TW": "裝備在開工盤點的起始件數基礎上按新增入包件數核銷。雙擊裝備行可修改數量或刪除。",
@@ -1087,11 +1123,11 @@
     "ja_JP": "各孵化台で孵化したキボを受け取り、ステラカードを使って一覧の先頭から順に卵を孵化させます。孵化中や待機中の卵は飛ばします。",
     "ko_KR": "각 부화대에서 부화한 키보를 받고 별인연 카드로 목록 순서대로 알을 부화시킵니다. 부화 중이거나 대기 중인 알은 건너뜁니다."
   },
-  "道具按背包净增量确认；装备在开工盘点的起始件数基础上按新增入包件数核销。": {
-    "zh_TW": "道具按背包淨增量確認；裝備在開工盤點的起始件數基礎上按新增入包件數核銷。",
-    "en_US": "Items use net backpack gains; equipment counts new pieces received above the baseline counted at start.",
-    "ja_JP": "アイテムはバッグの純増分で確認し、装備は開始時の所持数を基準に新規入手数で確認します。",
-    "ko_KR": "아이템은 가방 순증가량으로, 장비는 시작 시 확인한 보유 수량 대비 신규 획득 수량으로 확인합니다."
+  "道具制作": {
+    "zh_TW": "道具製作",
+    "en_US": "Item crafting",
+    "ja_JP": "アイテム製作",
+    "ko_KR": "아이템 제작"
   },
   "部分装备未能完成，已保留请求。": {
     "zh_TW": "部分裝備未能完成，已保留請求。",

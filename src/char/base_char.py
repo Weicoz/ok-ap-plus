@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from enum import Enum, IntEnum
 from math import isfinite
+from time import perf_counter
 from typing import TYPE_CHECKING
 
 from ok import Logger
@@ -10,6 +11,8 @@ from src.image.combat_hud import skill_ready
 from src.interaction.key import release_held_input
 
 if TYPE_CHECKING:
+    from collections.abc import Callable
+
     from src.combat.combat import Combat
     from src.combat.combat_state import CombatState
     from src.core.base_game_task import BaseGameTask
@@ -210,8 +213,14 @@ class BaseChar:
             next_attack = self.task.active_time() + interval
         return False
 
-    def hold_attack(self, duration: float, *, settle: float = 0.0) -> bool:
-        """保持左键，失去当前角色、破盾抢占或任务中断时在原来的输入设备上松开。"""
+    def hold_attack(
+        self,
+        duration: float,
+        *,
+        settle: float = 0.0,
+        release_when: Callable[[float], bool] | None = None,
+    ) -> bool:
+        """保持左键直到超时或判据命中。判据接收输入后端确认按下后的 perf_counter 时间。"""
         if any(t < 0 or not isfinite(t) for t in (duration, settle)):
             raise ValueError("Hold and settle times must be finite and nonnegative")
         for _ in self.action_frames(1.0):
@@ -219,6 +228,7 @@ class BaseChar:
             try:
                 if interaction.mouse_down(key="left") is False:
                     continue
+                pressed_at = perf_counter() if release_when is not None else 0.0
                 for frame in self.task.loop(time_out=duration, raise_if_time_out=False):
                     self.check_combat()
                     if (
@@ -228,6 +238,8 @@ class BaseChar:
                         or self.combat.handle_frame_action()
                     ):
                         return False
+                    if release_when is not None and release_when(pressed_at):
+                        break
             finally:
                 release_held_input(interaction, "left", mouse=True)
             return not settle or self.wait_action(settle)

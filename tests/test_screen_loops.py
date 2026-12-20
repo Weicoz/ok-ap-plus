@@ -122,9 +122,22 @@ class ScreenLoopTests(unittest.TestCase):
         self.assertFalse(task.click())
         self.assertFalse(task.click(0.5, 0.5))
         self.assertEqual(device.click.call_args.args[:2], (960, 540))
+        self.assertNotIn("keep_cursor", device.click.call_args.kwargs)
+        # Only local GameInteraction receives keep_cursor=True (child/cloud no longer auto-park).
+        self.assertFalse(task.click(0.5, 0.5, keep_cursor=True))
+        self.assertNotIn("keep_cursor", device.click.call_args.kwargs)
+        from src.interaction.game_interaction import GameInteraction
+
+        local_device = Mock(spec=GameInteraction)
+        local_device.click.return_value = False
+        task._executor.interaction = local_device
+        self.assertFalse(task.click(0.5, 0.5, keep_cursor=True))
+        self.assertEqual(local_device.click.call_args.args[:2], (960, 540))
+        self.assertTrue(local_device.click.call_args.kwargs["keep_cursor"])
+        task._executor.interaction = device
         self.assertFalse(task.click(Box(10, 10, 30, 30)))
         task.click_with_alt(100, 200)
-        self.assertEqual(device.click.call_count, 3)
+        self.assertEqual(device.click.call_count, 4)
         device.send_key_up.assert_not_called()
         device.send_key.return_value = None
         self.assertTrue(task.send_key("f"))

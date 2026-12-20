@@ -324,7 +324,7 @@ uv run --locked python -m unittest discover -s tests -p "test_home*.py"
   （如织造图谱），保留订单等级与需求、背包物品 ID、分类、星级、品质和图标。
   背包物品复用同版本配方、锻造和矿场预览图标，其余物品图标补充到 `items/`。
   更新数据时运行家园订单回归，检查所有中高级需求的产物和图标。
-- 一次性任务和家园终端的「更新背包库存」共用 `HomeInventoryTask`，一键收集后扫描背包，核对入包量、应用补货规则并继续制作。
+- 一次性任务和家园终端的「更新背包库存」共用 `HomeInventoryTask`，一键收集后扫描背包，核对入包量并应用补货规则。「自动开始制作」默认开启，家园终端启动的这一次更新临时关闭。
 - `HomeInventory(task).scan()` 从菜单打开背包，返回以常规物品 ID 为键的 `Counter`，不会访问「装备」分类。
   未持有的物品查得 0。默认扫描配方、订单、家园出售涉及的可入包物品，以及材料和食材分类（含种子）。
   传入 ID 集合时只访问相关分类，只对命中格子的数量做批量识别。
@@ -334,7 +334,8 @@ uv run --locked python -m unittest discover -s tests -p "test_home*.py"
   用 `94×94` 双掩码匹配目标图标，低置信度命中还要与同部位其他图标比对，并按相邻页网格局部块最大差跳过滚动重叠行，
   统计不可堆叠的同名装备总件数。
 - 看板每行最多四张。首次查看缺料的中高级订单时，按等级、数量和图标确定所需物品。普通订单只检查可提交状态。交单后先确认总数减少，再继续下一单。
-- `HomeOrderTask` 开始时调用 `claim_home(task)`。`BoardScan` 只返回缺料订单和提交数。需要补产、处理待办或检查补货规则时，共用这次收集并扫描一次背包。按能完成的整单预留已有物品，向家园终端请求净缺口。回看板时复核提交按钮，达到计划单数即停。
+- `HomeOrderTask` 开始时调用 `claim_home(task)`。`BoardScan` 只返回缺料订单和提交数。需要补产、处理待办或检查补货规则时，共用这次收集并扫描一次背包。按能完成的整单预留已有物品，向家园终端请求净缺口。「自动开始制作并提交」默认开启，确认入包后回看板核对物品、需求数量与提交按钮，达到计划单数即停。
+- 「一键日常」最后两项依次是「一键家园订单」「更新背包库存」，默认不勾选。超级队列直接调度或经日常调用这两个任务时，临时关闭相应的自动制作开关，由「随队制作」决定是否排产和回访看板。
 - `TerminalState.snapshot` 只接收完整背包扫描结果。物品变化取相邻快照的有符号差值。预留、点击开工、读到完成槽位和交单均不改写库存。交单使快照过期，下一次需要使用时再更新。元素微粒属于货币，在元素石炉选料页单独核对。
 
 ##### 家园建筑识别与生产
@@ -359,8 +360,8 @@ uv run --locked python -m unittest discover -s tests -p "test_home*.py"
 列表按列定位，根据可见区域核对局部明暗和颜色，避免奇波和收获图标主导结果。
 普通生产、装备制作和采集的详情页分别有自己的建筑位置。
 手动请求、自动补货和订单共用 `ProductionPanel.start_batch()` 核验配方、选料、数量和新增槽位。
-点击前持久化待核对数量，确认后标记为制作中。批次入包前不重复开工。
-同一轮能并行的槽位统一收集和扫描。详见[家园操作与调度](home_refactor.md)。
+点击前持久化待核对记录，确认后标记为制作中。同一轮能并行的槽位统一收集和扫描。
+请求只按背包相对开工前的净增量结算。回访先扫包，仍有缺口时才检查能否安全补做。详见[家园操作与调度](home_refactor.md)。
 
 生产任务在同一帧核对建筑和队列。工作台与防具台共用贴图，详情页按生产类型区分布局。
 风铜、闪锡、镜铁、空铁矿场也共用贴图，列表只能定位候选格，详情页还要核对采集清单的首项。
@@ -386,17 +387,16 @@ uv run --locked python -m unittest discover -s tests -p "test_home*.py"
 （超级队列的 `TerminalRunner.advance()` 仅处理常规道具波次）。
 `ForgeRunner`（`src/home/forge.py`）先调用 `claim_home` 在家园主界面一键收取已完成建筑产物，
 再调用 `HomeInventory.count_equipment` 盘点背包对应部位子页签中的件数，
-锁定起始基准 `baseline`。之后按相邻两次盘点的正增量累计 `done`，
-持久化最近一次盘点数 `current`。
+锁定起始基准 `baseline`。之后持久化最近一次盘点数 `current`，
+按 `min(quantity, max(0, current - baseline))` 重算 `done`。
 新增入包量 `done` 已满请求数量 `quantity` 时直接完成并从 `equip_requests`
 移除（全程不进入建筑管理或锻造铺）。
 未满时进入锻造铺核验空闲槽位稳定，按候选配方优先级
 （掉率降序、元素微粒消耗升序、难度升序）选择配方。
 `ForgePanel` 针对锻造铺 206 像素竖卡网格、左对齐难度胶囊、左多选一右固定的 4 格原料槽及数量控件防呆
 （拦截未解锁时的「前往委托」且不消耗定向织造图谱；配方未解锁或缺料时自动回退下一候选配方），
-每波按空闲槽位排产后先按半程预计耗时休眠，再在面板只读观察槽位完成态
-（适配奇波工作加速，绝不在锻造铺内点篮子领奖），
-本波全部就绪后立即退回 `page_home` 经 `claim_home` 一键收取并回背包对应部位重数，
+每波按空闲槽位排产后只读观察。出现首个可收取的篮子、队列已空或到达复查时间时，
+退回 `page_home` 经 `claim_home` 一键收取并回背包对应部位重数，
 通过 `on_progress` 实时写回 `TerminalStore` 的 `equip_stock` 与 `equip_requests`，不做获得弹窗图标识别。
 第一次收取前将常规库存标为过期。每批单独扫描与订单预留重叠的原料，按当前选料的可支配量限制开工数量。
 点击前先持久化「批次待核对」，确认空槽减少后才改为「制作中」。未确认的批次需在终端人工核对后续跑。
@@ -538,8 +538,13 @@ META = {"name": "悬停巡游", "scheduler": Survey}
 停止或异常退出后重新启动，管理页和超级队列都从第一条子路线起飞。
 每次通过 `local_package` 加载当前作品，覆盖 `run()` 的策略自行管理执行顺序。
 报告中的 `completed_segments` 记录已完成点，轨迹、发现和耗时按每次执行独立保存。
+`started`/`finished` 是带本地时区的 ISO 时间，`Progress` 的
+`started`/`finished` 和报告一致，管理页状态行据此显示开始和结束时间。
 GUI 读取任务发布的 `Progress` 快照。地图、报告和工坊预览共用世界坐标投影。
 运行结束后可通过 `task.progress.report` 取得报告目录。
+重启后巡游管理页用 `latest_report` 从匹配当前路线文档的最近报告中
+重建 `Progress` 显示，只用于查看，不参与调度。
+报告中的 `subroute` 是 1 起始的子路线号，旧报告缺失时按当前路段或最后完成点推断。
 
 ### 路线导航与类型扩展
 
@@ -1063,6 +1068,150 @@ META = {
 ```
 
 在「战斗方案」刷新并选择「星临者首发」。`SkillStarborn` 继承 `Starborn`，因此界面会检查星临者的头像绑定。至少有一张可读取的已绑定头像时显示已绑定。缺少模板时仍可保存选择，随后到「角色管理」补齐。
+
+### 战斗音效触发
+
+在设置的「声音检测」里开启「使用声音检测」后，调度器可以在 `run()` 中调用
+`combat.listen_audio(*templates)`，一次注册本场需要的全部样例。设置默认关闭，在下次入战时读取。
+关闭时接口返回 `None`，方案按自己的定时流程处理。
+监听器随战斗结束关闭。Windows 本机捕捉当前游戏进程树，子会话在 Agent 内捕捉同一目标。
+子会话监听使用本场 Windows 授权，随监听结束撤销。
+子会话的游戏音频通过现有 Agent 连接传给宿主，信任范围是同一 Windows 账户。
+声音检测开关控制 OK-AP 的战斗调度。
+采集的 PCM、计算用的频谱和待消费的命中都保存在内存，战斗线程通过 `poll()` 读结果。
+
+#### 制作音效模板
+
+多次触发目标动作，从游戏音频中截取最有辨识度的短声。可以先试 80 到 250 ms。
+`AudioTemplate.from_wav()` 接受 PCM16 单声道或双声道 WAV，
+采样率为 16 至 96 kHz，时长为 60 ms 至 1.5 秒。
+已有内存采样时，可用 `AudioTemplate.from_samples()` 传入范围为 `[-1, 1]` 的单声道浮点采样和采样率。
+
+用另外几次目标动作复核命中，再用普通攻击、背景音乐和人物语音检查误触发。
+如果目标声和对照声音的分数重叠，优先重新选取片段。`threshold` 控制最低匹配分数，`cooldown`
+控制同一模板两次触发之间的最短秒数。
+
+在仓库根目录用项目环境运行下面示例，将 `cue.wav` 换成裁好的音效，将 `my_plan` 换成战斗方案目录名。
+导出的 `.npz` 保存在方案的 `audio/` 子目录，可通过
+`AudioTemplate.from_fingerprint()` 加载。
+
+```python
+from pathlib import Path
+
+import numpy as np
+
+from src.audio.matching import SAMPLE_RATE, AudioTemplate, _BINS, _HOP, _WINDOW
+
+template = AudioTemplate.from_wav(
+    "example_cue", Path("cue.wav"), threshold=0.85, cooldown=0.25
+)
+plan_audio = Path("user_data/combat/my_plan/audio")
+plan_audio.mkdir(parents=True, exist_ok=True)
+output = plan_audio / f"{template.name}.npz"
+np.savez_compressed(
+    output,
+    version=1,
+    name=template.name,
+    spectrum=template.spectrum,
+    threshold=template.threshold,
+    cooldown=template.cooldown,
+    match_sample_rate=SAMPLE_RATE,
+    window_samples=_WINDOW,
+    hop_samples=_HOP,
+    bins=(_BINS.start, _BINS.stop),
+)
+AudioTemplate.from_fingerprint(output)
+```
+
+#### 千代示例
+
+按上节步骤从实机声音制作两份模板，放在战斗方案自己的 `audio/` 子目录。
+制作普攻末段模板时，将 `from_wav()` 的 `name` 设为 `chiyo_normal_finisher`。
+制作二段蓄力模板时，将 `name` 设为 `chiyo_charge_2`。
+导出脚本用该名称生成 `.npz` 文件名，同时写入文件内部供 `poll()` 查询。
+将该子目录与 `meta.py` 一同打包，工坊安装或回退方案时会带上该版本的模板。
+二段提示音用普通重击做对照，普攻末段用其他普攻片段做对照。
+以下是实测用的文件名和参考参数。
+
+- `chiyo_normal_finisher.npz` 对应普攻最后一段，片段长 230 ms，阈值 0.827。
+- `chiyo_charge_2.npz` 对应二段蓄力提示音，片段长 150 ms，阈值 0.850。
+
+在调度器的 `run()` 中调用 `listen_for_chiyo()`，将返回值交给千代本轮的动作逻辑。
+下面演示没有通过 E 或 R 获得加速时的普攻分支。
+进入尾刀识别后最多等待 7 秒、输入 14 次普攻，开场普攻单独计数。
+`normal_hold` 和 `fast_hold` 由方案提供，作为对应蓄力的超时。
+
+```python
+from pathlib import Path
+from time import perf_counter, sleep
+
+from src.audio.matching import AudioTemplate
+from src.interaction.key import release_held_input
+
+FINISHER = "chiyo_normal_finisher"
+CHARGE_TWO = "chiyo_charge_2"
+PLAN_AUDIO = Path(__file__).with_name("audio")
+
+
+def listen_for_chiyo(combat):
+    if not combat.audio_enabled:
+        return None
+    try:
+        finisher = AudioTemplate.from_fingerprint(PLAN_AUDIO / f"{FINISHER}.npz")
+        charge_two = AudioTemplate.from_fingerprint(
+            PLAN_AUDIO / f"{CHARGE_TWO}.npz"
+        )
+        if (finisher.name, charge_two.name) != (FINISHER, CHARGE_TWO):
+            raise ValueError("请按文档设置两个模板的内部名称")
+    except (OSError, ValueError) as exc:
+        combat.task.log_info(f"无法加载千代音效模板，使用定时蓄力。{exc}")
+        return None
+    return combat.listen_audio(finisher, charge_two)
+
+
+def charge_after_normals(chiyo, audio, *, normal_hold, fast_hold):
+    if audio is None:
+        return chiyo.hold_attack(normal_hold)
+
+    first_press = None
+    next_attack = 0.0
+    attacks_sent = 0
+    max_hold = normal_hold
+
+    for _ in chiyo.action_frames(7.0):
+        if (
+            first_press is not None
+            and audio.poll(FINISHER, since=first_press) is not None
+        ):
+            max_hold = fast_hold
+            break
+        if attacks_sent >= 14 or chiyo.task.active_time() < next_attack:
+            continue
+
+        with chiyo.combat.input_lock:
+            interaction = chiyo.task.executor.interaction
+            try:
+                if interaction.mouse_down(key="left") is False:
+                    continue
+                if first_press is None:
+                    first_press = perf_counter()
+                sleep(chiyo.ATTACK_DOWN_TIME)
+            finally:
+                release_held_input(interaction, "left", mouse=True)
+        attacks_sent += 1
+        next_attack = chiyo.task.active_time() + chiyo.ATTACK_INTERVAL
+
+    return chiyo.hold_attack(
+        max_hold,
+        release_when=lambda pressed_at: (
+            audio.poll(CHARGE_TWO, since=pressed_at) is not None
+        ),
+    )
+```
+
+`poll()` 只消费新鲜命中，可用 `since` 排除输入确认前开始的声音。
+`ready`、`peak` 和 `error` 可用于检查是否收到采样、最新分块的峰值音量、采集故障。
+子会话的静音状态和应用自身的游戏音效设置需要在实机上验证。
 
 ## 自动收集
 

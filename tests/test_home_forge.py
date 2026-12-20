@@ -876,6 +876,17 @@ class ForgeAutomationTests(unittest.TestCase):
         self.assertEqual(self.clicks[0], max_coord)
         self.assertGreater(self.clicks.count(start_coord), 1)
 
+    def test_forge_start_observes_occupied_slots_even_if_the_preview_was_larger(self) -> None:
+        recipe = FORGING_RECIPES["blazing_flame_guard_4"]
+        detail = _paste_fixture("detail_lieyan_4_max4.webp", 965, 268)
+        self.panel.on_building = Mock(return_value=True)
+        self.panel.read_quantity = Mock(return_value=4)
+        self.panel.count_idle_slots = Mock(side_effect=[4, 3, 3, 3])
+        self.panel.count_claim_baskets = Mock(return_value=0)
+        self._replay_frames([detail] * 8)
+        self.assertEqual(self.panel.start_batch(detail, recipe, requested=4, free_slots=4), 1)
+        self.assertEqual(len(self.clicks), 1)
+
     def test_runner_initial_claim_home_and_count_completes_without_entering_forge(self) -> None:
         target_equip = EQUIPMENT_TARGETS["equip_50144"]  # 无瑕重刃
         runner = ForgeRunner(self.task)
@@ -938,8 +949,8 @@ class ForgeAutomationTests(unittest.TestCase):
         runner._leave_forge = Mock()
         start_tick = self.tick
 
-        # 1) Forge initially has 0 free slots and 0 baskets (all 4 busy); runner sleeps half of 1 slot,
-        #    observes baskets >= 1 read-only WITHOUT clicking baskets, leaves to page_home, calls claim_home,
+        # 1) Forge initially has 0 free slots and 0 baskets (all 4 busy). The first basket
+        #    triggers a recount without waiting for the other slots or clicking inside the forge.
         #    and recounts backpack -> reaches 3 -> COMPLETED!
         with (
             patch("src.home.forge.claim_home") as claim_mock,
@@ -954,7 +965,7 @@ class ForgeAutomationTests(unittest.TestCase):
         self.assertEqual(result.status, ForgeStatus.COMPLETED)
         self.assertEqual(result.current_count, 3)
         self.assertEqual(result.started, 0)
-        self.assertGreaterEqual(self.tick - start_tick, primary_seconds * 0.5)
+        self.assertLess(self.tick - start_tick, primary_seconds)
         self.assertEqual(claim_mock.call_count, 2)
         self.assertEqual(count_mock.call_count, 2)
         self.assertEqual(self.box_clicks, [])  # Never clicked any basket inside the forge!
@@ -993,12 +1004,10 @@ class ForgeAutomationTests(unittest.TestCase):
 
         # Initial: claim_home -> have=0 (<2).
         # Wave 1: 1 prior busy slot (free_slots=3, baskets=0); cand0 queues actual=2 (say 1 idle left) ->
-        #         sleeps half of (1 + 2) * seconds -> observes (idle=1, baskets=2) still crafting 1 slot ->
-        #         then observes (idle=1, baskets=3) -> idle + baskets == 4 -> NEVER credits current_count from baskets
-        #         and NEVER clicks baskets -> leaves forge -> claim_home -> recounts have=1!
+        #         observes (idle=1, baskets=2) still crafting 1 slot -> leaves without clicking baskets
+        #         -> claim_home -> recounts have=1!
         # Wave 2: 0 prior busy slots (free_slots=4, baskets=0); cand0 out of thunder particles -> falls back to cand1,
-        #         queues actual=4 -> sleeps half of 4 * seconds -> Kibo acceleration already finished all 4 baskets
-        #         (idle=0, baskets=4) -> leaves forge -> claim_home -> recounts have=2 -> COMPLETED!
+        #         queues actual=4 -> first basket is ready -> claim_home -> have=2, finishes early.
         wave1_done = False
 
         def ensure_side_effect(frame: MatLike, recipe: ForgingRecipe) -> MatLike:
@@ -1017,10 +1026,8 @@ class ForgeAutomationTests(unittest.TestCase):
 
         # Queue readings across Wave 1 & Wave 2:
         # Wave 1 enter: read_queue -> (3, 0) [3 frames]
-        # Wave 1 observe after half sleep: first poll (1, 2) [not all done: 1+2=3<4], next poll (1, 3) + settle [4 frames]
-        # Wave 2 enter: read_queue -> (4, 0) [3 frames]
-        # Wave 2 observe after half sleep: Kibo accelerated, immediately (0, 4) + settle [4 frames]
-        queue_pairs = iter([(3, 0)] * 3 + [(1, 2)] + [(1, 3)] * 4 + [(4, 0)] * 3 + [(0, 4)] * 4)
+        # The next visit finds the forge idle. The second harvest meets the target with three slots busy.
+        queue_pairs = iter([(3, 0)] * 3 + [(1, 2)] + [(4, 0)] * 3 + [(0, 1)])
         current_pair = (0, 4)
 
         def next_idle(_frame: MatLike | None) -> int:
@@ -1050,11 +1057,8 @@ class ForgeAutomationTests(unittest.TestCase):
                 ),
             )
 
-        expected_half_sleeps = (1 + 2) * cand0.recipe.seconds * 0.5 + 4 * cand1.recipe.seconds * 0.5
-        full_unaccelerated = (1 + 2) * cand0.recipe.seconds + 4 * cand1.recipe.seconds
-        elapsed = self.tick - t0
-        self.assertGreaterEqual(elapsed, expected_half_sleeps)
-        self.assertLess(elapsed, full_unaccelerated)  # Kibo acceleration finishes right after half-duration sleep!
+        self.assertLess(self.tick - t0, cand0.recipe.seconds + cand1.recipe.seconds)
+        self.assertEqual(current_pair, (0, 1))
         self.assertEqual(self.box_clicks, [])  # Zero basket clicks inside the forge!
         self.assertEqual(result.status, ForgeStatus.COMPLETED)
         self.assertEqual(result.current_count, 2)
@@ -1204,7 +1208,8 @@ class TerminalEquipmentBackendTests(unittest.TestCase):
     def _forge_ui(self, counts: list[int]) -> None:
         """Replay the game boundaries while keeping the runner, progress writes and ledger real."""
         self.claim = self.enterContext(patch("src.home.forge.claim_home"))
-        self.scan = self.enterContext(patch.object(HomeInventory, "scan"))
+        self.scheduler_claim = self.enterContext(patch("src.home.scheduler.claim_home"))
+        self.scan = self.enterContext(patch.object(HomeInventory, "scan", return_value=Counter()))
         self.count = self.enterContext(patch.object(HomeInventory, "count_equipment", side_effect=counts))
         self.enter = self.enterContext(patch.object(ForgeRunner, "_enter_forge", return_value=True))
         self.leave = self.enterContext(patch.object(ForgeRunner, "_leave_forge"))
@@ -1221,24 +1226,19 @@ class TerminalEquipmentBackendTests(unittest.TestCase):
             state.order(Counter({bronze: 35}), kiln=False, followup=[Order(bronze, 35)])
             state.request_equipment(50016, 2)
         self._forge_ui([0, 1])
-        self.scan.side_effect = [Counter({bronze: 45}), Counter({bronze: 35})]
+        self.scan.side_effect = [Counter({bronze: 45}), Counter({bronze: 35}), Counter({bronze: 35})]
         self.claim.side_effect = lambda _task: self.assertTrue(self.store.read().stale)
         with patch.object(ForgePanel, "start_batch", return_value=1) as start:
             self.runner.run()
-        self.assertEqual(self.scan.call_args_list, [call({bronze}), call({bronze})])
+        self.assertEqual(self.scan.call_args_list, [call({bronze}), call({bronze}), call()])
         start.assert_called_once()
         self.assertEqual(start.call_args.args[1:], (FORGING_RECIPES["azure_thunder_guard_1"], 1, 4))
         state = self.store.read()
-        self.assertTrue(state.stale)
+        self.assertFalse(state.stale)
         self.assertEqual(state.delivery, {bronze: 35})
+        self.assertEqual(state.stock[bronze], 35)
         self.assertEqual(state.equip_requests[0].status, ForgeStatus.OUT_OF_MATERIALS.value)
         self.assertEqual(state.equip_requests[0].done, 1)
-        self.scan.side_effect = [Counter({bronze: 35})]
-        with patch("src.home.scheduler.claim_home"):
-            self.runner.advance()
-        self.scan.assert_called_with()
-        self.assertFalse(self.store.read().stale)
-        self.assertEqual(self.store.read().stock[bronze], 35)
 
     def test_interrupted_first_claim_invalidates_ordinary_inventory_without_scanning(self) -> None:
         with self.store.edit() as state:
@@ -1251,18 +1251,19 @@ class TerminalEquipmentBackendTests(unittest.TestCase):
         self.assertTrue(self.store.read().stale)
         self.scan.assert_not_called()
 
-    def test_smelt_below_credited_count_then_relaunch_credits_next_piece(self) -> None:
+    def test_smelt_and_reacquisition_recompute_net_progress_against_the_same_baseline(self) -> None:
         with self.store.edit() as state:
             state.equip_requests.append(EquipRequest(50016, 3, done=2, baseline=0, current=2, checked=True))
-        self._forge_ui([0, 1])
+        self._forge_ui([0, 1, 3])
         self.enter.side_effect = TaskDisabledException()
-        with self.assertRaises(TaskDisabledException):
-            self.runner.run()
-        req = self.store.read().equip_requests[0]
-        self.assertEqual((req.done, req.current, req.baseline), (2, 0, 0))
+        for count in (0, 1):
+            with self.assertRaises(TaskDisabledException):
+                TerminalRunner(self.task, self.store).run()
+            req = self.store.read().equip_requests[0]
+            self.assertEqual((req.done, req.current, req.baseline), (count, count, 0))
         TerminalRunner(self.task, self.store).run()
         self.assertFalse(self.store.read().equip_requests)
-        self.enter.assert_called_once()
+        self.assertEqual(self.enter.call_count, 2)
         self.scan.assert_not_called()
 
     def test_interrupted_start_is_saved_before_click_and_blocks_retries(self) -> None:
@@ -1293,7 +1294,7 @@ class TerminalEquipmentBackendTests(unittest.TestCase):
         self.claim.assert_called_once()
         self.assertEqual(self.store.read().equip_requests[0].in_flight, 2)
 
-    def test_resume_drains_occupied_slots_and_recounts_before_new_start(self) -> None:
+    def test_resume_recounts_before_starting_more_with_occupied_slots(self) -> None:
         with self.store.edit() as state:
             state.equip_requests.append(EquipRequest(50016, 1, baseline=0, checked=True, started=2))
         self._forge_ui([0, 1])
@@ -1301,8 +1302,7 @@ class TerminalEquipmentBackendTests(unittest.TestCase):
         with patch.object(ForgePanel, "start_batch") as start:
             self.runner.run()
         start.assert_not_called()
-        self.assertEqual(self.observe.call_args.kwargs["active_slots"], 2)
-        self.assertTrue(self.observe.call_args.kwargs["drain_all"])
+        self.observe.assert_called_once()
         self.assertEqual(self.claim.call_count, 2)
         self.assertFalse(self.store.read().equip_requests)
 
@@ -1499,7 +1499,7 @@ class TerminalEquipmentBackendTests(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     self.store.read()
 
-    def test_forge_runner_plus_n_baseline_locking_smelt_adjustment_and_terminal_resume(self) -> None:
+    def test_forge_runner_plus_n_baseline_survives_smelting_and_terminal_resume(self) -> None:
         bracelet = 50045
         target_obj = EQUIPMENT_TARGETS_BY_ID[bracelet]
         dummy = np.zeros((10, 10, 3), np.uint8)
@@ -1582,11 +1582,10 @@ class TerminalEquipmentBackendTests(unittest.TestCase):
         )
 
         # 2) Player smelts 4 old duplicates while paused (have drops 17 -> 13 < 15 + 2), then resumes!
-        #    Runner adjusts baseline = 13 - 2 = 11, keeps done=2 (still only 1 remaining, target=14),
-        #    forges 1 wave (+2 started -> cumulative started=6), recounts have=14 -> done=3 -> COMPLETED & removed!
+        #    Even 14 pieces are below the original baseline. Only 18 completes the request.
         with (
             patch("src.home.forge.claim_home"),
-            patch.object(HomeInventory, "count_equipment", side_effect=[13, 14]),
+            patch.object(HomeInventory, "count_equipment", side_effect=[13, 14, 18]),
             patch.object(ForgeRunner, "_enter_forge", return_value=True),
             patch.object(ForgeRunner, "_leave_forge"),
             patch.object(ForgeRunner, "_observe_wave_on_forge", return_value=(dummy, 2, 2)),
@@ -1597,9 +1596,9 @@ class TerminalEquipmentBackendTests(unittest.TestCase):
         ):
             runner.run()
 
-        resume_start.assert_called_once()
+        self.assertEqual(resume_start.call_count, 2)
         resumed_done = self.store.read()
-        self.assertEqual(resumed_done.equip_stock, {bracelet: 14})
+        self.assertEqual(resumed_done.equip_stock, {bracelet: 18})
         self.assertEqual(resumed_done.equip_requests, [])
 
         # 3) Resumed request where prior wave finished offline (baseline=15, quantity=2, done=0, observed have=17):
@@ -1640,7 +1639,6 @@ class TerminalEquipmentBackendTests(unittest.TestCase):
             additional: int | None = None,
             baseline: int | None = None,
             done: int = 0,
-            previous_count: int | None = None,
             on_progress: object = None,
         ) -> ForgeRunResult:
             self.assertIsNotNone(additional)
@@ -1720,7 +1718,6 @@ class TerminalEquipmentBackendTests(unittest.TestCase):
             additional: int | None = None,
             baseline: int | None = None,
             done: int = 0,
-            previous_count: int | None = None,
             on_progress: object = None,
         ) -> ForgeRunResult:
             assert additional is not None and callable(on_progress)

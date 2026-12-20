@@ -1,4 +1,25 @@
 {
+  "Allow battle plans to detect game sounds. Takes effect when the next fight starts.": {
+    "zh_CN": "允许战斗方案检测游戏音效，下次进入战斗时生效。",
+    "zh_TW": "允許戰鬥方案偵測遊戲音效，下次進入戰鬥時生效。",
+    "en_US": "Allow battle plans to detect game sounds. Takes effect when the next fight starts.",
+    "ja_JP": "戦闘プランでゲームの効果音を検出します。次の戦闘から有効になります。",
+    "ko_KR": "전투 계획에서 게임 효과음을 감지합니다. 다음 전투부터 적용됩니다."
+  },
+  "Sound Detection": {
+    "zh_CN": "声音检测",
+    "zh_TW": "聲音偵測",
+    "en_US": "Sound Detection",
+    "ja_JP": "音声検出",
+    "ko_KR": "소리 감지"
+  },
+  "Use Sound Detection": {
+    "zh_CN": "使用声音检测",
+    "zh_TW": "使用聲音偵測",
+    "en_US": "Use Sound Detection",
+    "ja_JP": "音声検出を使用する",
+    "ko_KR": "소리 감지 사용"
+  },
   "入战判定时血条色带需要横贯的比例百分比。数值越高，越能排除零散红色像素；55 为原设定。": {
     "zh_TW": "判定進入戰鬥時，血條色帶須橫跨的寬度百分比。數值越高，越能排除零散的紅色像素。原始設定為 55。",
     "ja_JP": "戦闘開始と判定するために必要なHPバーの横幅の割合（%）です。値を上げると、点在する赤いピクセルによる誤検出を減らせます。初期値は55です。"

@@ -49,6 +49,7 @@ class ChiyoTask(BaseGameTask):
         self.purchase_item = None
 
     def run(self):
+        ctx = vars(self).get("queue_context")
         self._reset_shop()
         self.bonuses = set()
         self.maxed_bonuses = set()
@@ -139,7 +140,9 @@ class ChiyoTask(BaseGameTask):
                 self.fighting = True
             if label in ("training", "travel", "deploy"):
                 self.fighting = False
-            self.click_relative(x / 800, y / 450)
+            accepted = self.click_relative(x / 800, y / 450)
+            if ctx and accepted is not False and label in ("buy", "upgrade", "pass_buy"):
+                ctx.pending_review = self.tr("源千代活动画面未能确认，已停止操作。")
             next_input = self.active_time() + (
                 2.05
                 if label in ("buy", "upgrade", "pass_buy", "event")
@@ -149,6 +152,10 @@ class ChiyoTask(BaseGameTask):
                 if label == "encounter_text"
                 else 0.44
             )
+
+    def _confirm_payment(self):
+        if ctx := vars(self).get("queue_context"):
+            ctx.pending_review = ""
 
     def _step(self, frame):
         view = cv2.resize(frame, (800, 450), interpolation=cv2.INTER_AREA)
@@ -164,6 +171,7 @@ class ChiyoTask(BaseGameTask):
             if not ui.hunt_marker(view) or self._numbers(frame, (343, 11, 468, 32)) != [before - price]:
                 return None
             self.hunt_offer = None
+            self._confirm_payment()
         if ui.guild(view):
             if self._stable(("guild", ui.hunt_details(view)), 0.85):
                 return self._guild(frame, view)
@@ -559,6 +567,7 @@ class ChiyoTask(BaseGameTask):
                 return None
             if balance[0] == self.upgrade[1] - self.upgrade[2]:
                 self.upgrade = None
+                self._confirm_payment()
             elif panel[0] != self.upgrade[0] or balance[0] != self.upgrade[1]:
                 return None
         if panel:
@@ -655,6 +664,7 @@ class ChiyoTask(BaseGameTask):
                     if point[1] > 300:
                         self.pages.add("dessert")
                 self.purchase = None
+                self._confirm_payment()
                 self.purchase_item = None
                 # 扣款与货架刷新可能不在同一帧，不能用结算帧继续购买。
                 return None

@@ -315,7 +315,13 @@ class ClaimDailyTask(BaseGameTask):
                 if frame is None or self.is_loading_screen(frame):
                     idle = None
                     continue
-                if self.handle_claim_popup(frame):
+                # 游记任务一键领取后，周经验已满时会先弹出确认框。
+                if confirm := self.find_one(
+                    FeatureList.confirm_button_2, box=self.box_of_screen(0.565, 0.58, 0.61, 0.65), frame=frame
+                ):
+                    idle = None
+                    self.click(confirm)
+                elif self.handle_claim_popup(frame):
                     idle = None
                 elif self.find_one(FeatureList.big_month_card_levelup_popup, frame=frame):
                     idle = None

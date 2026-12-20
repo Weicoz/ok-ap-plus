@@ -13,8 +13,10 @@ from tempfile import TemporaryDirectory
 from unittest.mock import patch
 from zipfile import ZipFile, ZipInfo
 
+import numpy as np
 from PIL import Image
 
+from src.audio.matching import _BINS, _HOP, _WINDOW, SAMPLE_RATE, AudioTemplate
 from src.combat import registry
 from src.core.user_data import COMBAT_DIR
 from src.data.game_map import map_catalog
@@ -82,6 +84,54 @@ class WorkshopCoreTest(unittest.TestCase):
         self.assertFalse(Path("executed").exists())
         with registry.load_plan(row["directory"]) as meta:
             self.assertEqual(meta["read"](), 1)
+
+    def test_combat_fingerprints_follow_package_install_update_and_rollback(self):
+        (self.folder / "meta.py").write_text(
+            META + "\nfrom src.audio.matching import AudioTemplate\n"
+            "\ndef read_cue():\n"
+            "    return AudioTemplate.from_fingerprint(Path(__file__).with_name('audio') / 'cue.npz').name\n"
+            "\nMETA['read_cue'] = read_cue\n",
+            encoding="utf-8",
+        )
+        assets = self.folder / "audio"
+        assets.mkdir()
+        cue = assets / "cue.npz"
+        samples = np.sin(np.arange(SAMPLE_RATE // 10, dtype=np.float32) * (2 * np.pi * 900 / SAMPLE_RATE))
+        spectrum = AudioTemplate.from_samples("cue", samples, SAMPLE_RATE).spectrum
+
+        def write_cue(name):
+            np.savez_compressed(
+                cue,
+                version=1,
+                name=name,
+                spectrum=spectrum,
+                threshold=0.85,
+                cooldown=0.25,
+                match_sample_rate=SAMPLE_RATE,
+                window_samples=_WINDOW,
+                hop_samples=_HOP,
+                bins=(_BINS.start, _BINS.stop),
+            )
+
+        write_cue("chiyo_charge_2")
+        data, release = self.release(1)
+        self.assertEqual(package.read_package(data)[1]["audio/cue.npz"], cue.read_bytes())
+        row = installer.install(data, release)
+        installed = row["path"] / "audio/cue.npz"
+        self.assertEqual(installed.read_bytes(), cue.read_bytes())
+        with registry.load_plan(row["directory"]) as meta:
+            self.assertEqual(meta["read_cue"](), "chiyo_charge_2")
+
+        write_cue("chiyo_normal_finisher")
+        installer.install(*self.release(2))
+        with registry.load_plan(row["directory"]) as meta:
+            self.assertEqual(meta["read_cue"](), "chiyo_normal_finisher")
+
+        installer.rollback(row["id"])
+        with registry.load_plan(row["directory"]) as meta:
+            self.assertEqual(meta["read_cue"](), "chiyo_charge_2")
+        installer.uninstall(row["id"])
+        self.assertFalse(installed.exists())
 
     def test_legacy_approval_is_ignored_and_dropped_on_update(self):
         row = installer.install(*self.release(1))

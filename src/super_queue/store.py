@@ -37,7 +37,7 @@ class TimingStore:
 
     def __init__(self, plan: Plan):
         self.keys = {m.id: _timing_key(plan, m) for m in plan.members if m.enabled and (m.schedule or m.cooldown)}
-        self.records = {}
+        self.records: dict[str, dict] = {}
         if self.keys and QUEUE_TIMING_FILE.exists():
             self.records = json.loads(QUEUE_TIMING_FILE.read_bytes())
 
@@ -45,17 +45,19 @@ class TimingStore:
         return {uid: History(**self.records[key]) for uid, key in self.keys.items() if key in self.records}
 
     def save(self, history: dict[str, History]):
-        changed = False
+        updates = {}
         for uid, key in self.keys.items():
             h = history[uid]
             if h.last_slot < 0 and h.start is None:
                 continue
             times = {"last_slot": h.last_slot, "start": h.start, "end": h.end}
             if self.records.get(key) != times:
-                self.records[key] = times
-                changed = True
-        if changed:
-            atomic_write(QUEUE_TIMING_FILE, json.dumps(self.records, separators=(",", ":")).encode())
+                updates[key] = times
+        if updates:
+            # 写入失败时保留旧缓存，否则下一次保存会误认为已落盘。
+            records = self.records | updates
+            atomic_write(QUEUE_TIMING_FILE, json.dumps(records, separators=(",", ":")).encode())
+            self.records = records
 
 
 def save_plan(name, plan, path=QUEUE_PLANS_FILE, *, overwrite=False):

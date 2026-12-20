@@ -99,6 +99,7 @@ class ForgeRunResult:
     active_recipe_key: str | None = None
     active_recipe: ForgingRecipe | None = None
     status: ForgeStatus = ForgeStatus.IN_PROGRESS
+    locked_recipes: tuple[str, ...] = ()
 
 
 class ForgePanel:
@@ -426,7 +427,7 @@ class ForgePanel:
         requested: int,
         free_slots: int,
     ) -> int:
-        """Configure batch size (``MAX`` or ``MIN`` + ``+``), then verify the exact queue decrement."""
+        """Verify the requested preview and return the stable number of newly occupied slots."""
         if requested <= 0:
             raise ValueError("Requested forge batch size must be positive")
         if not 1 <= free_slots <= QUEUE_CAPACITY:
@@ -446,7 +447,6 @@ class ForgePanel:
         if self.count_idle_slots(ready_frame) != free_slots:
             raise HomeReadError("Forge queue changed before Start")
 
-        expected_idle = free_slots - actual
         if self.before_start is not None:
             self.before_start(actual)
         try:
@@ -472,8 +472,8 @@ class ForgePanel:
                     streak = streak + 1 if previous == state else 1
                     previous = state
                     changed |= idle != free_slots
-                    if streak >= self.SETTLE_FRAMES and idle == expected_idle:
-                        return actual
+                    if streak >= self.SETTLE_FRAMES and idle < free_slots:
+                        return free_slots - idle
                     if changed or streak < self.SETTLE_FRAMES or self.task.active_time() < retry_at:
                         self.task.sleep(self.SETTLE_INTERVAL)
                         continue
@@ -545,60 +545,15 @@ class ForgeRunner:
         if not self.task.ui_ensure(page_home):
             raise HomeReadError("Could not leave forge")
 
-    def _observe_wave_on_forge(
-        self,
-        panel: ForgePanel,
-        *,
-        started_at: float,
-        active_slots: int,
-        recipe_seconds: int,
-        drain_all: bool,
-    ) -> tuple[MatLike, int, int]:
-        """Sleep half the estimated duration, then observe slots read-only until ready (never clicking baskets)."""
-        slots = max(1, min(QUEUE_CAPACITY, active_slots))
-        half_due = started_at + max(1.0, slots * recipe_seconds * 0.5)
-        initial_delay = max(0.0, half_due - self.task.active_time())
-        if initial_delay > 0:
-            for _ in self.task.loop(initial_delay, yield_frame=False, raise_if_time_out=False):
-                left = half_due - self.task.active_time()
-                if left <= 0:
-                    break
-                self.task.sleep(min(left, self.WAIT_POLL_INTERVAL))
-
-        timeout = float(slots * max(recipe_seconds, 60) + 90)
-        off_building_since: float | None = None
-        for frame in self.task.loop(timeout, raise_if_time_out=False):
-            if frame is None:
+    def _observe_wave_on_forge(self, panel: ForgePanel, *, recipe_seconds: int) -> None:
+        """Return to the backpack on the first claimable piece or a bounded recheck."""
+        for frame in self.task.loop(min(120, max(10, recipe_seconds)), raise_if_time_out=False):
+            if frame is None or not panel.on_building(frame):
                 continue
-            if not panel.on_building(frame):
-                now = self.task.active_time()
-                if off_building_since is None:
-                    off_building_since = now
-                elif now - off_building_since > 6.0:
-                    raise HomeReadError("Left the forge screen while observing batch completion")
-                self.task.sleep(0.20)
-                continue
-            off_building_since = None
-
             idle = panel.count_idle_slots(frame)
-            baskets = panel.count_claim_baskets(frame)
-            if idle is None or baskets is None or idle + baskets > QUEUE_CAPACITY:
-                self.task.sleep(0.15)
-                continue
-
-            ready = (baskets >= 1 and idle + baskets >= QUEUE_CAPACITY) if drain_all else (baskets >= 1)
-            if ready:
-                return panel.read_queue(
-                    "completed forge baskets",
-                    accept=(
-                        (lambda _f, i, b: b >= 1 and i + b >= QUEUE_CAPACITY)
-                        if drain_all
-                        else (lambda _f, _i, b: b >= 1)
-                    ),
-                )
+            if panel.count_claim_baskets(frame) or idle == QUEUE_CAPACITY:
+                return
             self.task.sleep(self.WAIT_POLL_INTERVAL)
-
-        raise HomeReadError("Timed out waiting for forged equipment to finish")
 
     def _select_and_start_wave(
         self,
@@ -627,10 +582,12 @@ class ForgeRunner:
                 continue
             except ForgeRecipeLockedError as exc:
                 self.task.log_info(f"{HomeBuilding.FORGE} [{candidate.recipe_key}]: {exc}")
+                result.locked_recipes = tuple(dict.fromkeys((*result.locked_recipes, candidate.recipe_key)))
                 saw_locked = True
                 continue
             except RecipeNotFoundError as exc:
                 self.task.log_warning(f"{HomeBuilding.FORGE} [{candidate.recipe_key}]: {exc}")
+                result.locked_recipes = tuple(dict.fromkeys((*result.locked_recipes, candidate.recipe_key)))
                 continue
             return actual, None
 
@@ -648,7 +605,6 @@ class ForgeRunner:
         additional: int | None = None,
         baseline: int | None = None,
         done: int = 0,
-        previous_count: int | None = None,
         on_progress: Callable[[ForgeRunResult], None] | None = None,
     ) -> ForgeRunResult:
         """Forge waves of ``target_equip`` until meeting ``target_count`` or ``+additional`` above ``baseline``."""
@@ -685,25 +641,14 @@ class ForgeRunner:
             on_progress(result)
 
         def reconcile_count(observed: int) -> bool:
-            nonlocal cur_baseline, cur_done, previous_count
             result.current_count = observed
             result.checked = True
-            if additional is None:
-                return observed >= result.target
-            if cur_baseline is None:
-                cur_baseline = observed
-                cur_done = 0
-            else:
-                # Smelting can leave fewer pieces than were already credited. The last
-                # observation, not a non-negative baseline, is the next delta's origin.
-                prior = previous_count if previous_count is not None else cur_baseline + cur_done
-                cur_done = min(additional, cur_done + max(0, observed - prior))
-                cur_baseline = min(cur_baseline, max(0, observed - cur_done))
-            previous_count = observed
-            result.baseline = cur_baseline
-            result.done = cur_done
-            result.target = observed + additional - cur_done
-            return cur_done >= additional
+            if additional is not None:
+                if result.baseline is None:
+                    result.baseline = observed
+                result.target = result.baseline + additional
+                result.done = min(additional, max(0, observed - result.baseline))
+            return observed >= result.target
 
         def before_start(quantity: int) -> None:
             result.in_flight = quantity
@@ -720,7 +665,7 @@ class ForgeRunner:
             for opt in slot.options
             if opt.item.item_type == 3 and self.reserved.get(opt.item.item_id, 0) > 0
         }
-        resuming = cur_baseline is not None
+        require_idle = cur_baseline is not None
 
         try:
             claim_home(self.task)
@@ -752,21 +697,15 @@ class ForgeRunner:
                 frame, free_slots, baskets = panel.read_queue("forge queue")
                 prior_busy = max(0, QUEUE_CAPACITY - free_slots - baskets)
 
-                if free_slots <= 0 or (resuming and free_slots < QUEUE_CAPACITY):
+                if free_slots <= 0 or (require_idle and free_slots < QUEUE_CAPACITY):
                     if busy_waits >= QUEUE_CAPACITY:
                         result.status = ForgeStatus.BUSY
                         if on_progress is not None:
                             on_progress(result)
                         return result
                     busy_waits += 1
-                    if prior_busy and (resuming or baskets <= 0):
-                        self._observe_wave_on_forge(
-                            panel,
-                            started_at=self.task.active_time(),
-                            active_slots=prior_busy if resuming else 1,
-                            recipe_seconds=primary.recipe.seconds,
-                            drain_all=resuming,
-                        )
+                    if prior_busy and not baskets:
+                        self._observe_wave_on_forge(panel, recipe_seconds=primary.recipe.seconds)
                     self._leave_forge(panel)
                     claim_home(self.task)
                     have = inventory.count_equipment(target_equip)
@@ -779,7 +718,6 @@ class ForgeRunner:
                     continue
 
                 busy_waits = 0
-                resuming = False
                 actual, terminal = self._select_and_start_wave(panel, frame, target_equip, free_slots, result)
                 if terminal is not None:
                     self._leave_forge(panel)
@@ -788,7 +726,9 @@ class ForgeRunner:
                         on_progress(result)
                     return result
 
-                wave_started = self.task.active_time()
+                # An early harvest can leave other slots busy. Recount first and
+                # require an idle queue before starting another wave for this request.
+                require_idle = True
                 result.status = ForgeStatus.IN_PROGRESS
                 result.started += actual
                 result.in_flight = actual
@@ -803,13 +743,7 @@ class ForgeRunner:
                     f"for {target_equip.item.name} (have {result.current_count}/{result.target}, "
                     f"started {result.started})"
                 )
-                self._observe_wave_on_forge(
-                    panel,
-                    started_at=wave_started,
-                    active_slots=prior_busy + actual,
-                    recipe_seconds=recipe_seconds,
-                    drain_all=True,
-                )
+                self._observe_wave_on_forge(panel, recipe_seconds=recipe_seconds)
                 self._leave_forge(panel)
                 claim_home(self.task)
                 result.in_flight = 0
@@ -837,7 +771,7 @@ class ForgeRunner:
                 on_progress(result)
             return result
 
-        result.status = ForgeStatus.COMPLETED
+        result.status = ForgeStatus.COMPLETED if goal_met else ForgeStatus.BUSY
         if on_progress is not None:
             on_progress(result)
         return result

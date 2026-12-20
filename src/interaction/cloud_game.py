@@ -10,7 +10,6 @@ from ok.device.capture import BaseCaptureMethod
 from ok.device.interaction import BaseInteraction
 
 from src.interaction.key_mapping import key_fields, key_mapping, normalize_key
-from src.interaction.mouse import IDLE_CURSOR_RESTORE_DELAY, idle_cursor_pos
 
 
 class CloudCapture(BaseCaptureMethod):
@@ -46,7 +45,6 @@ class CloudCapture(BaseCaptureMethod):
 
 
 _MODIFIERS = {"Alt": 1, "Control": 2, "Shift": 8}
-_CLOUD_IDLE_POS = idle_cursor_pos(1920, 1080) or (1912, 1072)
 # Chromium CDP normalizes wheelDelta to ±120 and Welink SDK clamps every mousewheel
 # event to a single ±120 notch (~26.5ms/tick sequentially when minimized).
 CLOUD_WHEEL_TICK_BUDGET = 0.04
@@ -80,7 +78,6 @@ class CloudInteraction(BaseInteraction):
         self._releasing_buttons = set()
         self.position = (960, 540)
         self._position_synced = False
-        self._park_after_release = False
 
     @property
     def background_route_hwnd(self):
@@ -206,32 +203,6 @@ class CloudInteraction(BaseInteraction):
         self.position = fields["x"], fields["y"]
         self._position_synced = True
 
-    def park_cursor(self, *, delay=IDLE_CURSOR_RESTORE_DELAY):
-        with self.lock:
-            if self.buttons:
-                return
-            if self.position == _CLOUD_IDLE_POS:
-                return
-            if delay > 0:
-                time.sleep(delay)
-            if self.buttons or self.capture is None or not self.capture.connected():
-                return
-            x, y = _CLOUD_IDLE_POS
-            try:
-                delivered = self.capture.session.call(
-                    "mouse",
-                    type="mouseMoved",
-                    x=x,
-                    y=y,
-                    buttons=0,
-                    modifiers=self._modifiers(self.keys),
-                )
-            except Exception:
-                return
-            if delivered:
-                self.position = _CLOUD_IDLE_POS
-                self._position_synced = True
-
     def move(self, x, y):
         with self.lock:
             self._mouse("mouseMoved", x, y, next(iter(self.buttons - self._releasing_buttons), None))
@@ -242,18 +213,9 @@ class CloudInteraction(BaseInteraction):
                 self.mouse_up(key=key)
             # Combat clicks without coordinates act along the current view. Moving
             # to the center first would undo the preceding target-search camera turn.
-            position = x >= 0 and y >= 0
-            if position and (x, y) != self.position:
+            if x >= 0 and y >= 0 and (x, y) != self.position:
                 self.move(x, y)
-            if position:
-                self._park_after_release = True
-            try:
-                self._mouse("mousePressed", *self.position, key, clickCount=1)
-            except BaseException:
-                if not self.buttons and self._park_after_release:
-                    self._park_after_release = False
-                    self.park_cursor()
-                raise
+            self._mouse("mousePressed", *self.position, key, clickCount=1)
 
     def mouse_up(self, name=None, key="left"):
         with self.lock:
@@ -261,9 +223,6 @@ class CloudInteraction(BaseInteraction):
                 self._releasing_buttons.add(key)
                 self._mouse("mouseReleased", *self.position, key, clickCount=1)
                 self._releasing_buttons.remove(key)
-            if not self.buttons and self._park_after_release:
-                self._park_after_release = False
-                self.park_cursor()
 
     def click(self, x=-1, y=-1, move_back=False, name=None, move=True, down_time=0.02, key="left"):
         with self.lock:
@@ -406,7 +365,6 @@ class CloudInteraction(BaseInteraction):
         self.buttons.clear()
         self._releasing_buttons.clear()
         self._position_synced = False
-        self._park_after_release = False
 
     def on_destroy(self):
         with self.lock:

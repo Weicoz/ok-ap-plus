@@ -68,7 +68,15 @@ from shiboken6 import isValid
 
 from src.data.home_buildings import ITEM_DIR
 from src.data.home_forging import EQUIPMENT_TARGETS_BY_ID, forging_recipe_label
-from src.data.home_orders import BACKPACK_ITEMS, FOOD_PRIORITIES, TERMINAL_RECIPES, item_rarity, item_tab, output_ids
+from src.data.home_orders import (
+    BACKPACK_ITEMS,
+    FOOD_PRIORITIES,
+    PARTICLE_IDS,
+    TERMINAL_RECIPES,
+    item_rarity,
+    item_tab,
+    output_ids,
+)
 
 KEY = Qt.ItemDataRole.UserRole
 CARD_DATA = KEY + 1
@@ -208,7 +216,30 @@ def _path_icon(path: Path) -> QIcon:
     return QIcon(str(path))
 
 
+@lru_cache(maxsize=1)
+def _generic_particle_icon() -> QIcon:
+    image = QImage(str(BACKPACK_ITEMS[min(PARTICLE_IDS)].icon)).convertToFormat(QImage.Format.Format_ARGB32)
+    if image.isNull():
+        return QIcon()
+    for y in range(image.height()):
+        for x in range(image.width()):
+            color = image.pixelColor(x, y)
+            if not color.alpha():
+                continue
+            tone = min(255, round(max(color.red(), color.green(), color.blue()) * 0.72 + 72))
+            image.setPixelColor(x, y, QColor(tone, tone, tone, color.alpha()))
+    return QIcon(QPixmap.fromImage(image))
+
+
+def forging_recipe_icon(icon_name: str | None) -> QIcon:
+    if not icon_name:
+        return QIcon()
+    return _path_icon(ITEM_DIR / icon_name)
+
+
 def item_icon(key: int) -> QIcon:
+    if key == -1:
+        return _generic_particle_icon()
     return _path_icon(icon_path(key))
 
 

@@ -268,11 +268,14 @@ class SeedShopTask(BaseGameTask):
         raise WaitFailedException(self.tr("无法核对商品或最大数量，已停止购买。"))
 
     def _checkout(self, cart):
+        ctx = vars(self).get("queue_context")
         submitted = False
         receipt_only = False
         retry_at = 0.0
         for frame, now, blocked in self._batch_frames(15):
             if submitted and frame is not None and self._ui_page_appear_in_frame(page_claim_popup, frame):
+                if ctx:
+                    ctx.pending_review = ""
                 self.info_set(self.tr("已购买种子"), ", ".join(self.tr(name) for name, _ in cart.values()))
                 return
             if receipt_only:
@@ -290,6 +293,8 @@ class SeedShopTask(BaseGameTask):
             if now >= retry_at:
                 if self.click(self._buy_button(frame)) is not False:
                     submitted = True
+                    if ctx:
+                        ctx.pending_review = self.tr("已点击购买但未确认到账，请检查背包后再运行。")
                 retry_at = self.active_time() + 2
         if not submitted:
             raise WaitFailedException(self.tr("结算前商品或数量发生变化，已取消付款。"))

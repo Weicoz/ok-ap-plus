@@ -288,7 +288,8 @@ class MemberDialog(Dialog):
                 self.hint.setText(self.tr("没有可用目标，请检查配置。"))
         elif kind == "task":
             task = registered(self.page.executor)[key]
-            self.options.setPlaceholderText(json.dumps(task.default_config, ensure_ascii=False, default=str))
+            defaults = {**task.default_config, **getattr(task, "queue_config_overrides", {})}
+            self.options.setPlaceholderText(json.dumps(defaults, ensure_ascii=False, default=str))
             self.hint.setText(self.tr("只写需要覆盖的参数。"))
             self.hint.setToolTip(self.options.placeholderText())
 

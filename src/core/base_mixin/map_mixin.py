@@ -16,8 +16,16 @@ from src.image.button_detector import ButtonThresholds
 from src.image.map_location import MapView, PlayerPosition, locate_map_view, locate_player, player_arrow
 from src.image.stability import hamming_distance, perceptual_hash
 from src.interaction.child_session import is_child_session_interaction, is_child_session_window
-from src.interaction.key import release_held_input
-from src.interaction.mouse import active_and_send_mouse_delta, click_down, click_up, smooth_drag
+from src.interaction.game_interaction import GameInteraction
+from src.interaction.key import InputReleaseError, release_held_input
+from src.interaction.mouse import (
+    InputFocusError,
+    active_and_send_mouse_delta,
+    click_down,
+    click_up,
+    require_foreground,
+    smooth_drag,
+)
 
 
 class MapUnavailableError(RuntimeError):
@@ -52,6 +60,7 @@ PAN_STARTS = ((0.405, 0.42), (0.555, 0.56), (0.565, 0.41))
 PAN_MIN_MOTION = 8 / 1080  # Fraction of the frame height.
 PAN_IDLE_SECONDS = 18
 PAN_TOTAL_SECONDS = 90
+MAX_MAP_FOCUS_RECOVERIES = 2
 HOME_SIGNS = {70103: "ranch", 70104: "house", 70105: "garden", 70106: "square"}
 # World-map badges in the supported client. Prefer the actual label; always verify the resulting atlas.
 WORLD_BADGES = {100000: (0.47, 0.47), 101000: (0.585, 0.67), 200000: (0.418, 0.70)}
@@ -187,14 +196,15 @@ class MapMixin(TaskMixinBase):
         previous = None
         started = self.active_time()
         pan_count = 0
+        recoveries = 0
         before_pan = None
         zoomed = None
         for frame in self.loop(time_out=12, raise_if_time_out=False):
-            if frame is None:
+            if frame is None or self.is_loading_screen(frame):
                 previous = None
                 continue
             view = locate_map_view(frame, area)
-            pose = locate_player(frame, view, recentered=pan_count == 0) if view else None
+            pose = locate_player(frame, view, recentered=not (pan_count or recoveries)) if view else None
             if (
                 pose
                 and previous
@@ -219,7 +229,17 @@ class MapMixin(TaskMixinBase):
                 unchanged = before_pan is not None and hamming_distance(before_pan, current) <= 5
                 if pan_count == 0 or (unchanged and pan_count < len(PAN_STARTS)):
                     h, w = frame.shape[:2]
-                    self._pan_map(w, h, 0.16 * w, -0.12 * h, origin=PAN_STARTS[pan_count])
+                    try:
+                        self._pan_map(w, h, 0.16 * w, -0.12 * h, origin=PAN_STARTS[pan_count])
+                    except InputFocusError as exc:
+                        if recoveries >= MAX_MAP_FOCUS_RECOVERIES:
+                            raise
+                        self.recover_input_focus(exc, lambda fresh: locate_map_view(fresh, area) is not None)
+                        recoveries += 1
+                        # 半次拖动也可能改变地图中心，旧位置与图像指纹都已失效。
+                        previous = before_pan = zoomed = None
+                        pan_count = 0
+                        continue
                     before_pan = current
                     pan_count += 1
                 else:
@@ -352,7 +372,9 @@ class MapMixin(TaskMixinBase):
             self.sleep(0.5)
             return
         hwnd = self.hwnd.hwnd
-        if not active_and_send_mouse_delta(hwnd, only_activate=True):
+        if isinstance(interaction, GameInteraction):
+            require_foreground(hwnd, activate=True)
+        elif not active_and_send_mouse_delta(hwnd, only_activate=True):
             raise MapUnavailableError("Could not focus the game to pan its map")
         self.move(*start)
         self.sleep(0.15)
@@ -362,11 +384,18 @@ class MapMixin(TaskMixinBase):
             smooth_drag(hwnd, start, end, duration=0.45)
             self.sleep(0.15)
         finally:
-            click_up(hwnd)
+            # 原生拖动绕过 GameInteraction 的持键表，无法由宿主事后补松。
+            try:
+                released = click_up(hwnd)
+            except Exception as exc:
+                raise InputReleaseError("Could not release map drag") from exc
+            if released is False:
+                raise InputReleaseError("Map drag release was refused")
         self.sleep(0.5)
 
     def _reveal_waypoint(self, area, point):
         previous = None
+        recoveries = 0
         pan_index = 0
         zoom_attempts = 0
         best_gap = math.inf
@@ -375,7 +404,7 @@ class MapMixin(TaskMixinBase):
         for frame in self.loop(time_out=PAN_TOTAL_SECONDS, raise_if_time_out=False):
             now = self.active_time()
             idle = now - last_progress >= PAN_IDLE_SECONDS
-            if frame is None or (view := locate_map_view(frame, area)) is None:
+            if frame is None or self.is_loading_screen(frame) or (view := locate_map_view(frame, area)) is None:
                 if idle:
                     break
                 continue
@@ -405,13 +434,21 @@ class MapMixin(TaskMixinBase):
             else:
                 pan_index = zoom_attempts = 0
             previous = view
-            if pan_index == len(PAN_STARTS):
-                zoom_attempts += 1
-                self.click_relative(0.393, 0.933, after_sleep=0.45)
-            else:
-                dx = max(-0.33 * w, min(0.33 * w, w / 2 - x))
-                dy = max(-0.30 * h, min(0.30 * h, h / 2 - y))
-                self._pan_map(w, h, dx, dy, origin=PAN_STARTS[pan_index])
+            try:
+                if pan_index == len(PAN_STARTS):
+                    zoom_attempts += 1
+                    self.click_relative(0.393, 0.933, after_sleep=0.45)
+                else:
+                    dx = max(-0.33 * w, min(0.33 * w, w / 2 - x))
+                    dy = max(-0.30 * h, min(0.30 * h, h / 2 - y))
+                    self._pan_map(w, h, dx, dy, origin=PAN_STARTS[pan_index])
+            except InputFocusError as exc:
+                # _pan_map 已松开左键。保留总时限和进展要求，下一帧重新投影目标。
+                if recoveries >= MAX_MAP_FOCUS_RECOVERIES:
+                    raise
+                self.recover_input_focus(exc, lambda fresh: locate_map_view(fresh, area) is not None)
+                recoveries += 1
+                previous = None
         else:
             reason = f"reached the {PAN_TOTAL_SECONDS}s pan limit"
         raise MapUnavailableError(f"Waypoint {point.id} could not be brought into the visible map ({reason})")

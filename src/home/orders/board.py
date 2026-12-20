@@ -23,6 +23,7 @@ class BoardScan:
 class OrderBoard:
     def __init__(self, task):
         self.task = task
+        self.submission_started = False
 
     def _count(self, frame):
         (text,) = recognize(self.task, [frame[95:124, 1256:1330]])
@@ -46,6 +47,8 @@ class OrderBoard:
 
     def _submit(self, card, remaining, pending):
         """同一行可能共享材料。每次交单都在新帧核对数量、原卡和预留。"""
+        # 预留交付由整批的账本回执核对。普通订单按卡片核对。
+        ctx = vars(self.task).get("queue_context") if pending is None else None
         submitted = False
         changed = False
         retry_at = 0.0
@@ -60,6 +63,8 @@ class OrderBoard:
             frame = reference_frame(current)
             count = self._count(frame)
             if submitted and count == remaining - 1:
+                if ctx:
+                    ctx.pending_review = ""
                 return True, order, []
             if count is None:
                 continue
@@ -105,8 +110,13 @@ class OrderBoard:
                 order = fresh
             if original_icon is None:
                 original_icon = icon.copy()
-            self.task.click(*target.button, after_sleep=0.8)
-            submitted = True
+            # 在调用输入后端之前标记。异常可能发生在实际点击之后。
+            self.submission_started = True
+            if self.task.click(*target.button) is not False:
+                submitted = True
+                if ctx:
+                    ctx.pending_review = self.task.tr("订单未全部确认交付，请核对看板和终端预留。")
+            self.task.sleep(0.8)
             retry_at = self.task.active_time() + 0.6
         raise HomeReadError(f"Could not confirm order count (expected {remaining - 1})")
 
@@ -162,6 +172,7 @@ class OrderBoard:
         on_submit: Callable[[int], None] | None = None,
     ) -> BoardScan:
         """On a return visit, only submit freshly identified cards still in the plan."""
+        self.submission_started = False
         pending = list(planned) if planned is not None else None
         if pending == []:
             return BoardScan([], 0)

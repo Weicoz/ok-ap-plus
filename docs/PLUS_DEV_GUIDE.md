@@ -97,3 +97,21 @@ uv run --locked python -m unittest discover -s tests -p test_sync_upstream.py
 # 运行全量单元测试（避免使用 python -m ok.test.RunTests）
 uv run --locked python -m unittest discover -s tests
 ```
+
+## 五、日常任务结构化脱敏执行台账（plus 扩展）
+
+- **落位**：脱敏真源在 `src/plus/redaction.py`，执行台账在 `src/plus/daily_run_log.py`；
+  `src/tasks/daily/daily_task_runner.py` 仅做最小挂接，不改变既有 `final_summary`、
+  `failure_details`、退出码、异常传播与 MCP `status.json`/文本日志格式。
+- **路径与开关**：默认写入 `logs/okap_daily_runs.jsonl`，可用环境变量 `OKAP_RUNS_LOG`
+  覆盖路径、`OKAP_RUN_ID` 覆盖运行标识；由 ok-script MCP 驱动时自动识别
+  `logs/mcp/<run_id>/run.log` 作为关联日志。
+- **记录类型**：每个子任务一条 `subtask`（任务名、`started_at`、`duration_ms`、状态/
+  退出码、`error_code`、`error_summary`），每次失败/超时/异常一条 `failure`
+  （`failed_task`、错误码、摘要、`run_id`、`log_locator`），每轮一条 `round` 汇总，
+  每次运行一条 `run` 汇总；字段对齐 `ap-ops-engine` 的 `runs.jsonl` 最小 Schema。
+- **脱敏与容错**：写入前统一脱敏 UID、手机号、邮箱、宿主机用户路径、Token/凭据/密钥、
+  私网 IP 等，账号仅保留不可逆短指纹；超 5MB 轻量轮转至 `.1`。写盘或构建记录失败仅向
+  stderr 输出脱敏告警，绝不抛出、吞错或改变任务成败判定；失败检测保持原 Fail-Closed
+  语义与异常向外传播。
+- **验证**：`uv run --locked python -m unittest discover -s tests -p test_daily_run_log.py`。

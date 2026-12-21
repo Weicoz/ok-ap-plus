@@ -123,9 +123,20 @@ uv run --locked python -m unittest discover -s tests
   语义保持不变；`_ui_execute_action` 透传并告警输入后端返回 `False` 的动作。
 - 新增 `UIMixin._handle_transient_overlay` 钩子，由 `src/patches/transient_overlay_patch.py`
   挂接 `src/plus/ui_overlays.py`：仅在页面拓扑未命中时，按严格模板确认后关闭家园升级弹窗
-  （点空白安全区）或收获结果页关闭叉（复用带亮度门槛的唯一关闭叉校验，遮罩下层暗叉不点）；
-  存在 `on_unknown` 回调时保持其优先级，单次导航最多触发 4 次真实弹窗点击，超限或未知画面
-  不点击并继续按原超时/未知页失败；被节流或检测期间的停止/完成控制信号原样传播。
+  （点空白安全区）、元素微粒存储上限已满警告框或收获结果页关闭叉（复用带亮度门槛的唯一关闭叉
+  校验，遮罩下层暗叉不点）；存在 `on_unknown` 回调时保持其优先级，单次导航最多触发 4 次真实
+  弹窗点击，超限或未知画面不点击并继续按原超时/未知页失败；被节流或检测期间的停止/完成控制
+  信号原样传播。
+- 元素微粒上限警告框采用模板 + OCR 双重约束：先命中 `element_particle_cap_warning` 正文模板
+  （来自 `ok_templates/element_particle_cap_alert.png`，左下角 UID/延迟已遮挡，模板导出到
+  `assets/templates/`），再以 OCR 确认 `取消`/`确认` 两个按钮唯一、同一行且位于正文下方；
+  仅点击左侧 `取消`，绝不点击 `确认`。语义依据：`确认` 表示“仍要领取”，会提交领取结算；
+  `取消` 只放弃本次领取，不消耗任何货币/道具。模板或 OCR 任一不满足、按钮不存在/不唯一或
+  同一弹窗尝试达到 3 次上限时一律不点击（Fail-Closed），不会回退点击其他算子。
+- `UIMixin.ui_goto` 的未知页错误与超时诊断追加 `overlay_hit`/`overlay_reason` 两个脱敏字段
+  （最近命中的弹窗算子与原因，如 `element_particle_cap_template`/`missing_cancel_label`、
+  `attempt_limit`），到达目标页后清空弹窗重试计数与诊断；回归测试覆盖真实截图正例、
+  全部现有整图反例、同按钮无警告正文与有正文缺按钮的反例。
 - `SeedShopTask._switch_home` 对确认点击统一按 1 秒节流（被拒绝时不再逐帧重点）并在失败
   日志中区分未到主界面/未发送 H/提示未确认；`claim_home` 超时保留原 `TimeoutError` 并补充
   帧统计日志。新增 `tests/test_ui_resilience.py` 覆盖以上路径。

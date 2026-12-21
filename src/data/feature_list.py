@@ -29,6 +29,7 @@ class FeatureList(str, Enum):
     confirm_button_3 = "confirm_button_3"
     dialog_remember_check = "dialog_remember_check"
     dialog_remember_uncheck = "dialog_remember_uncheck"
+    element_particle_cap_warning = "element_particle_cap_warning"
     home_building_check = "home_building_check"
     home_building_claim = "home_building_claim"
     home_building_manage = "home_building_manage"

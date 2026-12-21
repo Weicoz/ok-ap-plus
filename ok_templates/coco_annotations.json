@@ -551,6 +551,12 @@
       "file_name": "screenshot_20260920_123132.png",
       "width": 1920,
       "height": 1080
+    },
+    {
+      "id": 100,
+      "file_name": "element_particle_cap_alert.png",
+      "width": 1920,
+      "height": 1080
     }
   ],
   "annotations": [
@@ -1645,6 +1651,19 @@
       ],
       "area": 1472,
       "iscrowd": 0
+    },
+    {
+      "id": 224,
+      "image_id": 100,
+      "category_id": 224,
+      "bbox": [
+        760,
+        506,
+        388,
+        58
+      ],
+      "area": 22504,
+      "iscrowd": 0
     }
   ],
   "categories": [
@@ -2060,6 +2079,11 @@
     {
       "id": 223,
       "name": "home_restaurant_check",
+      "supercategory": ""
+    },
+    {
+      "id": 224,
+      "name": "element_particle_cap_warning",
       "supercategory": ""
     }
   ]

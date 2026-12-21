@@ -2,25 +2,38 @@
 
 from __future__ import annotations
 
+import logging
 import unittest
+from pathlib import Path
 from types import SimpleNamespace
 from typing import cast
 from unittest.mock import MagicMock, Mock, patch
 
 import cv2
 import numpy as np
-from ok import WaitFailedException
+from ok import Box, WaitFailedException
 from ok.feature.FeatureSet import FeatureSet
 from ok.task.exceptions import FinishedException, TaskDisabledException
+from onnxocr.onnx_paddleocr import ONNXPaddleOcr
 
 from src.config import config
 from src.core.base_game_task import BaseGameTask
 from src.core.base_mixin.ui_mixin import UIMixin
+from src.data.feature_list import FeatureList
+from src.data.lang import get_lang_accessor
 from src.data.page import Page, PageNotFoundError
 from src.home.harvest import claim_home
-from src.plus.ui_overlays import OVERLAY_CLICK_INTERVAL, dismiss_transient_overlay
+from src.plus.ui_overlays import (
+    ELEMENT_PARTICLE_CAP_MAX_ATTEMPTS,
+    ELEMENT_PARTICLE_CAP_OPERATOR,
+    OVERLAY_CLICK_INTERVAL,
+    dismiss_transient_overlay,
+    transient_overlay_diagnostics,
+)
 from src.tasks.onetime.home_daily_task import HomeDailyTask
 from src.tasks.onetime.seed_shop_task import SeedShopTask
+
+ROOT = Path(__file__).resolve().parents[1]
 
 
 class _MockTask(UIMixin):
@@ -190,6 +203,28 @@ class TestUIGotoDiagnostics(unittest.TestCase):
         message = logger.error.call_args.args[0]
         self.assertIn(f"overlays={UIMixin.MAX_TRANSIENT_OVERLAY_ACTIONS}", message)
 
+    def test_unknown_page_logs_overlay_hit_and_reason(self):
+        dest = Page("feat_dest", name="dest")
+        self.replay_frames([(0, set()), (1, set()), (2, set())])
+
+        def overlay(task, frame):
+            task._plus_overlay_last_diagnostic = {
+                "overlay_hit": "element_particle_cap_template",
+                "overlay_reason": "missing_cancel_label",
+            }
+            return False
+
+        with (
+            patch.object(UIMixin, "_handle_transient_overlay", overlay),
+            patch("src.core.base_mixin.ui_mixin.logger") as logger,
+            self.assertRaises(PageNotFoundError),
+        ):
+            self.task.ui_goto(dest, time_out=20, page_not_found_tolerance=1)
+        message = logger.error.call_args.args[0]
+        self.assertIn("last_page=unknown", message)
+        self.assertIn("overlay_hit=element_particle_cap_template", message)
+        self.assertIn("overlay_reason=missing_cancel_label", message)
+
 
 class _OverlayTask:
     def __init__(self):
@@ -286,6 +321,261 @@ class TestTransientOverlay(unittest.TestCase):
             with patch("src.home.harvest.find_levelup_popup", return_value=object()):
                 self.assertTrue(UIMixin._handle_transient_overlay(cast(UIMixin, self.task), self.frame))
             self.task.click.assert_called_once_with(self.task.safe_box)
+
+
+class _ElementParticleCapTask:
+    def __init__(
+        self,
+        *,
+        template_match=True,
+        cancel_boxes=None,
+        confirm_boxes=None,
+        ocr_error=None,
+        lang=None,
+    ):
+        self.executor = SimpleNamespace(feature_set=object())
+        self.safe_box = object()
+        self.now = 0.0
+        self.clicks = []
+        self.sleep = Mock()
+        self.lang = get_lang_accessor("zh_CN") if lang is None else lang
+        self._template_match = template_match
+        self._cancel_boxes = [Box(936, 647, 49, 28, name="取消")] if cancel_boxes is None else cancel_boxes
+        self._confirm_boxes = [Box(1232, 647, 52, 29, name="确认")] if confirm_boxes is None else confirm_boxes
+        self._ocr_error = ocr_error
+        self.box_of_screen = Mock(return_value="probe_box")
+        self.find_one = Mock(side_effect=self._find_one)
+        self.ocr = Mock(side_effect=self._ocr)
+        self.click = Mock(side_effect=self._click)
+
+    def _find_one(self, feature_name=None, **kwargs):
+        if self._template_match and feature_name == FeatureList.element_particle_cap_warning:
+            return Box(760, 506, 388, 58, name=FeatureList.element_particle_cap_warning)
+        return None
+
+    def _ocr(self, *args, match=None, **kwargs):
+        if self._ocr_error is not None:
+            raise self._ocr_error
+        labels = list(match or [])
+        if "取消" in labels:
+            return list(self._cancel_boxes)
+        if "确认" in labels:
+            return list(self._confirm_boxes)
+        return []
+
+    def _click(self, target):
+        self.clicks.append(target)
+        return True
+
+    def active_time(self):
+        return self.now
+
+
+class TestElementParticleCapOverlay(unittest.TestCase):
+    def setUp(self):
+        self.frame = SimpleNamespace(shape=(1080, 1920, 3))
+
+    def test_cancel_is_clicked_only_after_template_and_both_labels(self):
+        task = _ElementParticleCapTask()
+        self.assertTrue(dismiss_transient_overlay(task, self.frame))
+        task.click.assert_called_once()
+        clicked = task.click.call_args.args[0]
+        self.assertEqual(clicked.name, "取消")
+        self.assertEqual(clicked.center(), (960, 661))
+        self.assertNotEqual(clicked.name, "确认")
+        self.assertEqual(
+            transient_overlay_diagnostics(task),
+            {"overlay_hit": ELEMENT_PARTICLE_CAP_OPERATOR, "overlay_reason": "clicked"},
+        )
+
+    def test_uncertain_or_ambiguous_button_layouts_fail_closed(self):
+        cases = (
+            ({"cancel_boxes": []}, "missing_cancel_label"),
+            ({"confirm_boxes": []}, "missing_confirm_label"),
+            (
+                {"cancel_boxes": [Box(936, 647, 49, 28, name="取消"), Box(940, 647, 49, 28, name="取消")]},
+                "ambiguous_cancel_label",
+            ),
+            (
+                {"confirm_boxes": [Box(1232, 647, 52, 29, name="确认"), Box(1240, 647, 52, 29, name="确认")]},
+                "ambiguous_confirm_label",
+            ),
+            ({"cancel_boxes": [Box(1232, 647, 52, 29, name="取消")]}, "button_order_invalid"),
+            ({"confirm_boxes": [Box(1232, 760, 52, 29, name="确认")]}, "button_row_invalid"),
+            (
+                {
+                    "cancel_boxes": [Box(936, 536, 49, 28, name="取消")],
+                    "confirm_boxes": [Box(1232, 536, 52, 29, name="确认")],
+                },
+                "button_position_invalid",
+            ),
+        )
+        for kwargs, reason in cases:
+            with self.subTest(reason=reason):
+                task = _ElementParticleCapTask(**kwargs)
+                with patch("src.plus.ui_overlays.logger") as logger:
+                    self.assertFalse(dismiss_transient_overlay(task, self.frame))
+                task.click.assert_not_called()
+                self.assertEqual(transient_overlay_diagnostics(task)["overlay_reason"], reason)
+                warning = logger.warning.call_args.args[0]
+                self.assertIn(f"operator={ELEMENT_PARTICLE_CAP_OPERATOR}", warning)
+                self.assertIn(f"reason={reason}", warning)
+
+    def test_missing_label_matchers_fail_closed(self):
+        lang = SimpleNamespace(example=SimpleNamespace(matchers_for_all_locales=lambda key: []))
+        task = _ElementParticleCapTask(lang=lang)
+        with patch("src.plus.ui_overlays.logger"):
+            self.assertFalse(dismiss_transient_overlay(task, self.frame))
+        task.ocr.assert_not_called()
+        task.click.assert_not_called()
+        diagnostic = transient_overlay_diagnostics(task)
+        self.assertEqual(diagnostic["overlay_hit"], "element_particle_cap_template")
+        self.assertEqual(diagnostic["overlay_reason"], "missing_label_matchers")
+
+    def test_ordinary_confirm_dialog_without_warning_template_never_clicks(self):
+        task = _ElementParticleCapTask(template_match=False)
+        with patch("src.tasks.queue_members._panel_close_button", return_value=None):
+            self.assertFalse(dismiss_transient_overlay(task, self.frame))
+        task.ocr.assert_not_called()
+        task.click.assert_not_called()
+        self.assertEqual(transient_overlay_diagnostics(task)["overlay_hit"], "none")
+
+    def test_ocr_error_fails_closed_without_falling_back_to_close_cross(self):
+        task = _ElementParticleCapTask(ocr_error=RuntimeError("ocr down"))
+        with (
+            patch("src.tasks.queue_members._panel_close_button") as close_cross,
+            patch("src.plus.ui_overlays.logger"),
+        ):
+            self.assertFalse(dismiss_transient_overlay(task, self.frame))
+        close_cross.assert_not_called()
+        task.click.assert_not_called()
+        self.assertEqual(transient_overlay_diagnostics(task)["overlay_reason"], "ocr_error")
+
+    def test_control_signals_from_ocr_propagate_without_click(self):
+        task = _ElementParticleCapTask(ocr_error=TaskDisabledException())
+        with self.assertRaises(TaskDisabledException):
+            dismiss_transient_overlay(task, self.frame)
+        task.click.assert_not_called()
+
+    def test_persistent_popup_is_bounded_and_resets_after_clearing(self):
+        task = _ElementParticleCapTask()
+        with patch("src.plus.ui_overlays.logger") as logger:
+            for index in range(ELEMENT_PARTICLE_CAP_MAX_ATTEMPTS + 2):
+                task.now = float(index)
+                expected = index < ELEMENT_PARTICLE_CAP_MAX_ATTEMPTS
+                self.assertEqual(dismiss_transient_overlay(task, self.frame), expected)
+            self.assertEqual(task.click.call_count, ELEMENT_PARTICLE_CAP_MAX_ATTEMPTS)
+            self.assertEqual(transient_overlay_diagnostics(task)["overlay_reason"], "attempt_limit")
+            warnings = [call.args[0] for call in logger.warning.call_args_list]
+            self.assertTrue(
+                any(
+                    "reason=attempt_limit" in message and f"operator={ELEMENT_PARTICLE_CAP_OPERATOR}" in message
+                    for message in warnings
+                )
+            )
+            task._template_match = False
+            with patch("src.tasks.queue_members._panel_close_button", return_value=None):
+                self.assertFalse(dismiss_transient_overlay(task, self.frame))
+            task._template_match = True
+            task.now += 1.0
+            self.assertTrue(dismiss_transient_overlay(task, self.frame))
+        self.assertEqual(task.click.call_count, ELEMENT_PARTICLE_CAP_MAX_ATTEMPTS + 1)
+
+
+class TestElementParticleCapRealFrames(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        # ty: ignore[invalid-argument-type]  ok-script 3.0.27 FeatureSet.__init__ 漏标 str | None
+        cls.templates = FeatureSet(debug=False, coco_json=None, **config["template_matching"])
+        frame = cv2.imread(str(ROOT / "ok_templates/element_particle_cap_alert.png"))
+        assert frame is not None
+        cls.frame = frame
+        cls.ocr = ONNXPaddleOcr(
+            logger=logging.getLogger(__name__), use_angle_cls=False, use_npu=False, use_openvino=True
+        )
+
+    def make_task(self, frame):
+        executor = Mock(
+            config=config,
+            locale="zh_CN",
+            pause_start=None,
+            text_fix={},
+            ocr_po_translation=None,
+            frame=frame,
+            feature_set=self.templates,
+        )
+        executor.method.width, executor.method.height = frame.shape[1], frame.shape[0]
+        executor.device_manager.supported_ratio = 16 / 9
+        executor.blocked_by_pause.return_value = False
+        executor.ocr_lib.return_value = self.ocr
+        task = HomeDailyTask(executor, Mock())
+        task.lang = get_lang_accessor("zh_CN")
+        task.active_time = lambda: 0.0
+        task.click = Mock(return_value=True)
+        task.sleep = Mock()
+        task.log_info = Mock()
+        return task
+
+    def test_real_popup_clicks_cancel_and_scales(self):
+        for size in ((1920, 1080), (1280, 720), (2560, 1440)):
+            with self.subTest(size=size):
+                frame = self.frame if size == (1920, 1080) else cv2.resize(self.frame, size)
+                task = self.make_task(frame)
+                with patch("src.home.harvest.find_levelup_popup", return_value=None):
+                    self.assertTrue(dismiss_transient_overlay(task, frame))
+                task.click.assert_called_once()
+                clicked = task.click.call_args.args[0]
+                center_x, center_y = clicked.center()
+                self.assertAlmostEqual(center_x, 960 * size[0] / 1920, delta=14 * size[0] / 1920)
+                self.assertAlmostEqual(center_y, 661 * size[1] / 1080, delta=12 * size[1] / 1080)
+                self.assertEqual(
+                    transient_overlay_diagnostics(task)["overlay_hit"],
+                    ELEMENT_PARTICLE_CAP_OPERATOR,
+                )
+
+    def test_warning_template_does_not_match_other_screenshots(self):
+        task = self.make_task(self.frame)
+        checked = 0
+        for path in sorted((ROOT / "ok_templates").glob("*.png")):
+            if path.name == "element_particle_cap_alert.png":
+                continue
+            frame = cv2.imread(str(path))
+            if frame is None or frame.shape[:2] != (1080, 1920):
+                continue
+            checked += 1
+            with self.subTest(source=path.name):
+                self.assertIsNone(
+                    task.find_one(
+                        FeatureList.element_particle_cap_warning,
+                        box=task.box_of_screen(0.32, 0.38, 0.68, 0.60),
+                        frame=frame,
+                        threshold=0.78,
+                    )
+                )
+        self.assertGreater(checked, 40)
+
+    def test_same_buttons_without_warning_text_never_click(self):
+        frame = self.frame.copy()
+        frame[495:575, 740:1170] = 247
+        frame[400:450, 1405:1455] = 247
+        task = self.make_task(frame)
+        with patch("src.home.harvest.find_levelup_popup", return_value=None):
+            self.assertFalse(dismiss_transient_overlay(task, frame))
+        task.click.assert_not_called()
+
+    def test_warning_text_without_buttons_fails_closed(self):
+        frame = self.frame.copy()
+        frame[610:720, 800:1450] = 247
+        task = self.make_task(frame)
+        with patch("src.home.harvest.find_levelup_popup", return_value=None):
+            self.assertFalse(dismiss_transient_overlay(task, frame))
+        task.click.assert_not_called()
+        diagnostic = transient_overlay_diagnostics(task)
+        self.assertEqual(diagnostic["overlay_hit"], "element_particle_cap_template")
+        self.assertIn(
+            diagnostic["overlay_reason"],
+            ("missing_cancel_label", "missing_confirm_label"),
+        )
 
 
 class TestOverlayRealFrames(unittest.TestCase):

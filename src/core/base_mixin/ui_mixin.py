@@ -17,11 +17,6 @@ from src.data.page import (
 )
 from src.image.bond_level_up import bond_level_up_visible
 from src.image.loading_screen import loading_screen_visible
-from src.plus.ui_overlays import (
-    begin_transient_overlay_navigation,
-    reset_transient_overlay_state,
-    transient_overlay_diagnostics,
-)
 
 logger = Logger.get_logger(__name__)
 
@@ -95,6 +90,22 @@ class UIMixin(TaskMixinBase):
         """
         return False
 
+    def _handle_element_particle_cap_overlay(self, frame) -> bool:
+        """元素微粒存储上限警告框的安全处理钩子；plus 层可覆写。"""
+        return False
+
+    def _begin_transient_overlay_navigation(self) -> None:
+        """开始一次导航时的弹窗诊断重置钩子；plus 层可覆写。"""
+        return None
+
+    def _reset_transient_overlay_state(self) -> None:
+        """到达目标页时的弹窗重试与诊断清理钩子；plus 层可覆写。"""
+        return None
+
+    def _transient_overlay_diagnostics(self) -> dict[str, str]:
+        """返回最近弹窗命中算子与原因的脱敏诊断字段；plus 层可覆写。"""
+        return {"overlay_hit": "none", "overlay_reason": "none"}
+
     def ui_goto(
         self,
         destination: Page | str,
@@ -129,7 +140,7 @@ class UIMixin(TaskMixinBase):
             interval = self.once_sleep_time
 
         logger.info(f"UI goto destination: {dest_page}")
-        begin_transient_overlay_navigation(self)
+        self._begin_transient_overlay_navigation()
         page_not_found_time = None
         next_input = 0.0
         settling_login = dest_page is page_main and not self._logged_in
@@ -203,7 +214,7 @@ class UIMixin(TaskMixinBase):
                         next_input = self.active_time() + max(interval, 0.5)
                         continue
                     if now - page_not_found_time > page_not_found_tolerance:
-                        overlay_diag = transient_overlay_diagnostics(self)
+                        overlay_diag = self._transient_overlay_diagnostics()
                         logger.error(
                             f"UI goto {dest_page} page not found after {now - started_at:.1f}s: "
                             f"last_page={last_page or 'unknown'} tolerance={page_not_found_tolerance}s "
@@ -230,7 +241,7 @@ class UIMixin(TaskMixinBase):
                     self._logged_in = True
                     settling_login = False
                 if current_page is dest_page:
-                    reset_transient_overlay_state(self)
+                    self._reset_transient_overlay_state()
                     logger.info(f"Page arrived: {dest_page}")
                     return True
 
@@ -253,7 +264,7 @@ class UIMixin(TaskMixinBase):
                         self.sleep(interval)
 
             # 超时检测
-            overlay_diag = transient_overlay_diagnostics(self)
+            overlay_diag = self._transient_overlay_diagnostics()
             logger.warning(
                 f"UI goto {dest_page} timeout diagnostics: last_page={last_page or 'unknown'} "
                 f"actions={action_attempts} rejected_actions={rejected_actions} "

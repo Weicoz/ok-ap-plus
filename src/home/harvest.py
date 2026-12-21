@@ -54,6 +54,7 @@ def claim_home(task):
     loading_frames = 0
     unknown_frames = 0
     levelup_clicks = 0
+    particle_cap_clicks = 0
     close_clicks = 0
     try:
         for frame in task.loop(10 + len(_CLAIM_FEATURES) * _CLAIM_RESULT_TIMEOUT):
@@ -69,6 +70,13 @@ def claim_home(task):
             if find_levelup_popup(task, frame):
                 levelup_clicks += 1
                 task.click(task.safe_box)
+            elif task._handle_element_particle_cap_overlay(frame) is True:
+                # 领取触发元素微粒上限警告框时安全取消，放弃当前已满槽位并保留另一槽位机会。
+                particle_cap_clicks += 1
+                if pending is not None:
+                    completed.add(pending)
+                    pending = None
+                home_since = None
             elif close := task.find_one(FeatureList.home_claim_cross, frame=frame):
                 close_clicks += 1
                 if pending is not None:
@@ -109,6 +117,7 @@ def claim_home(task):
         task.logger.warning(
             f"家园收获等待超时：frames={frames_seen} missing={missing_frames} loading={loading_frames} "
             f"unknown={unknown_frames} levelup_clicks={levelup_clicks} close_clicks={close_clicks} "
+            f"particle_cap_clicks={particle_cap_clicks} "
             f"completed={len(completed)} pending={pending is not None}"
         )
         raise

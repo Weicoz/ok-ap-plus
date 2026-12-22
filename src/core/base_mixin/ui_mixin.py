@@ -29,6 +29,7 @@ class UIMixin(TaskMixinBase):
     _last_bond_click = -1.0
     # 登录加载结束和小月卡退场时，主界面都可能短暂出现。
     LOGIN_MAIN_STABLE_SECONDS = 1.5
+    MAX_TRANSIENT_OVERLAY_ACTIONS = 4
 
     def is_loading_screen(self, frame=None) -> bool:
         """判断游戏是否处于加载界面，可传入已有帧。"""
@@ -82,6 +83,29 @@ class UIMixin(TaskMixinBase):
                 return page
         return None
 
+    def _handle_transient_overlay(self, frame) -> bool:
+        """已知非消费过渡/弹窗的安全处理钩子；plus 层可覆写。
+
+        返回 True 表示本帧已处理，调用方应在新帧重新识别页面；默认不处理任何界面。
+        """
+        return False
+
+    def _handle_element_particle_cap_overlay(self, frame) -> bool:
+        """元素微粒存储上限警告框的安全处理钩子；plus 层可覆写。"""
+        return False
+
+    def _begin_transient_overlay_navigation(self) -> None:
+        """开始一次导航时的弹窗诊断重置钩子；plus 层可覆写。"""
+        return None
+
+    def _reset_transient_overlay_state(self) -> None:
+        """到达目标页时的弹窗重试与诊断清理钩子；plus 层可覆写。"""
+        return None
+
+    def _transient_overlay_diagnostics(self) -> dict[str, str]:
+        """返回最近弹窗命中算子与原因的脱敏诊断字段；plus 层可覆写。"""
+        return {"overlay_hit": "none", "overlay_reason": "none"}
+
     def ui_goto(
         self,
         destination: Page | str,
@@ -116,11 +140,19 @@ class UIMixin(TaskMixinBase):
             interval = self.once_sleep_time
 
         logger.info(f"UI goto destination: {dest_page}")
+        self._begin_transient_overlay_navigation()
         page_not_found_time = None
         next_input = 0.0
         settling_login = dest_page is page_main and not self._logged_in
         main_since = None
         last_main = 0.0
+        started_at = self.active_time()
+        last_page: Page | None = None
+        missing_frames = 0
+        loading_frames = 0
+        action_attempts = 0
+        rejected_actions = 0
+        overlay_actions = 0
         try:
             for frame in self.loop(time_out, raise_if_time_out=False):
                 # 检查任务退出信号与禁用状态
@@ -137,6 +169,10 @@ class UIMixin(TaskMixinBase):
                     return False
 
                 if frame is None or self.is_loading_screen(frame):
+                    if frame is None:
+                        missing_frames += 1
+                    else:
+                        loading_frames += 1
                     page_not_found_time = None
                     main_since = None
                     if frame is not None:
@@ -150,6 +186,8 @@ class UIMixin(TaskMixinBase):
                     main_since = None
                     continue
                 current_page = self._ui_route_page(dest_page, frame)
+                if current_page is not None:
+                    last_page = current_page
                 if current_page is not page_main:
                     main_since = None
                 if current_page is None:
@@ -165,7 +203,27 @@ class UIMixin(TaskMixinBase):
                         page_not_found_time = None
                         next_input = self.active_time() + max(interval, 0.5)
                         continue
+                    elif (
+                        on_unknown is None
+                        and overlay_actions < self.MAX_TRANSIENT_OVERLAY_ACTIONS
+                        and now >= max(next_input, page_not_found_time + 0.3)
+                        and self._handle_transient_overlay(frame)
+                    ):
+                        overlay_actions += 1
+                        page_not_found_time = now
+                        next_input = self.active_time() + max(interval, 0.5)
+                        continue
                     if now - page_not_found_time > page_not_found_tolerance:
+                        overlay_diag = self._transient_overlay_diagnostics()
+                        logger.error(
+                            f"UI goto {dest_page} page not found after {now - started_at:.1f}s: "
+                            f"last_page={last_page or 'unknown'} tolerance={page_not_found_tolerance}s "
+                            f"actions={action_attempts} rejected_actions={rejected_actions} "
+                            f"overlays={overlay_actions} "
+                            f"overlay_hit={overlay_diag['overlay_hit']} "
+                            f"overlay_reason={overlay_diag['overlay_reason']} "
+                            f"missing_frames={missing_frames} loading_frames={loading_frames}"
+                        )
                         raise PageNotFoundError("Unknown page.")
                     self.sleep(0.1)
                     continue
@@ -183,6 +241,7 @@ class UIMixin(TaskMixinBase):
                     self._logged_in = True
                     settling_login = False
                 if current_page is dest_page:
+                    self._reset_transient_overlay_state()
                     logger.info(f"Page arrived: {dest_page}")
                     return True
 
@@ -196,24 +255,40 @@ class UIMixin(TaskMixinBase):
                 if next_page is not None:
                     button = current_page.links.get(next_page)
                     logger.info(f"Page switch: {current_page} -> {next_page} via {button}")
-                    self._ui_execute_action(button)
+                    action_attempts += 1
+                    if self._ui_execute_action(button) is False:
+                        rejected_actions += 1
                     if on_unknown is not None:
                         next_input = self.active_time() + max(interval, 0.5)
                     elif interval > 0:
                         self.sleep(interval)
 
             # 超时检测
+            overlay_diag = self._transient_overlay_diagnostics()
+            logger.warning(
+                f"UI goto {dest_page} timeout diagnostics: last_page={last_page or 'unknown'} "
+                f"actions={action_attempts} rejected_actions={rejected_actions} "
+                f"overlays={overlay_actions} "
+                f"overlay_hit={overlay_diag['overlay_hit']} "
+                f"overlay_reason={overlay_diag['overlay_reason']} "
+                f"missing_frames={missing_frames} loading_frames={loading_frames}"
+            )
             logger.error(f"UI goto {dest_page} timed out after {time_out}s")
             raise WaitFailedException(f"UI goto {dest_page} timed out after {time_out}s")
         finally:
             Page.clear_connection()
 
-    def _ui_execute_action(self, button: PageAction | None) -> None:
-        """执行页面切换动作（以 task 为参数的回调或点击目标）。"""
+    def _ui_execute_action(self, button: PageAction | None) -> object:
+        """执行页面切换动作（以 task 为参数的回调或点击目标），返回输入后端结果。"""
         if callable(button):
-            button(self)
+            result = button(self)
         elif button is not None:
-            self.click(button)
+            result = self.click(button)
+        else:
+            return None
+        if result is False:
+            logger.warning(f"UI page switch action rejected by input backend: {button}")
+        return result
 
     def ui_ensure(self, page: Page | str, time_out: float = 30.0) -> bool:
         """确保当前处于指定页面；若不在则触发导航。

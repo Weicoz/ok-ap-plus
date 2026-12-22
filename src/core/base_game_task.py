@@ -345,6 +345,8 @@ class BaseGameTask(AccountOverrideMixin, RuntimeMixin, UIMixin, MapMixin, Framew
                 return False
             if self._handle_bond_level_up(frame):
                 return False
+            if self._handle_transient_overlay(frame):
+                return False
             if (
                 self.handle_login(frame)
                 or (not session and self.handle_confirm(frame))

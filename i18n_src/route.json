@@ -113,6 +113,12 @@
     "ja_JP": "輝くキボ周回",
     "ko_KR": "이색 사냥"
   },
+  "勾选需要运行的子路线，未勾选的子路线将在运行时跳过。": {
+    "zh_TW": "勾選需要執行的子路線，未勾選的子路線將在執行時跳過。",
+    "en_US": "Check the sub-routes to run. Unchecked sub-routes are skipped during execution.",
+    "ja_JP": "実行するサブルートを選択します。チェックを外したサブルートは実行時にスキップされます。",
+    "ko_KR": "실행할 하위 경로를 선택하세요. 선택 해제된 하위 경로는 실행 시 건너뜁니다."
+  },
   "发现闪光奇波！已停止操作，请前往捕捉。": {
     "zh_TW": "發現閃光奇波！已停止操作，請前往捕捉。",
     "en_US": "Shiny Kibo spotted! The task has stopped so you can catch it.",
@@ -149,6 +155,12 @@
     "ja_JP": "サブルート",
     "ko_KR": "하위 경로"
   },
+  "子路线 {index} 已禁用。": {
+    "zh_TW": "子路線 {index} 已停用。",
+    "en_US": "Sub-route {index} is disabled.",
+    "ja_JP": "サブルート {index} は無効です。",
+    "ko_KR": "하위 경로 {index}이(가) 비활성화되었습니다."
+  },
   "子路线名称": {
     "zh_TW": "子路線名稱",
     "en_US": "Sub-route name",
@@ -160,6 +172,12 @@
     "en_US": "Sub-route added. Click 'Record next segment' to begin.",
     "ja_JP": "サブルートを追加しました。「次の区間を録画」をクリックしてください。",
     "ko_KR": "하위 경로가 추가되었습니다. ‘다음 구간 녹화’를 클릭하세요."
+  },
+  "子路线管理": {
+    "zh_TW": "子路線管理",
+    "en_US": "Manage sub-routes",
+    "ja_JP": "サブルート管理",
+    "ko_KR": "하위 경로 관리"
   },
   "定位中断期间发生了位移，请重新录制这一段。": {
     "zh_TW": "定位中斷期間發生了位移，請重新錄製這一段。",
@@ -226,6 +244,18 @@
     "en_US": "Merged into route “{name}”.",
     "ja_JP": "ルート「{name}」に統合しました。",
     "ko_KR": "경로 ‘{name}’(으)로 병합했습니다."
+  },
+  "已启用 {enabled}/{total} 条子路线": {
+    "zh_TW": "已啟用 {enabled}/{total} 條子路線",
+    "en_US": "{enabled}/{total} sub-routes enabled",
+    "ja_JP": "{enabled}/{total} サブルート有効",
+    "ko_KR": "하위 경로 {enabled}/{total}개 사용 중"
+  },
+  "已启用 {enabled}/{total} 条子路线 · 共 {points} 段": {
+    "zh_TW": "已啟用 {enabled}/{total} 條子路線 · 共 {points} 段",
+    "en_US": "{enabled}/{total} sub-routes enabled · {points} segments total",
+    "ja_JP": "{enabled}/{total} サブルート有効・計 {points} 区間",
+    "ko_KR": "하위 경로 {enabled}/{total}개 사용 중 · 총 {points}구간"
   },
   "已导入 {count} 条子路线。": {
     "zh_TW": "已匯入 {count} 條子路線。",
@@ -353,6 +383,12 @@
     "ja_JP": "未対応のルートの種類（{type}）",
     "ko_KR": "지원하지 않는 경로 유형({type})"
   },
+  "未启用任何子路线时将无法运行。": {
+    "zh_TW": "未啟用任何子路線時將無法執行。",
+    "en_US": "Cannot run while no sub-route is enabled.",
+    "ja_JP": "有効なサブルートがないため実行できません。",
+    "ko_KR": "사용 중인 하위 경로가 없으면 실행할 수 없습니다."
+  },
   "未能从小地图确认角色已停稳，已停止回放。": {
     "zh_TW": "未能從小地圖確認角色已停穩，已停止回放。",
     "en_US": "Replay stopped because the minimap could not confirm that the character had come to rest.",
@@ -448,6 +484,12 @@
     "en_US": "Prepare at least two runnable routes first.",
     "ja_JP": "実行可能なルートを少なくとも2つ用意してください。",
     "ko_KR": "실행 가능한 경로를 최소 2개 이상 먼저 준비하세요."
+  },
+  "请先启用至少一条子路线。": {
+    "zh_TW": "請先啟用至少一條子路線。",
+    "en_US": "Enable at least one sub-route first.",
+    "ja_JP": "先に少なくとも1つのサブルートを有効にしてください。",
+    "ko_KR": "먼저 하나 이상의 하위 경로를 사용하도록 설정하세요."
   },
   "请先在游戏中站到新子路线的起始传送点旁。": {
     "zh_TW": "請先在遊戲中站到新子路線的起始傳送點旁。",

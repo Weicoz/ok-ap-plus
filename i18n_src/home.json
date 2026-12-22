@@ -479,6 +479,12 @@
     "ja_JP": "生産分の確認が必要",
     "ko_KR": "생산분 확인 필요"
   },
+  "按最大数量购买角色养成和奇波养成的折扣商品，星结卡只买幻彩": {
+    "zh_TW": "按最大數量購買角色養成和奇波養成的折扣商品，星結卡只買幻彩",
+    "en_US": "Buy discounted character and Kibo growth items at MAX. Only buy the rainbow Starlink card.",
+    "ja_JP": "キャラとキボの育成セール品を最大数購入します。カードは虹色のみ購入します。",
+    "ko_KR": "캐릭터 및 키보 육성 할인 상품을 최대 수량으로 구매합니다. 카드는 무지개 등급만 구매합니다."
+  },
   "按部位与套装或品质选择目标装备，自动按优先级选用常规原料配方，不消耗织造图谱。": {
     "zh_TW": "按部位與套裝或品質選擇目標裝備，自動按優先順序選用常規原料配方，不消耗織造圖鑑。",
     "en_US": "Choose the target equipment by slot and set or rarity; automatically selects prioritized regular-material recipes without consuming weaving blueprints.",
@@ -1158,6 +1164,12 @@
     "en_US": "Gold Weapons",
     "ja_JP": "金武器",
     "ko_KR": "금색 무기"
+  },
+  "闪亮奇珍": {
+    "zh_TW": "閃亮奇珍",
+    "en_US": "Shiny Treasures",
+    "ja_JP": "きらめく珍宝",
+    "ko_KR": "빛나는 보물"
   },
   "队列被占用": {
     "zh_TW": "佇列被佔用",

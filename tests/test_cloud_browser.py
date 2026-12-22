@@ -213,6 +213,7 @@ class BrowserTests(unittest.TestCase):
                     kwargs = launch.call_args.kwargs
                     self.assertEqual(kwargs["channel"], channel)
                     self.assertEqual(kwargs["executable_path"], str(executable.resolve()) if executable else None)
+                    self.assertIn("--disable-blink-features=AutomationControlled", kwargs["args"])
                     self.assertEqual("--edge-skip-compat-layer-relaunch" in kwargs["args"], is_edge)
 
     def test_missing_browser_path_fails_before_launching(self):
@@ -267,6 +268,7 @@ class BrowserTests(unittest.TestCase):
             try:
                 session.start_browser()
                 assert session.page is not None and session.inputs is not None and session._webrtc is not None
+                self.assertIs(session.evaluate("navigator.webdriver"), False)
                 self.assertTrue(win32gui.IsIconic(session.hwnd))
                 self.assertNotEqual(session.hwnd, win32gui.GetForegroundWindow())
                 window = SimpleNamespace(hwnd=session.hwnd)
@@ -278,6 +280,7 @@ class BrowserTests(unittest.TestCase):
                 with self.assertRaises(RuntimeError):
                     device.click(100, 100)
                 session._run(session.page.goto(origin + "/cloudgame/play"))
+                self.assertIs(session.evaluate("navigator.webdriver"), False)
                 deadline = time.monotonic() + 10
                 colors = set()
                 while len(colors) < 2 and time.monotonic() < deadline:

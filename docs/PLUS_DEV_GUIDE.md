@@ -97,3 +97,53 @@ uv run --locked python -m unittest discover -s tests -p test_sync_upstream.py
 # 运行全量单元测试（避免使用 python -m ok.test.RunTests）
 uv run --locked python -m unittest discover -s tests
 ```
+
+## 五、日常任务结构化脱敏执行台账（plus 扩展）
+
+- **落位**：脱敏真源在 `src/plus/redaction.py`，执行台账在 `src/plus/daily_run_log.py`；
+  `src/tasks/daily/daily_task_runner.py` 仅做最小挂接，不改变既有 `final_summary`、
+  `failure_details`、退出码、异常传播与 MCP `status.json`/文本日志格式。
+- **路径与开关**：默认写入 `logs/okap_daily_runs.jsonl`，可用环境变量 `OKAP_RUNS_LOG`
+  覆盖路径、`OKAP_RUN_ID` 覆盖运行标识；由 ok-script MCP 驱动时自动识别
+  `logs/mcp/<run_id>/run.log` 作为关联日志。
+- **记录类型**：每个子任务一条 `subtask`（任务名、`started_at`、`duration_ms`、状态/
+  退出码、`error_code`、`error_summary`），每次失败/超时/异常一条 `failure`
+  （`failed_task`、错误码、摘要、`run_id`、`log_locator`），每轮一条 `round` 汇总，
+  每次运行一条 `run` 汇总；字段对齐 `ap-ops-engine` 的 `runs.jsonl` 最小 Schema。
+- **脱敏与容错**：写入前统一脱敏 UID、手机号、邮箱、宿主机用户路径、Token/凭据/密钥、
+  私网 IP 等，账号仅保留不可逆短指纹；超 5MB 轻量轮转至 `.1`。写盘或构建记录失败仅向
+  stderr 输出脱敏告警，绝不抛出、吞错或改变任务成败判定；失败检测保持原 Fail-Closed
+  语义与异常向外传播。
+- **验证**：`uv run --locked python -m unittest discover -s tests -p test_daily_run_log.py`。
+
+## 六、导航超时诊断与家园过渡弹窗加固（plus 扩展）
+
+- `UIMixin.ui_goto` 在未知页与超时场景补充脱敏上下文日志（最后识别页、未知页容忍度、
+  动作/被拒次数、缺帧与加载帧计数），原异常类型、`Unknown page.`/超时文案与 Fail-Closed
+  语义保持不变；`_ui_execute_action` 透传并告警输入后端返回 `False` 的动作。
+- `UIMixin` 保留默认空实现钩子（`_handle_transient_overlay`、`_handle_element_particle_cap_overlay`、
+  `_begin_transient_overlay_navigation`、`_reset_transient_overlay_state`、
+  `_transient_overlay_diagnostics`），不直接导入 plus 模块；由
+  `src/patches/transient_overlay_patch.py` 统一挂接 `src/plus/ui_overlays.py`。仅在页面拓扑未命中
+  时按严格模板确认关闭家园升级弹窗（点空白安全区）、元素微粒存储上限已满警告框或收获结果页
+  关闭叉（复用带亮度门槛的唯一关闭叉校验并限定收获结果页右上角固定区域，遮罩下层暗叉与警告框
+  自带关闭叉不点）；存在 `on_unknown` 回调时保持其优先级，单次导航最多触发 4 次真实弹窗点击，
+  超限或未知画面不点击并继续按原超时/未知页失败；被节流或检测期间的停止/完成控制信号原样传播。
+- 元素微粒上限警告框采用模板 + OCR 双重约束：先命中 `element_particle_cap_warning` 正文模板
+  （来自 `ok_templates/element_particle_cap_alert.png`，左下角 UID/延迟已遮挡，模板导出到
+  `assets/templates/`），再对按钮区做一次 OCR 并在本地分拣 `取消`/`确认` 标签，确认两个按钮
+  唯一、同一行且位于正文下方；仅点击左侧 `取消`，绝不点击 `确认`。语义依据：`确认` 表示
+  “仍要领取”，会提交领取结算；`取消` 只放弃本次领取，不消耗任何货币/道具。模板或 OCR 任一
+  不满足、按钮不存在/不唯一或同一弹窗尝试达到 3 次上限时一律不点击（Fail-Closed），不会回退
+  点击其他算子；尝试计数只在连续 3 帧未命中弹窗模板或到达目标页后重置。
+- `claim_home` 在点击家园领取徽标后若出现该警告框，调用 `_handle_element_particle_cap_overlay`
+  确认取消，并把当前 `pending` 槽位记入 `completed`（放弃已满槽位、保留另一槽位领取机会），
+  不再把弹窗帧累计为未知帧或卡到 20 秒超时。
+- `UIMixin.ui_goto` 的未知页错误与超时诊断追加 `overlay_hit`/`overlay_reason` 两个脱敏字段
+  （最近命中的弹窗算子与原因，如 `element_particle_cap_template`/`missing_cancel_label`、
+  `attempt_limit`），到达目标页后清空弹窗重试计数与诊断；回归测试覆盖真实截图正例、
+  全部现有整图反例、同按钮无警告正文与有正文缺按钮的反例，以及 `claim_home` 弹窗取消与拒绝
+  反例。
+- `SeedShopTask._switch_home` 对确认点击统一按 1 秒节流（被拒绝时不再逐帧重点）并在失败
+  日志中区分未到主界面/未发送 H/提示未确认；`claim_home` 超时保留原 `TimeoutError` 并补充
+  帧统计日志。新增 `tests/test_ui_resilience.py` 覆盖以上路径。

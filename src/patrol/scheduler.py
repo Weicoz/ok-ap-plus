@@ -16,6 +16,7 @@ from src.core.base_mixin.map_mixin import (
     MapUnavailableError,
     WaypointLockedError,
 )
+from src.core.subroute_settings import subroute_settings
 from src.data.game_map import map_catalog
 from src.data.map_images import request_map
 from src.image.kibo_hunt import ShinyBadge, ShinyConfirmation, draw_shiny_badges
@@ -93,6 +94,20 @@ class PatrolScheduler:
         self._last_publish = -math.inf
         self._started = None
         self._started_at = None
+        self._subroute_enabled: tuple[bool, ...] | None = None
+
+    def _enabled_subroutes(self) -> tuple[bool, ...]:
+        cached = getattr(self, "_subroute_enabled", None)
+        if cached is not None and len(cached) == len(self.plan.subroutes):
+            return cached
+        return subroute_settings.enabled_states("patrol", self.plan)
+
+    def is_subroute_enabled(self, index: int) -> bool:
+        return self._enabled_subroutes()[index]
+
+    def _require_enabled(self, subroute: int):
+        if not self.is_subroute_enabled(subroute):
+            raise RouteNavigationError(self.task.tr("子路线 {index} 已禁用。").format(index=subroute + 1))
 
     def _current_subroute(self):
         return self.plan.subroutes[self.subroute if self.subroute is not None else 0]
@@ -109,7 +124,11 @@ class PatrolScheduler:
         if self._lifting_until is not None:
             seconds = max(0.0, self._lifting_until - self.task.active_time())
         offset = 0
-        for sub_index, sub in enumerate(self.plan.subroutes):
+        states = self._enabled_subroutes()
+        for sub_index, (sub, enabled) in enumerate(zip(self.plan.subroutes, states, strict=True)):
+            if not enabled:
+                offset += len(sub.points)
+                continue
             pending = [
                 (offset + local_i, point)
                 for local_i, point in enumerate(sub.points)
@@ -133,6 +152,7 @@ class PatrolScheduler:
         return seconds
 
     def _publish(self, state="running", error=""):
+        disabled = frozenset(i for i, on in enumerate(self._enabled_subroutes()) if not on)
         self.task.progress = Progress(
             self.plan,
             state,
@@ -144,12 +164,16 @@ class PatrolScheduler:
             error=error,
             subroute=self.subroute,
             started=self._started_at,
+            disabled_subroutes=disabled,
         )
         self._last_publish = self.task.active_time()
 
     def execute(self):
-        if self._started is not None or not self.plan.runnable:
-            raise ValueError("Expected a fresh scheduler and at least one patrol point in each subroute")
+        states = subroute_settings.enabled_states("patrol", self.plan)
+        enabled_subs = [sub for sub, on in zip(self.plan.subroutes, states, strict=True) if on]
+        if self._started is not None or not enabled_subs or any(not sub.points for sub in enabled_subs):
+            raise ValueError("Expected a fresh scheduler and at least one enabled patrol subroute with points")
+        self._subroute_enabled = states
         if not all(math.isfinite(v) and v > 0 for v in (self.ascent_speed, self.descent_speed, self.cruise_speed)):
             raise ValueError("Patrol speeds must be positive")
         if not math.isfinite(self.arrival_radius) or self.arrival_radius <= 0:
@@ -195,10 +219,21 @@ class PatrolScheduler:
     def run(self):
         ctx = vars(self.task).get("queue_context") if type(self).run is PatrolScheduler.run else None
         start = ctx.checkpoint.get("next_subroute", 0) if ctx else 0
+        states = self._enabled_subroutes()
+        last_enabled_point = max(
+            (
+                self.plan.subroute_offset(i) + len(sub.points) - 1
+                for i, (sub, on) in enumerate(zip(self.plan.subroutes, states, strict=True))
+                if on and sub.points
+            ),
+            default=-1,
+        )
         offset = 0
-        for sub_index, sub in enumerate(self.plan.subroutes):
+        for sub_index, (sub, enabled) in enumerate(zip(self.plan.subroutes, states, strict=True)):
             indices = range(offset, offset + len(sub.points))
             offset += len(sub.points)
+            if not enabled:
+                continue
             if sub_index < start:
                 self.completed.update(indices)
                 continue
@@ -209,13 +244,14 @@ class PatrolScheduler:
                 self.go_to_point(index)
                 if ctx and ctx.boundary(
                     {"next_subroute": sub_index + 1},
-                    final=index + 1 == len(self.plan.points),
+                    final=index == last_enabled_point,
                     allow_preemption=index + 1 == indices.stop,
                 ):
                     self._yielded = True
                     return
 
     def _select_subroute(self, subroute):
+        self._require_enabled(subroute)
         self._shiny_confirmation = ShinyConfirmation()
         sub = self.plan.subroutes[subroute]
         self.subroute = subroute
@@ -331,6 +367,7 @@ class PatrolScheduler:
         if self.locator is None or not 0 <= index < len(self.plan.points):
             raise ValueError("Start the patrol and choose a valid point")
         sub_index, _ = self.plan.subroute_of(index)
+        self._require_enabled(sub_index)
         self.subroute = sub_index
         point = self.plan.points[index]
         self.segment = index

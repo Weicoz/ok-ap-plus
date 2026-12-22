@@ -25,7 +25,8 @@ Python 模块文件统一用 `snake_case.py`，`tests/` 中的测试文件用 `t
 | `src/core/i18n.py` | 模块化 UI 翻译源（`i18n_src/*.json`）校验、格式化与纯标准库 `.mo` 编译器（本地启动/测试按 `mtime` 自动编） |
 | `src/core/game_window.py` | 定位游戏窗口，手动截图前后核对捕获目标，仅在子会话内处理截图焦点 |
 | `src/core/gathering.py` | 自动收集和路线收集共用的 F 提示定位、选中行图标与名称检查 |
-| `src/core/user_data.py` | 角色模板、战斗方案、路线及其调度配置、路线方案、账号覆盖、按键映射和日常汇总的持久化路径 |
+| `src/core/user_data.py` | 角色模板、战斗方案、路线及其调度配置、路线方案、子路线开关、账号覆盖、按键映射和日常汇总的持久化路径 |
+| `src/core/subroute_settings.py` | 在 `user_data/configs/subroute_settings.json` 中独立持久化路线与巡游的子路线启用状态，不修改路线或巡游目录文件；子路线变更或工坊更新后自动丢弃旧配置 |
 | `src/core/local_meta.py` | 路线与战斗方案共用的静态名称读取、临时 Python 包加载和清理 |
 | `src/account/` | `store.py` 管理账号注册表与配置覆盖，`context.py` 生成账号快照，`override_mixin.py` 将快照绑定到当前执行的任务，`login.py` 负责游戏登录页的账号切换和核对 |
 | `src/char/` | 角色身份、专属动作 `BaseChar.do_perform()` 和切入条件 |
@@ -444,7 +445,8 @@ uv run --locked python -m unittest discover -s tests -p "test_home*.py"
 各点按数组顺序连接，`x` 和 `z` 是世界坐标，`height` 是停稳后的相对升降米数。
 起点和途径点均支持 −1000 到 1000 米，0 表示保持高度。
 全程、子路线和单点均可携带 `options` 对象。编辑、调序、合并和分享会保留这些参数。
-在「巡游管理」中可直接新增、导入、调序、重命名、删除子路线，或将多条巡游合并为一条新巡游。
+在「巡游管理」中可直接新增、导入、调序、重命名、删除子路线，点击「子路线管理」单独启用或禁用子路线（配置独立保存在
+`user_data/configs/subroute_settings.json`，不修改 `patrol.json`），或将多条巡游合并为一条新巡游。
 
 巡游作为超级队列成员运行，每项独立加载调度器并输出报告。管理页可单独试跑。
 旧 `user_data/configs/patrol_plans.json` 只用于导入。
@@ -519,7 +521,7 @@ META = {"name": "悬停巡游", "scheduler": Survey}
 | `approach(point)` | 可单独替换水平导航。返回前确认已停稳。使用 `self.locator.locate(frame)` 会同步更新位置、发现和帧动作，`go_to_point` 继续处理升降、到点回调和进度 |
 | `detect(frame)`、`mark(xz, source)` | 前者产出坐标和来源，默认每 0.18 秒检查一次。可用 `yield from super().detect(frame)` 保留内置检测。后者主动登记发现并去重。`minimap` 表示估计目标，`sighting` 表示观察位置 |
 | `on_discovery(discovery)` | 新发现或位置细化时收到 `xz`、`source`、`segment` 和 `seconds`。报告段号从 1 开始，起飞阶段为 0 |
-| `run()` | 可接管顺序、重试或停止条件。调用 `go_to_start()` 传送起飞，`go_to_point(i)` 导航并执行到点动作，`change_height(m)` 原地升降。自定义顺序可覆盖 `remaining_seconds()`。保留 `execute()` 管理报告和异常 |
+| `run()` | 可接管顺序、重试或停止条件。用 `is_subroute_enabled(s)` 检查子路线，调用 `go_to_start(s)` 传送起飞，`go_to_point(i)` 按全局索引导航并执行到点动作，`change_height(m)` 原地升降。自定义顺序可覆盖 `remaining_seconds()`。保留 `execute()` 管理报告和异常 |
 
 升降按 `ascent_speed`、`descent_speed`（米/秒）估算，`cruise_speed` 是水平速度初值。
 `coast_seconds` 用于按实测速度提前松开方向键，默认预留 0.7 秒滑行。
@@ -535,7 +537,7 @@ META = {"name": "悬停巡游", "scheduler": Survey}
 
 默认 `run()` 逐点发布进度。手动跳过可在当前点结束时生效，定时插队只发生在子路线之间。
 同一次运行中，让位时通过 `queue_context` 传递下一条子路线的索引。
-停止或异常退出后重新启动，管理页和超级队列都从第一条子路线起飞。
+停止或异常退出后重新启动，管理页和超级队列都从第一条已启用的子路线起飞。
 每次通过 `local_package` 加载当前作品，覆盖 `run()` 的策略自行管理执行顺序。
 报告中的 `completed_segments` 记录已完成点，轨迹、发现和耗时按每次执行独立保存。
 `started`/`finished` 是带本地时区的 ISO 时间，`Progress` 的
@@ -586,7 +588,7 @@ META = {"name": "单次导航", "scheduler": DefaultScheduler}
 **替换整个流程。** 在用户配置中继承 `BaseScheduler`，实现 `run()`。
 调度器负责一次执行中的传送、路段顺序和异常重试，完成后应返回，让任务推进队列。
 已有自定义 `run()` 若自行循环，需要移除该循环。
-下面的例子只走到第一个途径点，停留两秒后结束。
+下面的例子只走到第一条已启用子路线的第一个途径点，停留两秒后结束。
 
 ```python
 from src.route import BaseScheduler
@@ -594,9 +596,12 @@ from src.route import BaseScheduler
 
 class FirstPointScheduler(BaseScheduler):
     def run(self):
-        self.go_to_start()
-        self.go_to_point(0)
-        self.task.sleep(2)
+        for index in range(len(self.route.subroutes)):
+            if self.is_subroute_enabled(index):
+                self.go_to_start(index)
+                self.go_to_point(self.route.subroute_offset(index))
+                self.task.sleep(2)
+                return
 
 
 META = {"name": "仅第一点", "scheduler": FirstPointScheduler}
@@ -623,7 +628,11 @@ META = {
   调度器也可以是接收 `(task, route)` 并返回新实例的工厂。
 
 `self.task` 提供取帧、输入、暂停感知的 `loop` 等接口。
-`self.route` 提供起点、途径点、参数和原始路段。整条运行前会校验并缓存各段。
+`self.route` 提供起点、途径点、参数和原始路段。运行前会校验并缓存已启用子路线的路段。
+路线和巡游在每次 `execute()` 开始时读取开关。
+自定义 `run()` 应通过 `is_subroute_enabled(index)` 跳过禁用项。
+向 `go_to_start` 或 `go_to_point` 传入禁用子路线的起点或途径点时，
+调度器会在移动前抛出 `RouteNavigationError`。
 `go_to_point(i)` 从该段起点沿录制轨迹到达终点，索引从 0 开始。
 动作导致角色偏离时，可用 `go_to_point(i, rejoin=True)` 尝试接回该段。
 跳段时由调度器负责先到达合适的出发位置。
@@ -814,14 +823,20 @@ OpenCV 定位单个清晰图标，在同一位置核对蓝紫主体、粉耳和�
 
 所有坐标均为世界坐标 `[x, z]`。各处 `options` 都必须是对象，无参数时写 `{}`。
 自定义字段放入相应的 `options`。切换类型只更新 `type`。
-在「路线管理」中可为路线新增、导入、调序、重命名、删除子路线，
+在「路线管理」中可为路线新增、导入、调序、重命名、删除子路线，点击「子路线管理」单独启用或禁用子路线（配置保存在
+`user_data/configs/subroute_settings.json`，不修改 `route.json`），
 或将多条从任意传送点出发的路线合并为一条新路线；原单起点路线与工坊旧包保持直接兼容。
-调度器按子路线顺序传送并执行
+调度器按子路线顺序传送并执行已启用的子路线
 （`go_to_start(subroute)`、`begin_subroute(subroute, lap)`），
 `self.route.points` 与 `on_point(index, lap)` 沿用全局顺序索引；
 某条子路线触发重试时只重跑当前子路线。
 
-列表只读路段首行，录完第一段后以该段的 `start` 显示实际起点。回放时核对首尾记录与段头坐标、相邻路段的衔接距离。整条运行在移动前校验所有路段。重录时核对前后段衔接，完整写入后原子替换单段文件。
+路线与巡游的开关按目录名保存，忽略大小写。编辑途径点、重录路段或切换路线类型会保留开关。
+增删、导入、调序、重命名子路线或更改起始传送点，以及工坊更新、回滚和卸载时，保存流程会清除该作品的旧开关。
+浏览旧页面不会清除新设置。开关文件无法读取时，无法启动受影响的路线或修改开关，修复文件后可重新加载。
+本地运行允许跳过已禁用的空子路线，分享和导入仍要求所有子路线完整。
+
+列表只读路段首行，录完第一段后以该段的 `start` 显示实际起点。回放时核对首尾记录与段头坐标、相邻路段的衔接距离。重录时核对前后段衔接，完整写入后原子替换单段文件。
 
 ### 角色模板与账号数据
 

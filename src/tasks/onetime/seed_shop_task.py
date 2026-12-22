@@ -52,6 +52,11 @@ class SeedShopTask(BaseGameTask):
         """仅在主界面按 H。确认后旧 HUD 可能持续数秒，必须见到加载页才允许移动。"""
         entering = None
         retry_at = 0.0
+        confirm_retry_at = 0.0
+        h_presses = 0
+        h_rejected = 0
+        prompt_direction = None
+        unknown_frames = 0
         start = self.active_time()
         for frame in self.loop(time_out=40, raise_if_time_out=False):
             if entering is None and self.active_time() - start > 10:
@@ -69,15 +74,37 @@ class SeedShopTask(BaseGameTask):
                 prompt = (0.27, 0.43, 0.73, 0.56)
                 direction = bool(self._map_text(frame, "enter_home", prompt))
                 if not direction and (entering_only or not self._map_text(frame, "leave_home", prompt)):
+                    unknown_frames += 1
                     continue
-                if entering is None or (direction == entering and now >= retry_at):
-                    if self.click(confirm) is not False:
-                        entering = direction
-                    retry_at = now + 1
-            elif entering is None and now >= retry_at and self._map_hud(frame):
-                self.send_key("h", down_time=0.09)
+                prompt_direction = direction
+                if entering is not None and direction != entering:
+                    unknown_frames += 1
+                    continue
+                if now < confirm_retry_at:
+                    continue
+                if self.click(confirm) is not False:
+                    entering = direction
+                confirm_retry_at = now + 1
                 retry_at = now + 1
+            elif entering is None:
+                if self._map_hud(frame):
+                    if now >= retry_at:
+                        if self.send_key("h", down_time=0.09) is False:
+                            h_rejected += 1
+                        h_presses += 1
+                        retry_at = now + 1
+                else:
+                    unknown_frames += 1
         if entering is None:
+            if prompt_direction is not None:
+                detail = f"prompt_direction={prompt_direction}, h_presses={h_presses}"
+            elif h_presses:
+                detail = f"h_presses={h_presses}, prompt_not_confirmed=True"
+            else:
+                detail = "not_on_main_hud=True, h_presses=0"
+            if h_rejected:
+                detail = f"{detail}, h_rejected={h_rejected}"
+            self.logger.warning(f"进出家园提示判定失败：{detail}, unknown_frames={unknown_frames}")
             raise WaitFailedException(self.tr("无法确认进出家园的提示。"))
         raise WaitFailedException(self.tr("进出家园后未检测到加载画面，已停止移动。"))
 

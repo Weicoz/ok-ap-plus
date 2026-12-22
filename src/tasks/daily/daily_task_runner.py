@@ -21,9 +21,19 @@
 from __future__ import annotations
 
 import contextlib
+import sys
 from collections.abc import Callable, Iterable
+from pathlib import Path
 
 from ok.task.exceptions import FinishedException, TaskDisabledException
+
+from src.plus.daily_run_log import (
+    EXIT_ABORTED,
+    EXIT_FAILED,
+    EXIT_SUCCESS,
+    DailyRunLedger,
+    classify_exception_code,
+)
 
 TaskItem = tuple[str, Callable[[], object]]
 # 可选的第三元素：开关谓词。提供时替代默认的 config.get(key) 判断（例如多开关 OR 逻辑）。
@@ -55,6 +65,8 @@ class DailyTaskRunner:
         task_items: Iterable[TaskItem | TaskItemWithSwitch],
         ensure_main_kwargs: dict | None = None,
         publish_info: bool = False,
+        *,
+        run_log_path: str | Path | None = None,
     ):
         """
         Args:
@@ -62,6 +74,7 @@ class DailyTaskRunner:
             task_items: 任务清单，元素为 (任务名, 执行函数) 或 (任务名, 执行函数, 开关谓词)。
             ensure_main_kwargs: 传给 task.ensure_main 的参数，默认沿用 ``recheck_time=2, time_out=90``。
             publish_info: 是否把五态写入 UI info。默认关闭，开启后会在面板上多出统计信息。
+            run_log_path: 结构化执行台账 JSONL 路径；默认走 OKAP_RUNS_LOG 或 logs/okap_daily_runs.jsonl。
         """
         self.task = task
         self.task_items = list(task_items)
@@ -88,6 +101,9 @@ class DailyTaskRunner:
         # 用这个标记区分「任务执行中异常」和「切号阶段异常」，避免用上一轮的残留状态补记一条假的轮次。
         self._round_entered: bool = False
         self._round_account = None
+        # 结构化脱敏执行台账（plus 扩展）：只记录，不参与成败判定与异常传播。
+        self._ledger = DailyRunLedger(task, log_path=run_log_path)
+        self._current_item_key: str | None = None
 
     def _tr(self, message: str) -> str:
         """翻译失败时退回原文，避免编排器把任务拖崩。"""
@@ -112,13 +128,20 @@ class DailyTaskRunner:
     def get_current_task_name(self) -> str:
         return str(self.current_task_key or self.final_summary.get("current_task", "") or "")
 
-    def set_task_failure(self, message: str, task_name: str | None = None, screenshot_taken: bool = False):
+    def set_task_failure(
+        self,
+        message: str,
+        task_name: str | None = None,
+        screenshot_taken: bool = False,
+        error_code: str | None = None,
+    ):
         """手动标记当前任务失败消息。
 
         Args:
             message: 失败消息文本。
             task_name: 任务名；为空时自动取当前正在执行的任务。
             screenshot_taken: 已自行截图时置 True，避免重复截图。
+            error_code: 结构化失败条目的错误码；未提供时记为 TASK_FAILURE。
         """
         resolved_task_name = str(task_name or self.get_current_task_name() or "").strip()
         if not resolved_task_name:
@@ -137,6 +160,13 @@ class DailyTaskRunner:
                     name=self._tr(resolved_task_name), message=resolved_message
                 )
             )
+        with contextlib.suppress(Exception):
+            self._ledger.record_manual_failure(
+                failed_task=resolved_task_name,
+                message=resolved_message,
+                error_code=error_code,
+                account=self._current_account_info(),
+            )
 
     def clear_task_failure(self, task_name: str):
         """任务成功后移除当前账号下对应的失败记录。"""
@@ -150,6 +180,8 @@ class DailyTaskRunner:
         self._round_account = self._current_account_info()
         self._round_entered = True
         self.final_summary["actual_repeat_total"] = repeat_total
+        self._current_item_key = None
+        self._ledger.begin_round(round_index, repeat_total)
 
     def _append_round_summary(self, round_index: int, repeat_total: int):
         if self._current_round_index is not None and any(
@@ -172,6 +204,15 @@ class DailyTaskRunner:
         self.final_summary.setdefault("per_round", []).append(round_summary)
         if round_summary["failed"]:
             self.final_summary.setdefault("all_fail_tasks", []).append((round_index, list(round_summary["failed"])))
+        summary_status = str(self.final_summary.get("status", "") or "")
+        with contextlib.suppress(Exception):
+            self._ledger.record_round_summary(
+                round_index=round_index,
+                repeat_total=repeat_total,
+                round_summary=round_summary,
+                summary_status=summary_status,
+                account=self._current_account_info(),
+            )
         return round_summary
 
     def _reset_task_status(self):
@@ -209,6 +250,7 @@ class DailyTaskRunner:
 
     def execute_task(self, key, func, predicate=None):
         """执行单个任务项，返回 True 表示可以继续，False 表示该项失败。"""
+        self._current_item_key = key
         if predicate is not None:
             enabled = bool(predicate())
         elif key in ALWAYS_RUN_KEYS:
@@ -219,33 +261,59 @@ class DailyTaskRunner:
         self.task_status["all"].remove(key)
         if not enabled:
             self.task_status["skipped"].append(key)
+            with contextlib.suppress(Exception):
+                self._ledger.record_skipped(task_name=key, account=self._current_account_info())
+            self._current_item_key = None
             return True
 
         self.current_task_key = key
         self.failure_screenshot_tasks.discard(key)
         self.final_summary["current_task"] = key
         self.task.log_info(self._tr("开始任务: {key}").format(key=self._tr(key)))
+        self._ledger.begin_task_attempt(key)
         self.task.ensure_main(**self.ensure_main_kwargs)
         result = func()
 
         if result is False:
+            task_started_at, task_duration_ms = self._ledger.attempt_timing()
             self.task_status["failed"].append(key)
-            self.set_task_failure(self._tr("任务返回 False"), task_name=key)
+            failure_message = self._tr("任务返回 False")
+            self.set_task_failure(failure_message, task_name=key, error_code="TASK_RETURNED_FALSE")
+            with contextlib.suppress(Exception):
+                self._ledger.record_task_outcome(
+                    status="failed",
+                    exit_code=EXIT_FAILED,
+                    error_code=self._ledger.attempt_failure_code or "TASK_RETURNED_FALSE",
+                    error_summary=self._ledger.attempt_failure_summary or failure_message,
+                    started_at=task_started_at,
+                    duration_ms=task_duration_ms,
+                    account=self._current_account_info(),
+                )
             if key not in self.failure_screenshot_tasks:
                 self.task.screenshot(f"DailyTask_FailTask_{key}")
             self.task.log_info(self._tr("任务 {key} 执行失败").format(key=self._tr(key)), notify=True)
             self.current_task_key = None
             self.final_summary["current_task"] = ""
+            self._current_item_key = None
+            self._ledger.clear_task_attempt()
             return False
 
         self.task_status["success"].append(key)
         self.clear_task_failure(key)
+        with contextlib.suppress(Exception):
+            self._ledger.record_task_outcome(
+                status="success", exit_code=EXIT_SUCCESS, account=self._current_account_info()
+            )
         self.current_task_key = None
         self.final_summary["current_task"] = ""
+        self._current_item_key = None
+        self._ledger.clear_task_attempt()
         return True
 
     def run(self, repeat_times: int = 1):
         """按清单顺序执行全部任务项，异常在记录与截图后继续向外传播。"""
+        with contextlib.suppress(Exception):
+            self._ledger.begin_run()
         self.task.log_info(self._tr("开始执行日常任务..."), notify=True)
         self.final_summary["status"] = "运行中"
         rounds = self._iter_rounds(repeat_times)
@@ -278,6 +346,13 @@ class DailyTaskRunner:
                         if ctx.boundary(
                             {"daily": self.task_status, "next": index + 1}, final=index + 1 == len(self.task_items)
                         ):
+                            with contextlib.suppress(Exception):
+                                self._ledger.record_yielded_round(
+                                    round_index=round_index,
+                                    repeat_total=repeat_total,
+                                    task_status=self.task_status,
+                                    account=self._current_account_info(),
+                                )
                             return
 
                 # 单轮时保持改造前的原文案，多轮才加轮次前缀
@@ -299,6 +374,10 @@ class DailyTaskRunner:
                 self._append_round_summary(round_index, repeat_total)
                 self._sync_task_status_info()
                 self._round_entered = False
+                self._current_round_index = None
+                self._current_repeat_total = 0
+                self._round_account = None
+                self._ledger.end_round()
 
             if not self._rounds_executed:
                 # 多账户模式下账号列表为空：一轮都没跑，不能把状态留在「运行中」
@@ -320,20 +399,80 @@ class DailyTaskRunner:
         except Exception as e:
             self.handle_exception(e)
         finally:
+            active_exception = sys.exc_info()[1]
+            with contextlib.suppress(Exception):
+                if active_exception is not None and not isinstance(active_exception, Exception):
+                    self._ledger.record_base_exception(
+                        active_exception,
+                        task_key=self._current_item_key or "",
+                        account=self._current_account_info(),
+                    )
+                self._ledger.finish_run(
+                    final_summary=self.final_summary,
+                    failure_details=self.failure_details,
+                    task_status=self.task_status,
+                    rounds_executed=self._rounds_executed,
+                    active_exception=active_exception,
+                )
             rounds.close()
 
     def handle_exception(self, e: Exception):
         """记录异常现场后重新抛出，保持「异常向外传播」的原有语义。"""
         stopped = isinstance(e, (TaskDisabledException, FinishedException))
+        error_code = classify_exception_code(e)
         self.final_summary["status"] = "已中止" if stopped else "异常结束"
         reason = str(e) or type(e).__name__
+        exception_summary = f"{type(e).__name__}: {reason}" if reason != type(e).__name__ else type(e).__name__
+        self._ledger.note_exception(error_code, exception_summary)
+        ledger_failed_task = str(self.current_task_key or self._current_item_key or self.get_current_task_name() or "")
+        attempt_started_at, attempt_duration_ms = self._ledger.attempt_timing()
+        failure_before = self._ledger.attempt_failure_recorded
         self.final_summary["exception"] = reason
         key = self.current_task_key
         self.final_summary["current_task"] = key or self.final_summary.get("current_task", "")
         if key is not None and not any(key in self.task_status[state] for state in ("success", "failed", "aborted")):
             self.task_status["aborted" if stopped else "failed"].append(key)
             if not stopped:
-                self.set_task_failure(self._tr("异常: {err}").format(err=reason), task_name=key)
+                self.set_task_failure(
+                    self._tr("异常: {err}").format(err=reason),
+                    task_name=key,
+                    error_code=error_code,
+                )
+
+        if self._ledger.active_attempt_key is not None:
+            with contextlib.suppress(Exception):
+                self._ledger.record_task_outcome(
+                    status="aborted" if stopped else "failed",
+                    exit_code=EXIT_ABORTED if stopped else EXIT_FAILED,
+                    error_code=error_code,
+                    error_summary=exception_summary,
+                    started_at=attempt_started_at,
+                    duration_ms=attempt_duration_ms,
+                    account=self._current_account_info(),
+                )
+        if not stopped:
+            failure_emitted_by_set = (not failure_before) and self._ledger.attempt_failure_recorded
+            if not failure_emitted_by_set:
+                if self._ledger.active_attempt_key:
+                    stage = "task"
+                elif self._current_item_key:
+                    stage = "task_setup"
+                elif self._round_entered:
+                    stage = "round"
+                else:
+                    stage = "runner"
+                with contextlib.suppress(Exception):
+                    self._ledger.record_failure_event(
+                        failed_task=ledger_failed_task,
+                        error_code=error_code,
+                        error_summary=exception_summary,
+                        stage=stage,
+                        started_at=attempt_started_at,
+                        duration_ms=attempt_duration_ms,
+                        account=self._current_account_info(),
+                    )
+        self._ledger.clear_task_attempt()
+        self._current_item_key = None
 
         # 只有真正进入过轮次才归档；切号阶段失败时 task_status 还是上一轮的残留，补记会产生错误数据
         if self._round_entered and self._current_round_index is not None:

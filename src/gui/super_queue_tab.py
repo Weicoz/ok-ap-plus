@@ -84,11 +84,14 @@ def _stamp(stamp):
 
 
 def _folders(store):
+    kind = "route" if isinstance(store, RouteStore) else "patrol"
     choices = {}
     for key in store.folders():
         try:
             plan = store.load(key)
-            if plan.runnable and (not isinstance(store, RouteStore) or plan.type_id in route_labels(plan)):
+            if store.settings.runnable(kind, plan) and (
+                not isinstance(store, RouteStore) or plan.type_id in route_labels(plan)
+            ):
                 choices[key] = plan.name
         except (OSError, ValueError, KeyError, SyntaxError):
             continue

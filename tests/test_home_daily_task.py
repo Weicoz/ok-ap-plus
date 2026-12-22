@@ -51,6 +51,7 @@ class TestHomeDailyFlow(unittest.TestCase):
     def test_default_only_harvests_and_hatches_even_with_seeds_selected(self):
         self.shop.config["红茄种子"] = True
         self.shop.run = self.steps.buy
+        self.assertIs(self.home.config["闪亮奇珍"], False)
         self.assertIs(self.home.config["自动买种子"], False)
         self.assertIs(self.home.config["自动孵蛋"], False)
         self.home.run()
@@ -76,11 +77,19 @@ class TestHomeDailyFlow(unittest.TestCase):
     def test_incubation_replaces_claim_only_visit_before_shop(self):
         self.shop.run = self.steps.buy
         self.home._add_seeds = self.steps.add_seeds
-        self.home.config.update({"自动孵蛋": True, "自动买种子": True, "自动添加种子": True})
+        self.enterContext(patch("src.tasks.onetime.home_daily_task.ShinyTreasureShop.run", self.steps.shiny))
+        self.home.config.update({"自动孵蛋": True, "自动买种子": True, "自动添加种子": True, "闪亮奇珍": True})
         self.home.run()
         self.assertEqual(
             self.steps.mock_calls,
-            [call.claim(self.home), call.incubate(), call.ui_ensure(page_main), call.buy(), call.add_seeds()],
+            [
+                call.claim(self.home),
+                call.incubate(),
+                call.ui_ensure(page_main),
+                call.buy(),
+                call.add_seeds(),
+                call.shiny(),
+            ],
         )
 
     def test_missing_incubator_does_not_silently_fall_back_to_collection(self):

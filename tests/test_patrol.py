@@ -1449,3 +1449,346 @@ class PatrolTest(unittest.TestCase):
         self.assertEqual(tab.subroute_index, 2)
         assert tab.canvas.area is not None
         self.assertEqual(tab.canvas.area.id, 100000)
+
+    def test_subroute_settings_survive_stale_refresh_and_failed_patrol_reorder(self):
+        from src.core.subroute_settings import subroute_settings
+
+        first = self.plan.subroutes[0]
+        other = replace(first, points=first.points[:1])
+        plan = self.store.update(self.plan, subroutes=(first, other))
+        tab = self._show_patrol(plan)
+        self._finish_report_load(tab)
+        second = self.store.create("Other", 100000, 1000003)
+        subroute_settings.set_enabled("patrol", second, [False])
+        subroute_settings.set_enabled("patrol", plan, [False, True])
+        before = subroute_settings.path.read_bytes()
+        with patch("src.core.subroute_settings.atomic_write", side_effect=PermissionError("settings busy")):
+            tab._move_subroute(1)
+        self.assertIn("settings busy", tab.message.text())
+        self.assertEqual(self.store.load(plan.directory.name), plan)
+        self.assertEqual(subroute_settings.path.read_bytes(), before)
+        with (
+            patch("src.patrol.store.workshop.atomic_write", side_effect=PermissionError("plan busy")),
+            self.assertRaises(PermissionError),
+        ):
+            self.store.update(plan, subroutes=plan.subroutes[::-1])
+        self.assertEqual(subroute_settings.path.read_bytes(), before)
+        swapped = self.store.update(plan, subroutes=plan.subroutes[::-1])
+        self.assertEqual(subroute_settings.enabled_states("patrol", swapped), (True, True))
+        current = self.store.update(swapped, subroutes=(replace(other, name="New"), first))
+        subroute_settings.set_enabled("patrol", current, [True, False])
+        tab._sync()
+        with self.assertRaises(ValueError):
+            self.store.set_subroute_enabled(plan, [True, True])
+        self.assertEqual(subroute_settings.enabled_states("patrol", current), (True, False))
+
+    def test_bad_subroute_entry_is_isolated_and_broken_file_blocks_run_without_overwriting(self):
+        from src.core.subroute_settings import subroute_settings
+
+        bad = self.store.create("Bad", 100000, 1000003)
+        bad = self.store.update(bad, points=(PatrolPoint(bad.origin[0] + 10, bad.origin[1]),))
+        path = subroute_settings.path
+        path.parent.mkdir(exist_ok=True, parents=True)
+        entry = {"fingerprint": "bad", "disabled": [False]}
+        path.write_text(json.dumps({"patrol": {bad.directory.name: entry}}), encoding="utf-8")
+        self.assertTrue(subroute_settings.runnable("patrol", self.plan))
+        subroute_settings.set_enabled("patrol", self.plan, [False])
+        self.assertEqual(json.loads(path.read_bytes())["patrol"][bad.directory.name], entry)
+        tab = self._show_patrol(bad)
+        self._finish_report_load(tab)
+        for raw in (path.read_bytes(), b"{"):
+            path.write_bytes(raw)
+            tab._refresh(bad.directory.name)
+            tab._sync()
+            self.assertFalse(tab.run_button.isEnabled())
+            self.assertFalse(tab.manage_subroutes.isEnabled())
+            self.assertIn(path.name, tab.message.text())
+            with self.assertRaises(ValueError):
+                subroute_settings.set_enabled("patrol", bad, [True])
+            self.assertEqual(path.read_bytes(), raw)
+
+    def test_custom_patrol_navigation_rejects_disabled_start_and_point_before_moving(self):
+        from src.core.subroute_settings import subroute_settings
+
+        plan = self.store.merge("Two", [self.plan.directory.name] * 2)
+        subroute_settings.set_enabled("patrol", plan, [False, True])
+        for method in ("go_to_start", "go_to_point"):
+            scheduler = self.flight()
+            scheduler.plan = plan
+            scheduler.locator = Mock(position=plan.origin)
+            scheduler.approach = Mock()
+            scheduler.run = lambda s=scheduler, m=method: getattr(s, m)(0)
+            with self.assertRaisesRegex(RouteNavigationError, "禁用"):
+                scheduler.execute()
+            scheduler.task.teleport_to.assert_not_called()
+            scheduler.approach.assert_not_called()
+            self.assertFalse(scheduler.completed)
+
+    def test_subroute_enabled_persistence_execution_yield_and_reports(self):
+        from src.core.subroute_settings import subroute_settings
+        from src.core.user_data import SUBROUTE_SETTINGS_FILE
+
+        second = self.store.create("Forest", 100000, 1000003)
+        fx, fz = second.origin
+        second = self.store.update(second, points=(PatrolPoint(fx + 14, fz + 6, 4),))
+        merged = self.store.merge("Three", [self.plan.directory.name, second.directory.name, self.plan.directory.name])
+        raw_patrol_before = (merged.directory / "patrol.json").read_bytes()
+        self.assertEqual(subroute_settings.enabled_states("patrol", merged), (True, True, True))
+        self.assertFalse(SUBROUTE_SETTINGS_FILE.exists())
+
+        # Disable subroutes 0 and 2 in config dir; patrol.json remains byte-for-byte untouched.
+        subroute_settings.set_enabled("patrol", merged, [False, True, False])
+        self.assertEqual(subroute_settings.enabled_states("patrol", merged), (False, True, False))
+        self.assertEqual((merged.directory / "patrol.json").read_bytes(), raw_patrol_before)
+        saved = json.loads(SUBROUTE_SETTINGS_FILE.read_text(encoding="utf-8"))
+        self.assertEqual(saved["patrol"][merged.directory.name]["disabled"], [0, 2])
+        self.assertTrue(saved["patrol"][merged.directory.name]["fingerprint"])
+
+        # Editing waypoints within a subroute keeps disabled state; updating subroutes discards it.
+        extra_point = replace(merged.subroutes[1], points=(*merged.subroutes[1].points, PatrolPoint(fx + 20, fz + 6)))
+        point_edited = self.store.update(merged, subroutes=(merged.subroutes[0], extra_point, merged.subroutes[2]))
+        self.assertEqual(subroute_settings.enabled_states("patrol", point_edited), (False, True, False))
+        reordered = self.store.update(
+            point_edited, subroutes=(point_edited.subroutes[1], point_edited.subroutes[0], point_edited.subroutes[2])
+        )
+        self.assertEqual(subroute_settings.enabled_states("patrol", reordered), (True, True, True))
+        self.assertFalse(SUBROUTE_SETTINGS_FILE.exists())
+        # Restoring original order must not revive discarded stale config.
+        merged = self.store.update(
+            reordered, subroutes=(reordered.subroutes[1], merged.subroutes[1], reordered.subroutes[2])
+        )
+        self.assertEqual(subroute_settings.enabled_states("patrol", merged), (True, True, True))
+        subroute_settings.set_enabled("patrol", merged, [False, True, False])
+
+        # Workshop-installed patrol stays unmodified when subroutes are disabled; update/rollback discards old config.
+        import hashlib
+
+        v1_manifest = {**package.suggest_manifest(merged.directory, "patrol"), "version": "1.0.0"}
+        v1_archive = package.build_package(merged.directory, v1_manifest)
+        v1_release = {
+            "origin": "https://example.invalid",
+            "work_id": 42,
+            "version_id": 1,
+            "sha256": hashlib.sha256(v1_archive).hexdigest(),
+            "file_size": len(v1_archive),
+            "type": "patrol",
+            "version": "1.0.0",
+        }
+        row = installer.install(v1_archive, v1_release)
+        installed = self.store.load(row["directory"])
+        installed_before = (row["path"] / "patrol.json").read_bytes()
+        subroute_settings.set_enabled("patrol", installed, [False, True, False])
+        self.assertEqual((row["path"] / "patrol.json").read_bytes(), installed_before)
+        self.assertFalse(installer.installed()[0]["modified"])
+
+        # Updating to v2 (even with identical subroute names/waypoints) discards the old disabled settings.
+        v2_manifest = {**v1_manifest, "version": "1.0.1"}
+        v2_archive = package.build_package(merged.directory, v2_manifest)
+        v2_release = {
+            **v1_release,
+            "version_id": 2,
+            "sha256": hashlib.sha256(v2_archive).hexdigest(),
+            "file_size": len(v2_archive),
+            "version": "1.0.1",
+        }
+        installer.install(v2_archive, v2_release)
+        installed_v2 = self.store.load(row["directory"])
+        self.assertEqual(subroute_settings.enabled_states("patrol", installed_v2), (True, True, True))
+
+        # Rollback and uninstall also discard any disabled settings for the workshop patrol.
+        subroute_settings.set_enabled("patrol", installed_v2, [True, False, True])
+        self.assertEqual(subroute_settings.enabled_states("patrol", installed_v2), (True, False, True))
+        installer.rollback(row["id"])
+        self.assertEqual(
+            subroute_settings.enabled_states("patrol", self.store.load(row["directory"])), (True, True, True)
+        )
+        subroute_settings.set_enabled("patrol", self.store.load(row["directory"]), [True, True, False])
+        installer.uninstall(row["id"])
+        self.assertNotIn(
+            row["directory"], json.loads(SUBROUTE_SETTINGS_FILE.read_text(encoding="utf-8")).get("patrol", {})
+        )
+
+        # PatrolScheduler skips disabled subroutes, computes remaining_seconds without them, and writes matching report.
+        scheduler = self.flight()
+        scheduler.plan = merged
+        task = scheduler.task
+        task.teleport_to.side_effect = [SimpleNamespace(area_id=100000, x=fx, z=fz)]
+        only_second = PatrolScheduler(task, second)
+        self.assertAlmostEqual(scheduler.remaining_seconds(), only_second.remaining_seconds(), places=4)
+        scheduler.execute()
+        self.assertEqual(task.teleport_to.call_args_list, [call(100000, 1000003)])
+        self.assertEqual(task.progress.completed, {2})
+        self.assertEqual(task.progress.disabled_subroutes, frozenset({0, 2}))
+        self.assertEqual(len(scheduler.tracks), 1)
+        self.assertEqual(scheduler.tracks[0][0], 100000)
+        report_dir = task.progress.report
+        loaded_report = load_report(report_dir)
+        self.assertEqual(loaded_report.completed, {2})
+        self.assertEqual(loaded_report.disabled_subroutes, frozenset({0, 2}))
+        self.assertEqual(latest_report(merged).report, report_dir)
+
+        # Disabling all subroutes blocks execution cleanly without affecting patrol.json.
+        subroute_settings.set_enabled("patrol", merged, [False, False, False])
+        self.assertFalse(subroute_settings.runnable("patrol", merged))
+        with self.assertRaises(ValueError):
+            PatrolScheduler(task, merged).execute()
+
+        # Super Queue yield/resume with disabled middle subroute does not mark disabled points completed.
+        subroute_settings.set_enabled("patrol", merged, [True, False, True])
+        sched = self.flight()
+        sched.plan = merged
+        q_task = sched.task
+        q_task.skip_id = ""
+        q_task.blocked = set()
+        member = Member("patrol", merged.directory.name)
+        queue = Scheduler(State(Plan((member,), production=True)))
+        queue.apply(queue.acquire(PRODUCTION.id, 0), Defer(5, {}), 0)
+        run = queue.acquire(member.id, 1)
+        q_task.queue_context = session = MemberSession(q_task, queue, run)
+        with patch("src.tasks.queue_members.time") as clock:
+            clock.time.return_value = 6
+            sched.execute()
+        self.assertEqual(q_task.progress.state, "yielded")
+        self.assertEqual(q_task.progress.completed, {0, 1})
+        assert isinstance(session.result, Yield)
+        queue.apply(run, session.result, 6)
+        queue.apply(queue.acquire(PRODUCTION.id, 6), Done(), 7)
+        resumed = PatrolScheduler(q_task, merged)
+        resumed.detect = lambda frame: ()
+        q_task.queue_context = MemberSession(q_task, queue, queue.acquire(member.id, 7))
+        self.position = merged.origin
+        resumed.execute()
+        self.assertEqual(q_task.progress.state, "completed")
+        self.assertEqual(q_task.progress.completed, {0, 1, 3, 4})
+        self.assertEqual(q_task.teleport_to.call_count, 2)
+
+        # Last enabled subroute finishes without yielding even if a trailing disabled subroute exists.
+        subroute_settings.set_enabled("patrol", merged, [True, False, False])
+        sched2 = self.flight()
+        sched2.plan = merged
+        q_task2 = sched2.task
+        q_task2.skip_id = ""
+        q_task2.blocked = set()
+        member2 = Member("patrol", merged.directory.name)
+        queue2 = Scheduler(State(Plan((member2,), production=True)))
+        queue2.apply(queue2.acquire(PRODUCTION.id, 0), Defer(5, {}), 0)
+        run2 = queue2.acquire(member2.id, 1)
+        q_task2.queue_context = session2 = MemberSession(q_task2, queue2, run2)
+        with patch("src.tasks.queue_members.time") as clock:
+            clock.time.return_value = 6
+            sched2.execute()
+        self.assertEqual(q_task2.progress.state, "completed")
+        self.assertIsNone(session2.result)
+
+    def test_patrol_tab_subroute_manager_dialog_persists_and_updates_ui(self):
+        from src.core.subroute_settings import subroute_settings
+        from src.gui.route_tab import SubrouteManagerDialog
+
+        app = QApplication.instance() or QApplication(["test", "-platform", "offscreen"])
+        other = self.store.create("Other", 100000, 1000003)
+        ox, oz = other.origin
+        other = self.store.update(other, points=(PatrolPoint(ox + 15, oz + 5),))
+        merged = self.store.merge("Multi", [self.plan.directory.name, other.directory.name])
+        raw_patrol_before = (merged.directory / "patrol.json").read_bytes()
+        tab = self._show_patrol(merged)
+        self._finish_report_load(tab)
+        self.assertTrue(tab.manage_subroutes.isEnabled())
+
+        def disable_first():
+            dialog = next(d for d in tab.findChildren(SubrouteManagerDialog) if d.isVisible())
+            self.assertEqual(len(dialog.checkboxes), 2)
+            dialog.checkboxes[0].setChecked(False)
+            dialog.ok_button.click()
+
+        QTimer.singleShot(0, disable_first)
+        tab.manage_subroutes.click()
+        app.processEvents()
+        self.assertEqual(subroute_settings.enabled_states("patrol", merged), (False, True))
+        self.assertEqual((merged.directory / "patrol.json").read_bytes(), raw_patrol_before)
+        self.assertIn("已禁用", tab.subroutes.itemText(0))
+        self.assertNotIn("已禁用", tab.subroutes.itemText(1))
+        self.assertIn("已启用 1/2 条", tab.summary.text())
+        self.assertTrue(tab.run_button.isEnabled())
+        self.assertFalse(tab.canvas.grab().isNull())
+
+        # Reordering subroutes discards old disabled config instead of risking misalignment.
+        tab.subroutes.setCurrentIndex(1)
+        app.processEvents()
+        tab.subroute_up.click()
+        app.processEvents()
+        reordered = self.store.load(merged.directory.name)
+        self.assertEqual(subroute_settings.enabled_states("patrol", reordered), (True, True))
+        self.assertNotIn("已禁用", tab.subroutes.itemText(0))
+        self.assertNotIn("已禁用", tab.subroutes.itemText(1))
+
+        # Swapping two unnamed subroutes on the exact same waypoint still discards old config.
+        dup = self.store.update(
+            reordered,
+            subroutes=(
+                PatrolSubroute(200000, 2000001, (PatrolPoint(self.x + 10, self.z),)),
+                PatrolSubroute(200000, 2000001, (PatrolPoint(self.x, self.z + 10),)),
+            ),
+        )
+        tab._refresh(dup.directory.name)
+        app.processEvents()
+        QTimer.singleShot(0, disable_first)
+        tab.manage_subroutes.click()
+        app.processEvents()
+        self.assertEqual(subroute_settings.enabled_states("patrol", tab.plan), (False, True))
+        tab.subroutes.setCurrentIndex(1)
+        app.processEvents()
+        tab.subroute_up.click()
+        app.processEvents()
+        self.assertEqual(subroute_settings.enabled_states("patrol", tab.plan), (True, True))
+
+        # Adding a subroute also discards old disabled config.
+        QTimer.singleShot(0, disable_first)
+        tab.manage_subroutes.click()
+        app.processEvents()
+        self.assertEqual(subroute_settings.enabled_states("patrol", tab.plan), (False, True))
+
+        def accept_new_subroute():
+            dialog = next(d for d in tab.findChildren(Dialog) if d.isVisible())
+            dialog.ok_button.click()
+
+        QTimer.singleShot(0, accept_new_subroute)
+        tab.add_subroute.click()
+        app.processEvents()
+        self.assertEqual(subroute_settings.enabled_states("patrol", tab.plan), (True, True, True))
+
+        # Restore original reordered plan for progress and disable-all checks.
+        reordered = self.store.update(tab.plan, subroutes=reordered.subroutes)
+        tab._refresh(reordered.directory.name)
+        app.processEvents()
+
+        # Live/completed progress displays completed/enabled point count.
+        tab.task.progress = Progress(
+            reordered,
+            "completed",
+            None,
+            frozenset({0}),
+            other.origin,
+            (),
+            None,
+            subroute=0,
+            disabled_subroutes=frozenset({1}),
+        )
+        tab._sync()
+        self.assertIn("1/1", tab.status.text())
+        self.assertFalse(tab.canvas.grab().isNull())
+
+        # Disabling all subroutes disables Run while keeping Share enabled for complete plans.
+        tab.task.progress = None
+        tab._sync()
+
+        def disable_all():
+            dialog = next(d for d in tab.findChildren(SubrouteManagerDialog) if d.isVisible())
+            dialog.clear_all.click()
+            dialog.ok_button.click()
+
+        QTimer.singleShot(0, disable_all)
+        tab.manage_subroutes.click()
+        app.processEvents()
+        self.assertEqual(subroute_settings.enabled_states("patrol", reordered), (False, False))
+        self.assertFalse(tab.run_button.isEnabled())
+        self.assertTrue(tab.share.isEnabled())

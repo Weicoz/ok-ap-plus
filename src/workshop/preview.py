@@ -1,23 +1,25 @@
 """Validate recorded segments and render a map preview from their world coordinates."""
 
 import math
+from dataclasses import replace
 from io import BytesIO
 from pathlib import Path
 
 from PIL import Image, ImageDraw, ImageOps
 
+from src.core.subroute_settings import subroute_settings
 from src.data.game_map import MapArea, map_catalog
 from src.data.map_images import cached_map
 from src.route.store import SUBROUTES_DIR, RouteStore
 
 
-def patrol_summary(files, *, draw_cover=False):
+def patrol_summary(files, *, draw_cover=False, execution_folder=None):
     from src.patrol.store import Patrol
 
     if "patrol.json" not in files or "route.json" in files:
         raise ValueError("Expected patrol.json for a patrol")
-    plan = Patrol.parse(Path("."), files["patrol.json"])
-    if not plan.runnable:
+    plan = Patrol.parse(execution_folder or Path("."), files["patrol.json"])
+    if not plan.runnable and (execution_folder is None or not subroute_settings.runnable("patrol", plan)):
         raise ValueError("Every subroute in a shared patrol needs at least one point")
     catalog = map_catalog()
     area_names = list(dict.fromkeys(catalog[area_id].name for area_id in plan.areas))
@@ -56,12 +58,17 @@ def patrol_summary(files, *, draw_cover=False):
     return summary, output.getvalue()
 
 
-def route_summary(folder: Path, *, draw_cover: bool = False) -> tuple[dict, bytes | None]:
+def route_summary(
+    folder: Path, *, draw_cover: bool = False, execution_folder: Path | None = None
+) -> tuple[dict, bytes | None]:
     try:
         route = RouteStore(folder.parent).load(folder.name)
     except KeyError as exc:
         raise ValueError(f"Unknown route area or missing field: {exc}") from exc
-    if not route.runnable:
+    # Only local execution can use the installed folder's switches. Archives must be complete on their own.
+    if not route.runnable and (
+        execution_folder is None or not subroute_settings.runnable("route", replace(route, directory=execution_folder))
+    ):
         raise ValueError("Every subroute in a shared route needs at least one segment")
     if route.is_multi:
         expected = {

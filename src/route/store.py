@@ -16,6 +16,7 @@ from uuid import uuid4
 from PySide6.QtCore import QFile
 
 from src.core import queue_plans
+from src.core.subroute_settings import subroute_settings
 from src.core.user_data import ROUTE_DIR, ROUTE_META_NAME, ROUTE_PLANS_FILE
 from src.data.game_map import map_catalog
 from src.workshop import store as workshop
@@ -393,8 +394,9 @@ def _multi_manifest(route: Route, entries: list[dict], *, name: str | None = Non
 class RouteStore:
     _lock = RLock()
 
-    def __init__(self, directory=ROUTE_DIR):
+    def __init__(self, directory=ROUTE_DIR, *, settings=subroute_settings):
         self.directory = Path(directory)
+        self.settings = settings
 
     def create(self, name, area, waypoint, origin, *, type_id, options=None):
         type_id = _type_id(type_id)
@@ -507,6 +509,16 @@ class RouteStore:
         with self._lock:
             return sorted(file.parent.name for file in self.directory.glob("*/route.json"))
 
+    def set_subroute_enabled(self, route: Route, states):
+        with workshop.editing(route.directory), self._lock:
+            if self.load(route.directory.name) != route:
+                raise ValueError("Route changed while editing")
+            self.settings.set_enabled("route", route, states)
+
+    def _write_subroutes(self, route: Route, entries: list[dict]):
+        with self.settings.changing("route", route.directory.name):
+            _write_lines(route.directory / "route.json", [_multi_manifest(route, entries)])
+
     def set_type(self, route: Route, type_id: str) -> Route:
         """Switch behavior without rewriting recordings or discarding custom options."""
         type_id = _type_id(type_id)
@@ -583,7 +595,7 @@ class RouteStore:
                         "options": options,
                     }
                 )
-                _write_lines(current.directory / "route.json", [_multi_manifest(current, entries)])
+                self._write_subroutes(current, entries)
             except BaseException:
                 for path in reversed(created):
                     shutil.rmtree(path, ignore_errors=True)
@@ -632,7 +644,7 @@ class RouteStore:
                             "options": sub_options,
                         }
                     )
-                _write_lines(current.directory / "route.json", [_multi_manifest(current, entries)])
+                self._write_subroutes(current, entries)
             except BaseException:
                 for path in reversed(created):
                     shutil.rmtree(path, ignore_errors=True)
@@ -698,7 +710,7 @@ class RouteStore:
             try:
                 entries, created, old_files = self._prepare_multi(current)
                 entries[subroute]["name"] = name
-                _write_lines(current.directory / "route.json", [_multi_manifest(current, entries)])
+                self._write_subroutes(current, entries)
             except BaseException:
                 for path in reversed(created):
                     shutil.rmtree(path, ignore_errors=True)
@@ -718,7 +730,7 @@ class RouteStore:
             if order == list(range(len(current.subroutes))):
                 return current
             entries = [current.subroutes[i].manifest_entry() for i in order]
-            _write_lines(current.directory / "route.json", [_multi_manifest(current, entries)])
+            self._write_subroutes(current, entries)
             return self.load(current.directory.name)
 
     def remove_subroute(self, route: Route, subroute: int) -> Route:
@@ -730,7 +742,7 @@ class RouteStore:
                 raise ValueError("Cannot remove the only subroute")
             removed = current.subroutes[subroute]
             entries = [sub.manifest_entry() for i, sub in enumerate(current.subroutes) if i != subroute]
-            _write_lines(current.directory / "route.json", [_multi_manifest(current, entries)])
+            self._write_subroutes(current, entries)
             if removed.id:
                 shutil.rmtree(removed.directory, ignore_errors=True)
             return self.load(current.directory.name)
@@ -745,8 +757,9 @@ class RouteStore:
                 raise workshop.error(workshop.UNINSTALL)
             # Move the whole folder in one operation, including recordings copied from another installation.
             directory = QFile(str(folder))
-            if not directory.moveToTrash():
-                raise OSError(directory.errorString())
+            with self.settings.changing("route", key):
+                if not directory.moveToTrash():
+                    raise OSError(directory.errorString())
 
     def save_segment(self, route, index, path, *, options=None, subroute: int = 0):
         with workshop.editing(route.directory), self._lock:

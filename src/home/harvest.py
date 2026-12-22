@@ -49,42 +49,75 @@ def claim_home(task):
     pending = None
     retry_at = 0.0
     home_since = None
-    for frame in task.loop(10 + len(_CLAIM_FEATURES) * _CLAIM_RESULT_TIMEOUT):
-        if frame is None:
-            home_since = None
-            continue
-        if find_levelup_popup(task, frame):
-            task.click(task.safe_box)
-        elif close := task.find_one(FeatureList.home_claim_cross, frame=frame):
-            if pending is not None:
-                completed.add(pending)
-                pending = None
-            task.click(close)
-        elif task.find_one(FeatureList.home_kibo_manage, frame=frame):
-            now = task.active_time()
-            if home_since is None:
-                home_since = now
-            elapsed = now - home_since
-            if pending is not None:
-                if elapsed >= _CLAIM_RESULT_TIMEOUT:
-                    # 个别位置没有可领物品，但徽标仍然存在。保留另一个位置的领取机会。
+    frames_seen = 0
+    missing_frames = 0
+    loading_frames = 0
+    unknown_frames = 0
+    levelup_clicks = 0
+    particle_cap_clicks = 0
+    close_clicks = 0
+    try:
+        for frame in task.loop(10 + len(_CLAIM_FEATURES) * _CLAIM_RESULT_TIMEOUT):
+            frames_seen += 1
+            if frame is None:
+                missing_frames += 1
+                home_since = None
+                continue
+            if task.is_loading_screen(frame):
+                loading_frames += 1
+                home_since = None
+                continue
+            if find_levelup_popup(task, frame):
+                levelup_clicks += 1
+                task.click(task.safe_box)
+            elif task._handle_element_particle_cap_overlay(frame) is True:
+                # 领取触发元素微粒上限警告框时安全取消，放弃当前已满槽位并保留另一槽位机会。
+                particle_cap_clicks += 1
+                if pending is not None:
                     completed.add(pending)
                     pending = None
-                elif elapsed >= 0.5 and now >= retry_at and (target := task.find_one(pending, frame=frame)):
-                    task.click(target)
-                    retry_at = now + 1
+                home_since = None
+            elif close := task.find_one(FeatureList.home_claim_cross, frame=frame):
+                close_clicks += 1
                 if pending is not None:
-                    continue
-            for feature in _CLAIM_FEATURES:
-                if feature not in completed and (target := task.find_one(feature, frame=frame)):
-                    task.click(target)
-                    pending = feature
-                    retry_at = now + 1
+                    completed.add(pending)
+                    pending = None
+                task.click(close)
+            elif task.find_one(FeatureList.home_kibo_manage, frame=frame):
+                now = task.active_time()
+                if home_since is None:
                     home_since = now
-                    break
+                elapsed = now - home_since
+                if pending is not None:
+                    if elapsed >= _CLAIM_RESULT_TIMEOUT:
+                        # 个别位置没有可领物品，但徽标仍然存在。保留另一个位置的领取机会。
+                        completed.add(pending)
+                        pending = None
+                    elif elapsed >= 0.5 and now >= retry_at and (target := task.find_one(pending, frame=frame)):
+                        task.click(target)
+                        retry_at = now + 1
+                    if pending is not None:
+                        continue
+                for feature in _CLAIM_FEATURES:
+                    if feature not in completed and (target := task.find_one(feature, frame=frame)):
+                        task.click(target)
+                        pending = feature
+                        retry_at = now + 1
+                        home_since = now
+                        break
+                else:
+                    if elapsed >= 1:
+                        return
+                continue
             else:
-                if elapsed >= 1:
-                    return
-            continue
-        home_since = None
-        task.sleep(0.1)
+                unknown_frames += 1
+            home_since = None
+            task.sleep(0.1)
+    except TimeoutError:
+        task.logger.warning(
+            f"家园收获等待超时：frames={frames_seen} missing={missing_frames} loading={loading_frames} "
+            f"unknown={unknown_frames} levelup_clicks={levelup_clicks} close_clicks={close_clicks} "
+            f"particle_cap_clicks={particle_cap_clicks} "
+            f"completed={len(completed)} pending={pending is not None}"
+        )
+        raise

@@ -24,6 +24,7 @@ class PatrolMap(QWidget):
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
         self.area = self.plan = self.progress = None
         self.subroute = 0
+        self.subroute_enabled: tuple[bool, ...] = ()
         self.selected = -1
         self.editable = False
         self.zoom = 1.0
@@ -247,25 +248,41 @@ class PatrolMap(QWidget):
         progress = self.progress
         multi = len(self.plan.subroutes) > 1
         area_subs = self._area_subroutes()
+
+        def _is_enabled(index):
+            return self.subroute_enabled[index] if index < len(self.subroute_enabled) else True
+
         if progress:
             active_seg = progress.segment
+            disabled_line = QColor(130, 150, 170, 95)
+            disabled_dot = QColor(150, 165, 180, 130)
             legs = []
-            for _sub_index, offset, sub in area_subs:
+            for sub_index, offset, sub in area_subs:
+                sub_on = sub_index not in progress.disabled_subroutes
                 coords = list(map(self.to_screen, sub.path))
                 for local_i in range(len(coords) - 1):
                     global_i = offset + local_i
-                    legs.append((global_i == active_seg, global_i, coords[local_i], coords[local_i + 1]))
+                    legs.append((global_i == active_seg, global_i, sub_on, coords[local_i], coords[local_i + 1]))
             # Draw the active leg last so overlapping return trips still show their direction.
-            for is_active, global_i, a, b in sorted(legs, key=lambda item: item[0]):
+            for is_active, global_i, enabled, a, b in sorted(legs, key=lambda item: item[0]):
                 done = global_i in progress.completed
-                color = CURRENT if is_active else DONE if done else PENDING
+                color = CURRENT if is_active else DONE if done else PENDING if enabled else disabled_line
                 arrow(a, b, color, dashed=not done and not is_active)
             for sub_index, offset, sub in area_subs:
+                sub_on = sub_index not in progress.disabled_subroutes
                 coords = list(map(self.to_screen, sub.path))
-                dot(coords[0], DONE, 13, f"S{sub_index + 1}" if multi else "S")
+                dot(coords[0], DONE if sub_on else disabled_dot, 13, f"S{sub_index + 1}" if multi else "S")
                 for local_i, pos in enumerate(coords[1:]):
                     global_i = offset + local_i
-                    color = CURRENT if global_i == active_seg else DONE if global_i in progress.completed else "white"
+                    color = (
+                        CURRENT
+                        if global_i == active_seg
+                        else DONE
+                        if global_i in progress.completed
+                        else "white"
+                        if sub_on
+                        else disabled_dot
+                    )
                     dot(pos, color, 12, str(global_i + 1))
             for (xz, source), numbers in discovery_markers(progress.discoveries, self.area.id).items():
                 pos = self.to_screen(xz)
@@ -292,23 +309,40 @@ class PatrolMap(QWidget):
         muted_line = QColor(180, 205, 232, 130)
         muted_start = QColor(64, 227, 156, 150)
         muted_dot = QColor(235, 242, 250, 160)
+        disabled_edit_line = QColor(140, 160, 180, 80)
+        disabled_edit_dot = QColor(160, 175, 190, 100)
         for sub_index, _, sub in area_subs:
             if sub_index == self.subroute:
                 continue
+            sub_on = _is_enabled(sub_index)
             coords = list(map(self.to_screen, sub.path))
+            line_color = muted_line if sub_on else disabled_edit_line
+            start_color = muted_start if sub_on else disabled_edit_dot
+            dot_color = muted_dot if sub_on else disabled_edit_dot
             for i in range(len(coords) - 1):
-                arrow(coords[i], coords[i + 1], muted_line, dashed=True, width=2, outline=4)
-            dot(coords[0], muted_start, 10, f"S{sub_index + 1}")
+                arrow(coords[i], coords[i + 1], line_color, dashed=True, width=2, outline=4)
+            dot(coords[0], start_color, 10, f"S{sub_index + 1}")
             for pos in coords[1:]:
-                dot(pos, muted_dot, 7)
+                dot(pos, dot_color, 7)
 
         active = self._active_subroute()
         if active and active.area_id == self.area.id:
+            active_on = _is_enabled(self.subroute)
             coords = list(map(self.to_screen, active.path))
             for i in range(len(coords) - 1):
-                arrow(coords[i], coords[i + 1], PENDING)
-            dot(coords[0], DONE, 13, f"S{self.subroute + 1}" if multi else "S")
+                arrow(
+                    coords[i],
+                    coords[i + 1],
+                    PENDING if active_on else QColor(165, 185, 205),
+                    dashed=not active_on,
+                )
+            dot(
+                coords[0],
+                DONE if active_on else QColor(150, 165, 180),
+                13,
+                f"S{self.subroute + 1}" if multi else "S",
+            )
             for i, pos in enumerate(coords[1:]):
                 if i == self.selected:
                     dot(pos, PLAYER, 16)
-                dot(pos, "white", 12, str(i + 1))
+                dot(pos, "white" if active_on else QColor(200, 210, 220), 12, str(i + 1))

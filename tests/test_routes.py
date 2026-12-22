@@ -2778,6 +2778,8 @@ class TestRouteSubroutes(unittest.TestCase):
         directory = TemporaryDirectory()
         self.addCleanup(directory.cleanup)
         self.root = Path(directory.name)
+        self.settings_file = self.root / "configs" / "subroute_settings.json"
+        self.enterContext(patch("src.core.user_data.SUBROUTE_SETTINGS_FILE", self.settings_file))
         self.store = RouteStore(self.root / "route")
         self.area1 = map_catalog()[100000]
         self.wp1 = self.area1.waypoint(1000003)
@@ -2970,3 +2972,331 @@ class TestRouteSubroutes(unittest.TestCase):
         assert tab.route is not None
         self.assertEqual(tab.route.name, "对话框合并")
         self.assertGreaterEqual(len(tab.route.subroutes), 2)
+
+    def test_stale_route_views_cannot_erase_new_settings_or_bypass_them_by_case(self):
+        from src.core.subroute_settings import subroute_settings
+
+        path = self.settings_file
+        old = self.store.merge("合集", [self.r1.directory.name, self.r2.directory.name], type_id="shiny")
+        current = self.store.reorder_subroutes(old, [1, 0])
+        subroute_settings.set_enabled("route", current, [False, False])
+        before = path.read_bytes()
+        self.assertEqual(subroute_settings.enabled_states("route", old), (True, True))
+        with self.assertRaises(ValueError):
+            self.store.set_subroute_enabled(old, [True, True])
+        self.assertEqual(path.read_bytes(), before)
+        upper = self.store.load(current.directory.name.upper())
+        self.assertFalse(subroute_settings.runnable("route", upper))
+        subroute_settings.set_enabled("route", upper, [True, False])
+        self.assertEqual(subroute_settings.enabled_states("route", current), (True, False))
+        self.assertEqual(len(json.loads(path.read_bytes())["route"]), 1)
+        subroute_settings.delete("route", upper.directory.name)
+        self.assertFalse(path.exists())
+
+    def test_route_add_failure_and_late_completion_preserve_settings_and_return_to_idle(self):
+        from src.core.subroute_settings import subroute_settings
+
+        app = QApplication.instance() or QApplication(["test", "-platform", "offscreen"])
+        tab = RouteTab(self.store)
+        self.addCleanup(tab.close)
+        tab._refresh(self.r1.directory.name)
+        subroute_settings.set_enabled("route", self.r1, [False])
+        subroute_settings.set_enabled("route", self.r2, [False])
+        tab.phase = "working"
+        with (
+            patch("src.core.subroute_settings.atomic_write", side_effect=PermissionError("settings busy")),
+            self.assertRaises(PermissionError) as failure,
+        ):
+            self.store.add_subroute(self.r1, self.area2, self.wp2, self.wp2.spawn_xz)
+        tab._finished(None, failure.exception)
+        self.assertEqual(tab.phase, "idle")
+        self.assertIn("settings busy", tab.message.text())
+        self.assertEqual(self.store.load(self.r1.directory.name), self.r1)
+        self.assertEqual(subroute_settings.enabled_states("route", self.r1), (False,))
+
+        tab.phase = "working"
+        added = self.store.add_subroute(self.r1, self.area2, self.wp2, self.wp2.spawn_xz)
+        self.assertEqual(subroute_settings.enabled_states("route", added), (True, True))
+        subroute_settings.set_enabled("route", added, [True, False])
+        tab._finished(added, None)
+        app.processEvents()
+        self.assertEqual(tab.phase, "idle")
+        self.assertEqual(subroute_settings.enabled_states("route", added), (True, False))
+        self.settings_file.write_bytes(b"{")
+        tab._refresh(added.directory.name)
+        self.assertFalse(tab.manage_subroutes.isEnabled())
+        self.assertIn(self.settings_file.name, tab.message.text())
+        self.assertEqual(self.settings_file.read_bytes(), b"{")
+
+    def test_custom_route_navigation_rejects_disabled_start_and_point_before_moving(self):
+        from src.core.subroute_settings import subroute_settings
+
+        route = self.store.merge("合集", [self.r1.directory.name, self.r2.directory.name], type_id="shiny")
+        subroute_settings.set_enabled("route", route, [False, True])
+        task = Mock(tr=str)
+        for method in ("go_to_start", "go_to_point"):
+            scheduler = DefaultScheduler(task, route)
+            scheduler.run = lambda s=scheduler, m=method: getattr(s, m)(0)
+            with self.assertRaisesRegex(RouteNavigationError, "禁用"):
+                scheduler.execute()
+        task.teleport_to.assert_not_called()
+        task.replay_segment.assert_not_called()
+
+    def test_subroute_enabled_persistence_execution_and_queue_boundaries(self):
+        from src.core.subroute_settings import subroute_settings
+        from src.super_queue.model import PRODUCTION
+        from src.super_queue.scheduler import Defer, Done, Scheduler, State, Yield
+        from src.tasks.queue_members import MemberSession
+
+        settings_file = self.settings_file
+
+        merged = self.store.merge(
+            "三段合集", [self.r1.directory.name, self.r2.directory.name, self.r1.directory.name], type_id="shiny"
+        )
+        raw_route_before = (merged.directory / "route.json").read_bytes()
+        self.assertEqual(subroute_settings.enabled_states("route", merged), (True, True, True))
+        self.assertFalse(settings_file.exists())
+
+        # Disable subroutes 0 and 2 in config dir; route.json must remain byte-for-byte untouched.
+        subroute_settings.set_enabled("route", merged, [False, True, False])
+        self.assertEqual(subroute_settings.enabled_states("route", merged), (False, True, False))
+        self.assertEqual((merged.directory / "route.json").read_bytes(), raw_route_before)
+        saved = json.loads(settings_file.read_text(encoding="utf-8"))
+        entry = saved["route"][merged.directory.name]
+        self.assertEqual(entry["disabled"], [merged.subroutes[0].id, merged.subroutes[2].id])
+        self.assertTrue(entry["fingerprint"])
+
+        # Recording a segment or switching type does not alter subroute structure and keeps disabled states.
+        same_struct = self.store.save_segment(merged, 0, self.seg1, subroute=0)
+        same_struct = self.store.set_type(same_struct, "shiny")
+        self.assertEqual(subroute_settings.enabled_states("route", same_struct), (False, True, False))
+
+        # Structural subroute updates discard old config instead of risking misalignment (and no zombie restore).
+        reordered = self.store.reorder_subroutes(same_struct, [1, 0, 2])
+        self.assertEqual(subroute_settings.enabled_states("route", reordered), (True, True, True))
+        self.assertFalse(settings_file.exists())
+        restored_order = self.store.reorder_subroutes(reordered, [1, 0, 2])
+        self.assertEqual(subroute_settings.enabled_states("route", restored_order), (True, True, True))
+
+        # Rename, import, add, and remove subroutes all invalidate stale disabled config.
+        subroute_settings.set_enabled("route", restored_order, [False, True, True])
+        renamed = self.store.rename_subroute(restored_order, 0, "改名北线")
+        self.assertEqual(subroute_settings.enabled_states("route", renamed), (True, True, True))
+        self.assertFalse(settings_file.exists())
+
+        subroute_settings.set_enabled("route", renamed, [False, True, True])
+        imported = self.store.import_subroutes(renamed, [self.r1.directory.name])
+        self.assertEqual(subroute_settings.enabled_states("route", imported), (True, True, True, True))
+        self.assertFalse(settings_file.exists())
+
+        subroute_settings.set_enabled("route", imported, [True, False, True, True])
+        removed = self.store.remove_subroute(imported, 0)
+        self.assertEqual(subroute_settings.enabled_states("route", removed), (True, True, True))
+        self.assertFalse(settings_file.exists())
+
+        # Single-subroute flat route toggles without modifying route.json or moving jsonl files.
+        flat_before = (self.r1.directory / "route.json").read_bytes()
+        subroute_settings.set_enabled("route", self.r1, [False])
+        self.assertFalse(subroute_settings.runnable("route", self.r1))
+        self.assertEqual((self.r1.directory / "route.json").read_bytes(), flat_before)
+        self.assertTrue((self.r1.directory / "0001.jsonl").is_file())
+        subroute_settings.set_enabled("route", self.r1, [True])
+        self.assertTrue(subroute_settings.runnable("route", self.r1))
+        self.assertFalse(settings_file.exists())
+
+        # Execution skips disabled subroutes and preserves global point indices.
+        three = self.store.merge(
+            "执行测试", [self.r1.directory.name, self.r2.directory.name, self.r1.directory.name], type_id="shiny"
+        )
+        subroute_settings.set_enabled("route", three, [False, True, False])
+        task = Mock(tr=str)
+        task._can_drive.return_value = True
+        task.loop.side_effect = lambda **_: range(2)
+        scheduler = ShinyScheduler(task, three)
+        scheduler._clear_site = Mock(return_value=False)
+        scheduler.execute()
+        self.assertEqual(task.teleport_to.call_args_list, [call(200000, 2000001)])
+        self.assertEqual([c.args[1] for c in task.replay_segment.call_args_list], [1, 2])
+
+        # A disabled empty subroute does not block running enabled subroutes.
+        with_empty = self.store.add_subroute(self.r1, self.area2, self.wp2, self.wp2.spawn_xz, name="空段")
+        self.assertFalse(subroute_settings.runnable("route", with_empty))
+        subroute_settings.set_enabled("route", with_empty, [True, False])
+        self.assertTrue(subroute_settings.runnable("route", with_empty))
+        task2 = Mock(tr=str)
+        task2._can_drive.return_value = True
+        task2.loop.side_effect = lambda **_: range(2)
+        DefaultScheduler(task2, with_empty).execute()
+        self.assertEqual(task2.teleport_to.call_args_list, [call(100000, 1000003)])
+        self.assertEqual([c.args[1] for c in task2.replay_segment.call_args_list], [0])
+
+        # Disabling all subroutes prevents execution cleanly.
+        subroute_settings.set_enabled("route", three, [False, False, False])
+        self.assertFalse(subroute_settings.runnable("route", three))
+        with self.assertRaises(RouteNavigationError):
+            DefaultScheduler(Mock(tr=str), three).execute()
+
+        # Super Queue boundary treats the last enabled subroute as final (no bogus yield).
+        subroute_settings.set_enabled("route", three, [True, True, False])
+        q_task = Mock(tr=str, skip_id="", blocked=set())
+        q_task.active_time.return_value = 0.0
+        q_task._can_drive.return_value = True
+        q_task.loop.side_effect = lambda **_: range(2)
+        member = Member("route", three.directory.name)
+        queue = Scheduler(State(Plan((member,), production=True)))
+        queue.apply(queue.acquire(PRODUCTION.id, 0), Defer(5, {}), 0)
+        run = queue.acquire(member.id, 1)
+        q_task.queue_context = session = MemberSession(q_task, queue, run)
+        with patch("src.tasks.queue_members.time") as clock:
+            clock.time.return_value = 1
+
+            # No preemption yet after subroute 0; becomes due during subroute 1 (last enabled).
+            def bump_clock(_route, index, _segment):
+                if index == 1:
+                    clock.time.return_value = 6
+
+            q_task.replay_segment.side_effect = bump_clock
+            DefaultScheduler(q_task, three).execute()
+            self.assertEqual(clock.time.return_value, 6)
+        self.assertIsNone(session.result)
+        self.assertEqual([c.args[1] for c in q_task.replay_segment.call_args_list], [0, 1, 2])
+
+        # Super Queue yields after subroute 0 and skips disabled subroute 1 upon resume.
+        subroute_settings.set_enabled("route", three, [True, False, True])
+        q_task2 = Mock(tr=str, skip_id="", blocked=set())
+        q_task2.active_time.return_value = 0.0
+        q_task2._can_drive.return_value = True
+        q_task2.loop.side_effect = lambda **_: range(2)
+        member2 = Member("route", three.directory.name)
+        queue2 = Scheduler(State(Plan((member2,), production=True)))
+        queue2.apply(queue2.acquire(PRODUCTION.id, 0), Defer(5, {}), 0)
+        run2 = queue2.acquire(member2.id, 1)
+        q_task2.queue_context = session2 = MemberSession(q_task2, queue2, run2)
+        with patch("src.tasks.queue_members.time") as clock:
+            clock.time.return_value = 6
+            DefaultScheduler(q_task2, three).execute()
+        self.assertIsInstance(session2.result, Yield)
+        assert isinstance(session2.result, Yield)
+        queue2.apply(run2, session2.result, 6)
+        queue2.apply(queue2.acquire(PRODUCTION.id, 6), Done(), 7)
+        q_task2.queue_context = MemberSession(q_task2, queue2, queue2.acquire(member2.id, 7))
+        DefaultScheduler(q_task2, three).execute()
+        self.assertEqual(q_task2.teleport_to.call_args_list, [call(100000, 1000003), call(100000, 1000003)])
+        self.assertEqual([c.args[1] for c in q_task2.replay_segment.call_args_list], [0, 3])
+
+    def test_route_tab_subroute_manager_dialog_persists_and_updates_ui(self):
+        from src.core.subroute_settings import subroute_settings
+        from src.gui.route_tab import SubrouteManagerDialog
+
+        settings_file = self.settings_file
+
+        app = QApplication.instance() or QApplication(["test", "-platform", "offscreen"])
+        merged = self.store.merge("双图合集", [self.r1.directory.name, self.r2.directory.name], type_id="shiny")
+        raw_route_before = (merged.directory / "route.json").read_bytes()
+        tab = RouteTab(self.store)
+        task = SuperQueueTask(Mock(), Mock())
+        task.config = task.default_config.copy()
+        tab.executor = cast(
+            TaskExecutor,
+            SimpleNamespace(
+                device_manager=SimpleNamespace(capture_method=object()),
+                current_task=None,
+                current_job=None,
+                exclusive_owner=None,
+                onetime_tasks=[task],
+                get_task_by_class=lambda cls: task if isinstance(task, cls) else None,
+            ),
+        )
+        self.addCleanup(tab.close)
+        tab.resize(980, 720)
+        tab.show()
+        tab._refresh(merged.directory.name)
+        app.processEvents()
+        self.assertTrue(tab.manage_subroutes.isEnabled())
+
+        # Uncheck first subroute via dialog and save to config dir without touching route.json.
+        def disable_first():
+            dialog = next(d for d in tab.findChildren(SubrouteManagerDialog) if d.isVisible())
+            self.assertEqual(len(dialog.checkboxes), 2)
+            self.assertTrue(all(box.isChecked() for box in dialog.checkboxes))
+            self.assertTrue(dialog.warning.isHidden())
+            dialog.checkboxes[0].setChecked(False)
+            dialog.ok_button.click()
+
+        QTimer.singleShot(0, disable_first)
+        tab.manage_subroutes.click()
+        app.processEvents()
+        self.assertEqual(subroute_settings.enabled_states("route", merged), (False, True))
+        self.assertEqual((merged.directory / "route.json").read_bytes(), raw_route_before)
+        self.assertIn("已禁用", tab.subroutes.itemText(0))
+        self.assertNotIn("已禁用", tab.subroutes.itemText(1))
+        self.assertIn("已启用 1/2 条子路线", tab.origin.text())
+        self.assertTrue(tab.run_button.isEnabled())
+
+        # Clear all disables running and hides from runnable queue folders.
+        def disable_all():
+            dialog = next(d for d in tab.findChildren(SubrouteManagerDialog) if d.isVisible())
+            dialog.clear_all.click()
+            self.assertFalse(dialog.warning.isHidden())
+            dialog.ok_button.click()
+
+        QTimer.singleShot(0, disable_all)
+        tab.manage_subroutes.click()
+        app.processEvents()
+        self.assertEqual(subroute_settings.enabled_states("route", merged), (False, False))
+        self.assertFalse(tab.run_button.isEnabled())
+        self.assertNotIn(merged.directory.name, _folders(self.store))
+
+        # Canceling keeps the persisted state untouched.
+        def toggle_and_cancel():
+            dialog = next(d for d in tab.findChildren(SubrouteManagerDialog) if d.isVisible())
+            dialog.select_all.click()
+            dialog.cancel_button.click()
+
+        QTimer.singleShot(0, toggle_and_cancel)
+        tab.manage_subroutes.click()
+        app.processEvents()
+        self.assertEqual(subroute_settings.enabled_states("route", merged), (False, False))
+
+        # Select all re-enables everything and removes the empty config file cleanly.
+        def enable_all():
+            dialog = next(d for d in tab.findChildren(SubrouteManagerDialog) if d.isVisible())
+            dialog.select_all.click()
+            self.assertTrue(dialog.warning.isHidden())
+            dialog.ok_button.click()
+
+        QTimer.singleShot(0, enable_all)
+        tab.manage_subroutes.click()
+        app.processEvents()
+        self.assertEqual(subroute_settings.enabled_states("route", merged), (True, True))
+        self.assertFalse(settings_file.exists())
+        self.assertTrue(tab.run_button.isEnabled())
+
+        # Reordering, renaming, importing, or removing subroutes in RouteTab discards old disabled config.
+        QTimer.singleShot(0, disable_first)
+        tab.manage_subroutes.click()
+        app.processEvents()
+        self.assertEqual(subroute_settings.enabled_states("route", tab.route), (False, True))
+        tab.subroutes.setCurrentIndex(1)
+        app.processEvents()
+        tab.subroute_up.click()
+        app.processEvents()
+        self.assertFalse(settings_file.exists())
+        self.assertEqual(subroute_settings.enabled_states("route", tab.route), (True, True))
+        self.assertNotIn("已禁用", tab.subroutes.itemText(0))
+        self.assertNotIn("已禁用", tab.subroutes.itemText(1))
+
+        QTimer.singleShot(0, disable_first)
+        tab.manage_subroutes.click()
+        app.processEvents()
+        self.assertEqual(subroute_settings.enabled_states("route", tab.route), (False, True))
+
+        def confirm_remove():
+            dialog = next(d for d in tab.findChildren(Dialog) if d.isVisible())
+            dialog.ok_button.click()
+
+        QTimer.singleShot(0, confirm_remove)
+        tab.remove_subroute.click()
+        app.processEvents()
+        self.assertFalse(settings_file.exists())
+        self.assertEqual(subroute_settings.enabled_states("route", tab.route), (True,))

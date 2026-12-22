@@ -8,6 +8,7 @@ from dataclasses import replace
 from src.account.store import account_key
 from src.core.game_window import capture_manual_frame
 from src.core.local_meta import local_package
+from src.core.subroute_settings import runnable_subroutes, subroute_settings
 from src.data.page import Page
 from src.home.orders.board import OrderBoard
 from src.home.scheduler import TerminalRunner
@@ -17,7 +18,7 @@ from src.image.map_location import locate_player
 from src.patrol import Patrol, PatrolPoint, PatrolScheduler
 from src.patrol.store import patrol_store
 from src.route.base_scheduler import RoutePause
-from src.route.store import route_store
+from src.route.store import Route, route_store
 from src.route.task import BaseRouteTask
 from src.super_queue.model import PRODUCTION, Plan
 from src.super_queue.scheduler import Defer, Done, Entry, Scheduler, State, Yield
@@ -382,8 +383,16 @@ class SuperQueueTask(BaseRouteTask):
             return self._produce(ctx)
         try:
             plan = (route_store if m.kind == "route" else patrol_store).load(m.target)
-            if not plan.runnable:
+            if isinstance(plan, (Route, Patrol)):
+                states = subroute_settings.enabled_states(m.kind, plan)
+                if not any(states):
+                    raise InvalidMember(self.tr("请先启用至少一条子路线。"))
+                if not runnable_subroutes(plan, states):
+                    raise InvalidMember(m.target)
+            elif not plan.runnable:
                 raise InvalidMember(m.target)
+        except InvalidMember:
+            raise
         except (KeyError, ValueError, OSError) as exc:
             raise InvalidMember(str(exc)) from exc
         self._prepare_member()

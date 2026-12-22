@@ -211,6 +211,8 @@ class BrowserSession(BrowserCaptureMethod):
             # Keep Playwright's pipe attached when ok-ap runs as administrator
             # or Windows applies a compatibility layer.
             "--enable-automation",
+            # Keep navigator.webdriver false while using the automation pipe.
+            "--disable-blink-features=AutomationControlled",
             "--no-startup-window",
             "--no-first-run",
             "--no-default-browser-check",

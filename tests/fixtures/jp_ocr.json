@@ -431,6 +431,48 @@
       "skip_story_prompt": [
         "ストーリーをスキップしますか？"
       ]
+    },
+    "kibo_hut": {
+      "all_huts": [
+        "すべての小屋"
+      ],
+      "hut_controls": [
+        "キボ移動",
+        "小屋の整理",
+        "お別れ",
+        "キボ小屋"
+      ],
+      "filter_heading": [
+        "絞り込み範囲",
+        "レアなキボの種類"
+      ],
+      "shiny": [
+        "異彩"
+      ],
+      "star_color": [
+        "星彩"
+      ],
+      "flash": [
+        "輝く"
+      ],
+      "confirm": [
+        "確認"
+      ],
+      "filtering": [
+        "キボ絞り込み中"
+      ],
+      "evolve_title": [
+        "キボ成長"
+      ],
+      "evolve_confirm_body": [
+        "キボを成長させると後戻りできません。続けますか？"
+      ],
+      "click_continue": [
+        "タップして続行"
+      ],
+      "click_end": [
+        "タップして終了"
+      ]
     }
   },
   "exclusions": {

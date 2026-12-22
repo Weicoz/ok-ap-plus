@@ -10,6 +10,7 @@ from uuid import uuid4
 
 from PySide6.QtCore import QFile
 
+from src.core.subroute_settings import subroute_settings, subroutes_fingerprint
 from src.core.user_data import PATROL_DIR
 from src.data.game_map import map_catalog
 from src.workshop import store as workshop
@@ -265,11 +266,26 @@ class Patrol:
         return sum(sub.distance for sub in self.subroutes)
 
 
+def _structure_changed(before: Patrol, after: Patrol) -> bool:
+    if subroutes_fingerprint("patrol", before) != subroutes_fingerprint("patrol", after):
+        return True
+    # Unnamed subroutes can share a waypoint. A permutation of their recordings is still a reorder.
+    if before.subroutes == after.subroutes:
+        return False
+    remaining = list(before.subroutes)
+    for sub in after.subroutes:
+        if sub not in remaining:
+            return False
+        remaining.remove(sub)
+    return True
+
+
 class PatrolStore:
     _lock = RLock()
 
-    def __init__(self, directory=PATROL_DIR):
+    def __init__(self, directory=PATROL_DIR, *, settings=subroute_settings):
         self.directory = Path(directory)
+        self.settings = settings
 
     def folder(self, key):
         if not isinstance(key, str) or not key.strip() or key in (".", "..") or Path(key).name != key:
@@ -310,7 +326,13 @@ class PatrolStore:
             self._write(Patrol(folder, name.strip(), area_id, waypoint_id))
             return self.load(folder.name)
 
-    def update(self, plan, **changes):
+    def set_subroute_enabled(self, plan, states):
+        with workshop.editing(plan.directory), self._lock:
+            if self.load(plan.directory.name) != plan:
+                raise ValueError("Patrol changed while editing. Reload it before saving.")
+            self.settings.set_enabled("patrol", plan, states)
+
+    def update(self, plan, *, reordered=False, **changes):
         folder = self.folder(plan.directory.name)
         with workshop.editing(folder), self._lock:
             if self.load(folder.name) != plan:
@@ -328,6 +350,9 @@ class PatrolStore:
                 ):
                     raise ValueError("Pass subroutes when editing a multi-subroute patrol")
                 updated = replace(plan, **changes)
+            if reordered or _structure_changed(plan, updated):
+                with self.settings.changing("patrol", folder.name):
+                    return self._write(updated)
             return self._write(updated)
 
     def _collect_subroutes(self, source_keys):
@@ -367,7 +392,8 @@ class PatrolStore:
             if self.load(folder.name) != plan:
                 raise ValueError("Patrol changed while editing. Reload it before saving.")
             imported = self._collect_subroutes(source_keys)
-            return self._write(Patrol.of(plan.directory, plan.name, (*plan.subroutes, *imported), plan.options))
+            with self.settings.changing("patrol", folder.name):
+                return self._write(Patrol.of(plan.directory, plan.name, (*plan.subroutes, *imported), plan.options))
 
     def delete(self, plan):
         folder = self.folder(plan.directory.name)
@@ -377,8 +403,9 @@ class PatrolStore:
             if self.load(folder.name) != plan:
                 raise ValueError("Patrol changed while editing")
             directory = QFile(str(folder.resolve(strict=True)))
-            if not directory.moveToTrash():
-                raise OSError(directory.errorString())
+            with self.settings.changing("patrol", folder.name):
+                if not directory.moveToTrash():
+                    raise OSError(directory.errorString())
 
 
 patrol_store = PatrolStore()

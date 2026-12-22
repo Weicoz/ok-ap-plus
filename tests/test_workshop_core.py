@@ -384,6 +384,40 @@ class WorkshopCoreTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             package.build_package(route.directory, manifest)
 
+    def test_local_workshop_edits_allow_disabled_empty_subroutes_only_at_execution(self):
+        from src.core.subroute_settings import subroute_settings
+        from src.patrol.store import PatrolPoint, PatrolStore, PatrolSubroute
+
+        area = map_catalog()[100000]
+        waypoint = area.waypoint(1000003)
+        assert waypoint.spawn_xz is not None
+        x, z = waypoint.spawn_xz
+        routes = RouteStore()
+        route = routes.create("Route", area, waypoint, (x, z), type_id="shiny")
+        route = routes.save_segment(route, 0, [RoutePose((x, z), False), RoutePose((x + 20, z), False)])
+        patrols = PatrolStore()
+        patrol = patrols.create("Patrol", area.id, waypoint.id)
+        patrol = patrols.update(patrol, points=(PatrolPoint(x + 20, z),))
+        for kind, source in (("route", route), ("patrol", patrol)):
+            manifest = package.suggest_manifest(source.directory, kind)
+            row = installer.install(package.build_package(source.directory, manifest))
+            if kind == "route":
+                edited = routes.add_subroute(routes.load(row["directory"]), area, waypoint, (x, z))
+            else:
+                installed = patrols.load(row["directory"])
+                empty = PatrolSubroute(area.id, waypoint.id)
+                edited = patrols.update(installed, subroutes=(*installed.subroutes, empty))
+            with self.assertRaises(ValueError), store.execution_path(edited.directory / "meta.py"):
+                self.fail("Enabled empty subroute was accepted")
+            subroute_settings.set_enabled(kind, edited, [True, False])
+            with store.execution_path(edited.directory / "meta.py") as path:
+                self.assertTrue(path.is_file())
+            with self.assertRaises(ValueError):
+                package.build_package(edited.directory, manifest)
+            (edited.directory / "meta.py").write_text("invalid python", encoding="utf-8")
+            with self.assertRaises(ValueError), store.execution_path(edited.directory / "meta.py"):
+                self.fail("Invalid meta.py was accepted")
+
     def test_multi_subroute_route_and_patrol_packages_validate_and_stay_backwards_compatible(self):
         from src.patrol.store import PatrolPoint, PatrolStore
 
@@ -436,3 +470,53 @@ class WorkshopCoreTest(unittest.TestCase):
         prow = installer.install(pdata)
         pinstalled = PatrolStore().load(prow["directory"])
         self.assertEqual(len(pinstalled.subroutes), 2)
+
+        # Updating or rolling back a workshop route discards old disabled subroute settings cleanly.
+        from src.core.subroute_settings import subroute_settings
+        from src.core.user_data import SUBROUTE_SETTINGS_FILE
+
+        v1_data = package.build_package(merged.directory, {**manifest, "version": "1.0.0"})
+        v1_rel = {
+            "origin": "https://example.invalid",
+            "work_id": 99,
+            "version_id": 1,
+            "sha256": hashlib.sha256(v1_data).hexdigest(),
+            "file_size": len(v1_data),
+            "type": "route",
+            "version": "1.0.0",
+        }
+        rrow = installer.install(v1_data, v1_rel)
+        rinstalled = RouteStore().load(rrow["directory"])
+        subroute_settings.set_enabled("route", rinstalled, [False, True])
+        self.assertEqual(subroute_settings.enabled_states("route", rinstalled), (False, True))
+        self.assertFalse(next(item for item in installer.installed() if item["id"] == rrow["id"])["modified"])
+
+        reordered = source.reorder_subroutes(merged, [1, 0])
+        v2_data = package.build_package(reordered.directory, {**manifest, "version": "2.0.0"})
+        v2_rel = {
+            **v1_rel,
+            "version_id": 2,
+            "sha256": hashlib.sha256(v2_data).hexdigest(),
+            "file_size": len(v2_data),
+            "version": "2.0.0",
+        }
+        subroute_settings.set_enabled("patrol", pinstalled, [True, False])
+        with (
+            patch("src.core.subroute_settings.atomic_write", side_effect=PermissionError("settings busy")),
+            self.assertRaises(PermissionError),
+        ):
+            installer.install(v2_data, v2_rel)
+        self.assertFalse(store.JOURNAL.exists())
+        self.assertEqual(subroute_settings.enabled_states("patrol", pinstalled), (True, False))
+        subroute_settings.set_enabled("patrol", pinstalled, [True, True])
+        self.assertEqual(RouteStore().load(rrow["directory"]), rinstalled)
+        self.assertEqual(subroute_settings.enabled_states("route", rinstalled), (False, True))
+        installer.install(v2_data, v2_rel)
+        rinstalled_v2 = RouteStore().load(rrow["directory"])
+        self.assertEqual(subroute_settings.enabled_states("route", rinstalled_v2), (True, True))
+        self.assertFalse(SUBROUTE_SETTINGS_FILE.exists())
+
+        subroute_settings.set_enabled("route", rinstalled_v2, [True, False])
+        installer.rollback(rrow["id"])
+        self.assertEqual(subroute_settings.enabled_states("route", RouteStore().load(rrow["directory"])), (True, True))
+        self.assertFalse(SUBROUTE_SETTINGS_FILE.exists())

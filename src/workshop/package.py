@@ -218,7 +218,7 @@ def _set_cover(files: dict[str, bytes], cover: bytes) -> None:
     files[_cover_format(cover)] = cover
 
 
-def _route(files, *, draw_cover=False):
+def _route(files, *, draw_cover=False, execution_folder=None):
     from src.workshop.preview import route_summary
 
     if "route.json" not in files or "meta.py" not in files:
@@ -226,7 +226,7 @@ def _route(files, *, draw_cover=False):
     with TemporaryDirectory() as temp:
         directory = Path(temp) / "route"
         write_files(directory, files)
-        return route_summary(directory, draw_cover=draw_cover)
+        return route_summary(directory, draw_cover=draw_cover, execution_folder=execution_folder)
 
 
 def _check_meta(source: str, route_type: str | None, *, patrol=False) -> None:
@@ -272,7 +272,9 @@ def _check_meta(source: str, route_type: str | None, *, patrol=False) -> None:
             raise ValueError("Combat META needs three character slots")
 
 
-def inspect_files(files: dict[str, bytes], *, expected_type: str | None = None) -> dict:
+def inspect_files(
+    files: dict[str, bytes], *, expected_type: str | None = None, execution_folder: Path | None = None
+) -> dict:
     if "manifest.json" not in files or "meta.py" not in files:
         raise ValueError("Both manifest.json and meta.py are required")
     manifest = _manifest(files["manifest.json"])
@@ -287,12 +289,12 @@ def inspect_files(files: dict[str, bytes], *, expected_type: str | None = None) 
     if len(covers) > 1 or (covers and _cover_format(files[covers[0]]) != covers[0]):
         raise ValueError("Expected a single cover matching its extension")
     if manifest["type"] == "route":
-        summary, _ = _route(files)
+        summary, _ = _route(files, execution_folder=execution_folder)
         _check_meta(sources["meta.py"], summary["type"])
     elif manifest["type"] == "patrol":
         from src.workshop.preview import patrol_summary
 
-        patrol_summary(files)
+        patrol_summary(files, execution_folder=execution_folder)
         _check_meta(sources["meta.py"], None, patrol=True)
     elif "route.json" in files:
         raise ValueError("Combat packages cannot include route.json")

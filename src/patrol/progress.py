@@ -20,6 +20,8 @@ from src.workshop.store import atomic_write
 DONE = "#40e39c"
 CURRENT = "#ffad39"
 PENDING = "#c9e2ff"
+DISABLED_LINE = "#6e8296"
+DISABLED_DOT = "#9bb0c4"
 PLAYER = "#12dfff"
 SHINY = "#ffe04d"
 SIGHTING = "#ff94da"
@@ -51,6 +53,7 @@ class Progress:
     subroute: int | None = None
     started: datetime | None = None
     finished: datetime | None = None
+    disabled_subroutes: frozenset[int] = frozenset()
 
     @property
     def active_subroute(self):
@@ -215,11 +218,12 @@ def area_map_image(plan, area_id, *, progress=None, tracks=(), size=(1920, 1080)
     dot_r = max(11, round(18 * k))
     track_w = max(2, round(3 * k))
     multi = len(plan.subroutes) > 1
-    for _, base_offset, sub in area_subs:
+    for sub_index, base_offset, sub in area_subs:
         coords = list(map(screen, sub.path))
+        sub_disabled = bool(progress and sub_index in progress.disabled_subroutes)
         for local_i, end in enumerate(coords[1:]):
             global_i = base_offset + local_i
-            color = PENDING
+            color = DISABLED_LINE if sub_disabled else PENDING
             if progress:
                 if global_i in progress.completed:
                     color = DONE
@@ -233,10 +237,11 @@ def area_map_image(plan, area_id, *, progress=None, tracks=(), size=(1920, 1080)
     for sub_index, base_offset, sub in area_subs:
         coords = list(map(screen, sub.path))
         start_label = f"S{sub_index + 1}" if multi else "S"
-        draw.circle(coords[0], dot_r, fill=DONE, outline=INK, width=2)
+        disabled_in_report = bool(progress and sub_index in progress.disabled_subroutes)
+        draw.circle(coords[0], dot_r, fill=DISABLED_DOT if disabled_in_report else DONE, outline=INK, width=2)
         draw.text(coords[0], start_label, font=font, anchor="mm", fill=INK)
         for local_i, xy in enumerate(coords[1:]):
-            draw.circle(xy, dot_r, fill="white", outline=INK, width=2)
+            draw.circle(xy, dot_r, fill=DISABLED_DOT if disabled_in_report else "white", outline=INK, width=2)
             draw.text(xy, str(base_offset + local_i + 1), font=font, anchor="mm", fill=INK)
     if position is not None:
         draw.circle(screen(position), max(5, round(8 * k)), fill=PLAYER, outline=INK, width=2)
@@ -296,6 +301,8 @@ def save_report(progress, started, seconds, track, *, tracks=None, root=REPORTS_
     }
     if tracks is not None and len(progress.plan.subroutes) > 1:
         doc["tracks"] = [{"area": area_id, "points": pts} for area_id, pts in all_tracks]
+    if progress.disabled_subroutes:
+        doc["disabled_subroutes"] = [i + 1 for i in sorted(progress.disabled_subroutes)]
     output = BytesIO()
     map_image(progress.plan, progress=progress, tracks=all_tracks).save(output, format="PNG")
     atomic_write(folder / "map.png", output.getvalue())
@@ -395,6 +402,11 @@ def load_report(folder):
             subroute = plan.subroute_of(point_index)[0] + 1
     if subroute is not None and (type(subroute) is not int or not 1 <= subroute <= len(plan.subroutes)):
         raise ValueError("Invalid patrol report subroute")
+    raw_disabled = doc.get("disabled_subroutes", [])
+    if not isinstance(raw_disabled, list) or not all(
+        type(i) is int and 1 <= i <= len(plan.subroutes) for i in raw_disabled
+    ):
+        raise ValueError("Invalid patrol report disabled subroutes")
     return Progress(
         plan,
         state,
@@ -408,6 +420,7 @@ def load_report(folder):
         None if subroute is None else subroute - 1,
         _report_time(doc.get("started")),
         _report_time(doc.get("finished")),
+        frozenset(i - 1 for i in raw_disabled),
     )
 
 

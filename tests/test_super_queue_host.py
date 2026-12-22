@@ -1973,6 +1973,90 @@ class HostCase(QueueFixture):
         self.assertEqual(plans, list(legacy_plans(self.root, self.root / "r", self.root / "p")))
         self.assertEqual(before, old.read_bytes())
 
+    def test_super_queue_respects_disabled_subroutes_for_route_and_patrol(self):
+        from concurrent.futures import Future
+
+        from src.core.subroute_settings import subroute_settings
+        from src.data.game_map import map_catalog
+        from src.patrol.store import PatrolPoint, PatrolStore
+        from src.route.store import RoutePose, RouteStore
+
+        settings_file = self.root / "configs" / "subroute_settings.json"
+        self.enterContext(patch("src.core.user_data.SUBROUTE_SETTINGS_FILE", settings_file))
+
+        rstore = RouteStore(self.root / "route")
+        pstore = PatrolStore(self.root / "patrol")
+        area1 = map_catalog()[100000]
+        wp1 = area1.waypoint(1000003)
+        area2 = map_catalog()[200000]
+        wp2 = area2.waypoint(2000001)
+        r1 = rstore.create("北线", area1, wp1, wp1.spawn_xz, type_id="shiny")
+        r1 = rstore.save_segment(
+            r1, 0, (RoutePose(r1.origin, False), RoutePose((r1.origin[0] + 15, r1.origin[1]), False))
+        )
+        r2 = rstore.create("南线", area2, wp2, wp2.spawn_xz, type_id="shiny")
+        r2 = rstore.save_segment(
+            r2, 0, (RoutePose(r2.origin, False), RoutePose((r2.origin[0] + 15, r2.origin[1]), False))
+        )
+        merged_route = rstore.merge("队列路线", [r1.directory.name, r2.directory.name], type_id="shiny")
+        merged_route.meta_file.write_text(
+            "from src.route import DefaultScheduler\nMETA = {'shiny': {'name': '测试', 'scheduler': DefaultScheduler}}\n",
+            encoding="utf-8",
+        )
+        subroute_settings.set_enabled("route", merged_route, [False, True])
+
+        p1 = pstore.create("巡1", 200000, 2000001)
+        p1 = pstore.update(p1, points=(PatrolPoint(p1.origin[0] + 12, p1.origin[1]),))
+        p2 = pstore.create("巡2", 100000, 1000003)
+        p2 = pstore.update(p2, points=(PatrolPoint(p2.origin[0] + 12, p2.origin[1]),))
+        merged_patrol = pstore.merge("队列巡游", [p1.directory.name, p2.directory.name])
+        subroute_settings.set_enabled("patrol", merged_patrol, [True, False])
+
+        # A Windows directory alias must use the same settings as the editor's original key.
+        route_member = Member("route", merged_route.directory.name.upper())
+        patrol_member = Member("patrol", merged_patrol.directory.name.upper())
+        self.host._load(Plan((route_member, patrol_member), production=False))
+        self.host.teleport_to = Mock(return_value=SimpleNamespace(area_id=200000, x=p1.origin[0], z=p1.origin[1]))
+        self.host.replay_segment = Mock()
+        self.host.rejoin_segment = Mock()
+        self.host._can_drive = Mock(return_value=True)
+        self.host._set_mounted = Mock(return_value=True)
+        self.host._ensure_airborne = Mock()
+        self.host._resting_position = Mock(return_value=p1.origin)
+        self.host.next_frame = Mock(return_value=np.zeros((1080, 1920, 3), np.uint8))
+
+        offline = Future()
+        offline.set_result(None)
+        with (
+            patch("src.tasks.onetime.super_queue_task.route_store", rstore),
+            patch("src.tasks.onetime.super_queue_task.patrol_store", pstore),
+            patch("src.patrol.scheduler.request_map", return_value=offline),
+            patch("src.patrol.scheduler.PatrolScheduler.approach"),
+            patch("src.patrol.scheduler.PatrolScheduler.change_height"),
+            patch("src.patrol.scheduler.PatrolScheduler.detect", return_value=()),
+            patch("src.patrol.scheduler.save_report", return_value=self.root / "rep"),
+        ):
+            q = self.host.queue
+            self.host._run_member(q.acquire(route_member.id, time.time()))
+            self.assertEqual(q.state.history[route_member.id].result, "done")
+            self.assertEqual(self.host.teleport_to.call_args_list, [((200000, 2000001),)])
+            self.assertEqual([c.args[1] for c in self.host.replay_segment.call_args_list], [1])
+
+            self.host.teleport_to.reset_mock()
+            self.host._run_member(q.acquire(patrol_member.id, time.time()))
+            self.assertEqual(q.state.history[patrol_member.id].result, "done")
+            self.assertEqual(self.host.teleport_to.call_args_list, [((200000, 2000001),)])
+            self.assertEqual(self.host.progress.completed, {0})
+
+            # Disabling all subroutes isolates the member with a clear reason.
+            subroute_settings.set_enabled("route", merged_route, [False, False])
+            self.host._load(Plan((route_member,), production=False))
+            q2 = self.host.queue
+            self.host._run_member(q2.acquire(route_member.id, time.time()))
+            self.assertEqual(q2.state.history[route_member.id].result, "failed")
+            self.assertTrue(q2.state.history[route_member.id].isolated)
+            self.assertEqual(q2.state.history[route_member.id].detail, "请先启用至少一条子路线。")
+
 
 class GuiCase(QueueFixture):
     @classmethod

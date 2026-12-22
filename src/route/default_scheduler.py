@@ -48,10 +48,16 @@ class DefaultScheduler(BaseScheduler):
             return
         ctx = vars(self.task).get("queue_context") if type(self).run is DefaultScheduler.run else None
         subroutes = _route_subroutes(self.route)
+        cached = getattr(self, "_subroute_enabled", None)
+        states = cached if cached is not None and len(cached) == len(subroutes) else self._enabled_subroutes(subroutes)
+        last_enabled = max((i for i, on in enumerate(states) if on), default=-1)
         retried = set()
         offset = 0
-        for sub_index, sub in enumerate(subroutes):
+        for sub_index, (sub, enabled) in enumerate(zip(subroutes, states, strict=True)):
             count = len(sub.points)
+            if not enabled:
+                offset += count
+                continue
             if ctx and sub_index < ctx.checkpoint.get("next_subroute", 0):
                 offset += count
                 continue
@@ -93,5 +99,5 @@ class DefaultScheduler(BaseScheduler):
                     continue
                 break
             offset += count
-            if ctx and ctx.boundary({"next_subroute": sub_index + 1}, final=sub_index + 1 == len(subroutes)):
+            if ctx and ctx.boundary({"next_subroute": sub_index + 1}, final=sub_index == last_enabled):
                 return

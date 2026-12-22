@@ -1,0 +1,509 @@
+{
+  "_识别等待(秒)": {
+    "zh_TW": "_辨識等待(秒)",
+    "en_US": "_Recognition wait (s)",
+    "ja_JP": "_認識待機(秒)",
+    "ko_KR": "_인식 대기(초)"
+  },
+  "⚠️工作模式": {
+    "zh_CN": "工作模式",
+    "zh_TW": "工作模式",
+    "en_US": "Work Mode",
+    "ja_JP": "作業モード",
+    "ko_KR": "작업 모드"
+  },
+  "⚠️我已了解清理风险": {
+    "zh_CN": "⚠️我已了解解锁风险",
+    "zh_TW": "⚠️我已了解解鎖風險",
+    "en_US": "⚠️I understand the unlock risk",
+    "ja_JP": "⚠️解除リスクを理解しました",
+    "ko_KR": "⚠️해제 위험을 이해했습니다"
+  },
+  "⚠️我已了解解锁风险": {
+    "zh_TW": "⚠️我已了解解鎖風險",
+    "en_US": "⚠️I understand the unlock risk",
+    "ja_JP": "⚠️解除リスクを理解しました",
+    "ko_KR": "⚠️해제 위험을 이해했습니다"
+  },
+  "⚠️我已了解进化不可逆风险": {
+    "zh_TW": "⚠️我已瞭解進化不可逆的風險",
+    "en_US": "⚠️I understand evolution cannot be undone",
+    "ja_JP": "⚠️進化を取り消せないことを理解しました",
+    "ko_KR": "⚠️진화를 되돌릴 수 없음을 이해했습니다"
+  },
+  "⚠️执行奇波进化": {
+    "zh_TW": "⚠️執行奇波進化",
+    "en_US": "⚠️Evolve Kibo",
+    "ja_JP": "⚠️キボを進化させる",
+    "ko_KR": "⚠️키보 진화 실행"
+  },
+  "⚠️解锁单独异色/星彩": {
+    "zh_TW": "⚠️解鎖單獨異色/星彩",
+    "en_US": "⚠️Unlock solo shiny/palette",
+    "ja_JP": "⚠️単独の色違い/星彩を解除",
+    "ko_KR": "⚠️단독 이색/성색 해제"
+  },
+  "⚠️解锁未达标奇波": {
+    "zh_TW": "⚠️解鎖未達標奇波",
+    "en_US": "⚠️Unlock under-grade Kibo",
+    "ja_JP": "⚠️等級未達の奇波を解除",
+    "ko_KR": "⚠️등급 미달 키보 해제"
+  },
+  "【警告】奇波进化不可逆！无法核对下一形态或未授权消耗材料时会跳过。": {
+    "zh_TW": "【警告】奇波進化不可逆！無法核對下一形態或未授權消耗材料時會跳過。",
+    "en_US": "Evolution cannot be undone. Kibo are skipped if their next form is unknown or required materials are not authorized.",
+    "ja_JP": "進化は取り消せません。次の形態が不明な場合や必要な素材の使用が許可されていない場合はスキップします。",
+    "ko_KR": "진화는 되돌릴 수 없습니다. 다음 형태가 불분명하거나 필요한 재료 사용이 허용되지 않으면 건너뜁니다."
+  },
+  "【警告】将解锁单独异色/星彩，并自动上锁闪光异色/星彩！": {
+    "zh_TW": "【警告】將解鎖單獨異色/星彩，並自動上鎖閃光異色/星彩！",
+    "en_US": "[WARNING] Unlocking solo shiny/palette and auto-locking sparkle!",
+    "ja_JP": "【警告】単独を解除し、閃光を自動ロックします！",
+    "ko_KR": "[경고] 단독을 해제하고 섬광을 자동 잠금합니다!"
+  },
+  "【警告】已开启解锁：未达标的普通奇波将被解锁（奇特奇波与永不解锁名单除外）！": {
+    "zh_TW": "【警告】已開啟解鎖：未達標的普通奇波將被解鎖（奇特奇波與永不解鎖名單除外）！",
+    "en_US": "[WARNING] Unlocking enabled: under-grade ordinary Kibo will be unlocked (rare Kibo and the never-unlock list excluded)!",
+    "ja_JP": "【警告】ロック解除が有効：等級未達の通常奇波が解除されます（レア奇波と永不解除リストは除く）！",
+    "ko_KR": "[경고] 잠금 해제 활성화: 등급 미달 일반 키보가 해제됩니다(레어 키보와 영구 잠금 해제 금지 목록 제외)!"
+  },
+  "上锁绒心布里尼、星云伊欧。": {
+    "zh_TW": "上鎖絨心布里尼、星雲伊歐。",
+    "en_US": "Lock Fuzzly Brini, Nebula Io.",
+    "ja_JP": "绒心布里尼、星云伊欧をロック。",
+    "ko_KR": "융심 브리니, 성운 이오 잠금."
+  },
+  "上锁阿玛尔蒂亚、柯瑞夏。": {
+    "zh_TW": "上鎖阿瑪爾蒂亞、柯瑞夏。",
+    "en_US": "Lock Amalthea, Cressida.",
+    "ja_JP": "アマルテア、クレシーダをロック。",
+    "ko_KR": "아말테아, 크레시다 잠금."
+  },
+  "二次确认：我已知晓解锁属性未达标的奇波的风险，需同时开启才可正常使用解锁功能": {
+    "zh_TW": "二次確認：我已知曉解鎖屬性未達標的奇波的風險，需同時開啟才可正常使用解鎖功能",
+    "en_US": "Confirm: I understand the risk of unlocking under-grade Kibo; enable both to use the unlock feature.",
+    "ja_JP": "再確認：等級未達の奇波を解除するリスクを理解、両方を有効にすると解除機能を使用できます。",
+    "ko_KR": "재확인: 등급 미달 키보 해제 위험을 인지했습니다. 해제 기능을 사용하려면 두 항목을 모두 켜야 합니다."
+  },
+  "从当前页扫到该页，最多 80 页。": {
+    "zh_TW": "從當前頁掃到該頁，最多 80 頁。",
+    "en_US": "Scan from current page, max 80.",
+    "ja_JP": "現在のページから最大80ページ。",
+    "ko_KR": "현재 페이지부터 최대 80페이지."
+  },
+  "允许消耗进化材料": {
+    "zh_TW": "允許消耗進化材料",
+    "en_US": "Allow use of evolution materials",
+    "ja_JP": "進化素材の消費を許可",
+    "ko_KR": "진화 재료 사용 허용"
+  },
+  "单独": {
+    "zh_TW": "單獨",
+    "en_US": "Solo",
+    "ja_JP": "単独",
+    "ko_KR": "단독"
+  },
+  "危险！仅进化能核对下一形态的奇波，进化不可逆。": {
+    "zh_TW": "危險！僅進化能核對下一形態的奇波，進化不可逆。",
+    "en_US": "Warning! Only Kibo with a verified next form will evolve. Evolution cannot be undone.",
+    "ja_JP": "次の形態が確認できるキボだけを進化させます。進化は取り消せません。",
+    "ko_KR": "다음 형태를 확인할 수 있는 키보만 진화시킵니다. 진화는 되돌릴 수 없습니다."
+  },
+  "危险：解锁单独异色/星彩，自动上锁闪光！": {
+    "zh_TW": "危險：解鎖單獨異色/星彩，自動上鎖閃光！",
+    "en_US": "DANGER: unlock solo shiny/palette, auto-lock sparkle!",
+    "ja_JP": "危険：単独を解除し、閃光を自動ロック！",
+    "ko_KR": "위험: 단독 해제, 섬광 자동 잠금!"
+  },
+  "危险：解锁未达标的普通奇波！": {
+    "zh_TW": "危險：解鎖未達標的普通奇波！",
+    "en_US": "DANGER: unlock under-grade Kibo!",
+    "ja_JP": "危険：等級未達の奇波を解除！",
+    "ko_KR": "위험: 등급 미달 키보 해제!"
+  },
+  "可根据需求选择不同工作模式。": {
+    "zh_TW": "可依需求選擇不同工作模式。",
+    "en_US": "Choose a work mode as needed.",
+    "ja_JP": "必要に応じて作業モードを選択してください。",
+    "ko_KR": "필요에 따라 작업 모드를 선택하세요."
+  },
+  "名单内奇波强制上锁（即使单独异色/星彩），逗号分隔。": {
+    "zh_TW": "名單內奇波強制上鎖（即使單獨異色/星彩），逗號分隔。",
+    "en_US": "Listed kibo are force-locked (even solo shiny/star), comma-separated.",
+    "ja_JP": "リスト内のキボは強制ロック（単独異色/星彩でも）。カンマ区切り。",
+    "ko_KR": "목록의 키보는 강제 잠금(단독 이색/별빛 포함), 쉼표로 구분."
+  },
+  "名字保护名单：{names}": {
+    "zh_TW": "名字保護名單：{names}",
+    "en_US": "Name protection list: {names}",
+    "ja_JP": "名前保護リスト: {names}",
+    "ko_KR": "이름 보호 목록: {names}"
+  },
+  "名字保护（逗号分隔，不解锁）": {
+    "zh_TW": "名字保護（逗號分隔，不解鎖）",
+    "en_US": "Protected names (comma-separated, keep locked)",
+    "ja_JP": "保護する名前（カンマ区切り、解除禁止）",
+    "ko_KR": "보호할 이름(쉼표로 구분, 잠금 유지)"
+  },
+  "名字逗号分隔，扫到即上锁。": {
+    "zh_TW": "名字逗號分隔，掃到即上鎖。",
+    "en_US": "Comma-separated names; lock on match.",
+    "ja_JP": "名前をカンマ区切り、一致でロック。",
+    "ko_KR": "쉼표 구분 이름, 일치 시 잠금."
+  },
+  "奇波[{column},{row}] {name} {kind} -> {action}": {
+    "zh_TW": "奇波[{column},{row}] {name} {kind} -> {action}",
+    "en_US": "Kibo[{column},{row}] {name} {kind} -> {action}",
+    "ja_JP": "奇波[{column},{row}] {name} {kind} -> {action}",
+    "ko_KR": "키보[{column},{row}] {name} {kind} -> {action}"
+  },
+  "奇波[{column},{row}] {name} 在名字保护名单中，但无法确认已上锁。": {
+    "zh_TW": "奇波[{column},{row}] {name} 在名字保護名單中，但無法確認已上鎖。",
+    "en_US": "Kibo[{column},{row}] {name} is on the protected-name list, but the lock could not be confirmed.",
+    "ja_JP": "キボ[{column},{row}] {name} は名前保護リストにありますが、ロックを確認できませんでした。",
+    "ko_KR": "키보[{column},{row}] {name}은(는) 이름 보호 목록에 있지만 잠금을 확인할 수 없습니다."
+  },
+  "奇波筛选清理": {
+    "zh_TW": "奇波篩選清理",
+    "en_US": "Kibo Filter Cleanup",
+    "ja_JP": "奇波フィルタ整理",
+    "ko_KR": "키보 필터 정리"
+  },
+  "奇波筛选清理 类型={types}": {
+    "zh_TW": "奇波篩選清理 類型={types}",
+    "en_US": "Kibo filter cleanup types={types}",
+    "ja_JP": "奇波フィルタ整理 タイプ={types}",
+    "ko_KR": "키보 필터 정리 유형={types}"
+  },
+  "奇波管理": {
+    "zh_TW": "奇波管理",
+    "en_US": "Kibo Manager",
+    "ja_JP": "奇波管理",
+    "ko_KR": "키보 관리"
+  },
+  "奇波进化": {
+    "zh_TW": "奇波進化",
+    "en_US": "Kibo Evolution",
+    "ja_JP": "キボ進化",
+    "ko_KR": "키보 진화"
+  },
+  "属性/名字管理": {
+    "zh_CN": "属性管理",
+    "zh_TW": "屬性/名字管理",
+    "en_US": "Stat / Name Management",
+    "ja_JP": "能力/名前管理",
+    "ko_KR": "능력/이름 관리"
+  },
+  "属性管理结束：上锁 {locked} 只，解锁 {unlocked} 只。": {
+    "zh_TW": "屬性管理結束：上鎖 {locked} 隻，解鎖 {unlocked} 隻。",
+    "en_US": "Attribute management finished: locked {locked}, unlocked {unlocked}.",
+    "ja_JP": "属性管理終了：ロック {locked} 体、解除 {unlocked} 体。",
+    "ko_KR": "속성 관리 종료: 잠금 {locked}마리, 해제 {unlocked}마리."
+  },
+  "已处理奇波": {
+    "zh_TW": "已處理奇波",
+    "en_US": "Kibo processed",
+    "ja_JP": "処理した奇波",
+    "ko_KR": "처리한 키보"
+  },
+  "已解锁奇波": {
+    "zh_TW": "已解鎖奇波",
+    "en_US": "Kibo unlocked",
+    "ja_JP": "解除した奇波",
+    "ko_KR": "해제한 키보"
+  },
+  "已进入奇波小屋。": {
+    "zh_TW": "已進入奇波小屋。",
+    "en_US": "Entered the Kibo hut.",
+    "ja_JP": "キボ小屋に入りました。",
+    "ko_KR": "키보 집에 들어갔습니다."
+  },
+  "已进化次数": {
+    "zh_TW": "已進化次數",
+    "en_US": "Evolutions done",
+    "ja_JP": "進化回数",
+    "ko_KR": "진화 횟수"
+  },
+  "已锁定奇波": {
+    "zh_TW": "已鎖定奇波",
+    "en_US": "Kibo locked",
+    "ja_JP": "ロックした奇波",
+    "ko_KR": "잠긴 키보"
+  },
+  "开始清理类型：{name}": {
+    "zh_TW": "開始清理類型：{name}",
+    "en_US": "Cleaning type: {name}",
+    "ja_JP": "整理開始：{name}",
+    "ko_KR": "정리 시작: {name}"
+  },
+  "异色": {
+    "zh_TW": "異色",
+    "en_US": "Shiny",
+    "ja_JP": "色違い",
+    "ko_KR": "이색"
+  },
+  "异色和星彩": {
+    "zh_TW": "異色和星彩",
+    "en_US": "Shiny and Star Color",
+    "ja_JP": "異彩と星彩",
+    "ko_KR": "이색 및 성색"
+  },
+  "待核对进化": {
+    "zh_TW": "待核對進化",
+    "en_US": "Evolution awaiting verification",
+    "ja_JP": "確認待ちの進化",
+    "ko_KR": "확인 대기 중인 진화"
+  },
+  "我已了解此操作会解锁单独异色或星彩奇波，并为闪光和保护名单内的奇波上锁。": {
+    "zh_TW": "我已瞭解此操作會解鎖單獨異色或星彩奇波，並為閃光和保護名單內的奇波上鎖。",
+    "en_US": "I understand this unlocks individual shiny-star or star-color Kibo, and locks flash and protected-list Kibo.",
+    "ja_JP": "この操作は単独の異色/星彩キボを解除し、閃光と保護リストのキボをロックすることを理解しました。",
+    "ko_KR": "이 작업이 개별 이색/성색 키보를 해제하고 섬광 및 보호 목록의 키보를 잠금으로써 이해했습니다."
+  },
+  "我已知晓进化可能会导致想要培养的奇波提前进化，进化不可逆，需同时开启才可正常使用": {
+    "zh_TW": "我已知曉進化可能導致想培養的奇波提前進化，進化不可逆，需同時開啟才可正常使用",
+    "en_US": "I understand evolution may prematurely evolve a Kibo I wanted to raise; evolution is irreversible and both switches must be enabled.",
+    "ja_JP": "育てたいキボが早く進化する可能性があることを理解しました。進化は不可逆で、両方オンで使用してください。",
+    "ko_KR": "키우고 싶은 키보가 미리 진화할 수 있음을 이해합니다. 진화는 되돌릴 수 없으며 두 항목을 모두 켜야 사용할 수 있습니다."
+  },
+  "扫描页数": {
+    "zh_TW": "掃描頁數",
+    "en_US": "Scan Pages",
+    "ja_JP": "スキャンページ数",
+    "ko_KR": "스캔 페이지 수"
+  },
+  "按名字上锁（逗号分隔）": {
+    "zh_TW": "按名字上鎖（逗號分隔）",
+    "en_US": "Lock by name (comma-separated)",
+    "ja_JP": "名前でロック（カンマ区切り）",
+    "ko_KR": "이름으로 잠금(쉼표로 구분)"
+  },
+  "攻击": {
+    "zh_TW": "攻擊",
+    "en_US": "Attack",
+    "ja_JP": "攻撃",
+    "ko_KR": "공격력"
+  },
+  "星彩": {
+    "zh_TW": "星彩",
+    "en_US": "Star Color",
+    "ja_JP": "星彩",
+    "ko_KR": "성색"
+  },
+  "暴击率": {
+    "zh_TW": "暴擊率",
+    "en_US": "Crit Rate",
+    "ja_JP": "会心率",
+    "ko_KR": "치명타 확률"
+  },
+  "未核实进化结果，已记录待核对的奇波并停止进化。": {
+    "zh_TW": "未核實進化結果，已記錄待核對的奇波並停止進化。",
+    "en_US": "Evolution could not be verified. The Kibo was recorded for review and evolution has stopped.",
+    "ja_JP": "進化の結果が確認できません。確認が必要なキボを記録し、進化を中止しました。",
+    "ko_KR": "진화 결과를 확인하지 못했습니다. 확인이 필요한 키보를 기록하고 진화를 중지했습니다."
+  },
+  "未检测到奇波小屋界面，请先打开该界面。": {
+    "zh_TW": "未檢測到奇波小屋介面，請先開啟該介面。",
+    "en_US": "Kibo Hut not detected. Please open it first.",
+    "ja_JP": "奇波小屋が検出されません。先に画面を開いてください。",
+    "ko_KR": "키보 하우스를 감지하지 못했습니다. 먼저 화면을 열어 주세요."
+  },
+  "未能从第 {page} 页翻到下一页，提前结束扫描。": {
+    "zh_TW": "未能從第 {page} 頁翻到下一頁，提前結束掃描。",
+    "en_US": "Could not advance past page {page}; stopping the scan early.",
+    "ja_JP": "{page} ページから次へ移動できないため、スキャンを早期終了します。",
+    "ko_KR": "{page}페이지에서 다음으로 넘어가지 못해 스캔을 일찍 종료합니다."
+  },
+  "未能核实进化确认框，停止扫描。": {
+    "zh_TW": "未能核實進化確認框，停止掃描。",
+    "en_US": "Could not verify the evolution dialog. Stopping the scan.",
+    "ja_JP": "進化の確認画面を確認できないため、スキャンを中止します。",
+    "ko_KR": "진화 확인 창을 인식할 수 없어 스캔을 중지합니다."
+  },
+  "未能确认筛选类型为 {name}，跳过该类型以避免误解锁。": {
+    "zh_TW": "未能確認篩選類型為 {name}，跳過該類型以避免誤解鎖。",
+    "en_US": "Could not confirm filter type {name}; skipping it to avoid an unintended unlock.",
+    "ja_JP": "フィルター種別 {name} を確認できなかったため、誤解除を避けてスキップします。",
+    "ko_KR": "필터 유형 {name}을(를) 확인할 수 없어 오해제를 피하기 위해 건너뜁니다."
+  },
+  "未能确认返回小屋，停止清理。": {
+    "zh_TW": "未能確認返回小屋，停止清理。",
+    "en_US": "Could not verify the return to the hut. Stopping cleanup.",
+    "ja_JP": "小屋に戻ったことを確認できないため、整理を中止します。",
+    "ko_KR": "오두막 복귀를 확인할 수 없어 정리를 중지합니다."
+  },
+  "未能进入奇波小屋界面，请手动打开该界面后重试。": {
+    "zh_TW": "未能進入奇波小屋介面，請手動開啟該介面後重試。",
+    "en_US": "Could not enter the Kibo Hut. Please open it manually and try again.",
+    "ja_JP": "奇波小屋に入れませんでした。手動で画面を開いてから再試行してください。",
+    "ko_KR": "키보 하우스에 진입하지 못했습니다. 수동으로 화면을 열고 다시 시도하세요."
+  },
+  "本页检测到 {count} 个奇波，逐个检查进化图标。": {
+    "zh_TW": "本頁檢測到 {count} 個奇波，逐個檢查進化圖標。",
+    "en_US": "Page: detected {count} kibo, checking evolution icons one by one.",
+    "ja_JP": "このページに{count}体のキボを検出、進化アイコンを順に確認。",
+    "ko_KR": "이 페이지에서 키보 {count}마리 감지, 진화 아이콘을 하나씩 확인."
+  },
+  "永不解锁名单（逗号分隔）": {
+    "zh_TW": "永不解鎖名單（逗號分隔）",
+    "en_US": "Never unlock (comma-separated names)",
+    "ja_JP": "ロック解除禁止リスト（カンマ区切り）",
+    "ko_KR": "잠금 해제 금지 목록(쉼표로 구분)"
+  },
+  "永不解锁名单，逗号分隔。": {
+    "zh_TW": "永不解鎖名單，逗號分隔。",
+    "en_US": "Never-unlock list, comma-separated.",
+    "ja_JP": "解除しないリスト（カンマ区切り）。",
+    "ko_KR": "절대 잠금 해제하지 않을 목록(쉼표 구분)."
+  },
+  "清理类型": {
+    "zh_TW": "清理類型",
+    "en_US": "Cleanup Type",
+    "ja_JP": "整理タイプ",
+    "ko_KR": "정리 유형"
+  },
+  "点击后等待详情刷新的秒数。": {
+    "zh_TW": "點擊後等待詳情刷新的秒數。",
+    "en_US": "Seconds to wait for details.",
+    "ja_JP": "クリック後の待ち時間（秒）。",
+    "ko_KR": "클릭 후 상세 갱신 대기 초."
+  },
+  "生命": {
+    "zh_TW": "生命",
+    "en_US": "HP",
+    "ja_JP": "HP",
+    "ko_KR": "생명력"
+  },
+  "破韧值": {
+    "zh_TW": "破韌值",
+    "en_US": "Break",
+    "ja_JP": "ブレイク値",
+    "ko_KR": "강인도 파괴"
+  },
+  "第 {page} 页 [{x},{y}] {name} → {expected}": {
+    "zh_TW": "第 {page} 頁 [{x},{y}] {name} → {expected}",
+    "en_US": "Page {page} [{x},{y}] {name} → {expected}",
+    "ja_JP": "{page} ページ [{x},{y}] {name} → {expected}",
+    "ko_KR": "{page}페이지 [{x},{y}] {name} → {expected}"
+  },
+  "第 {page} 页已证实完成 {count} 次进化。": {
+    "zh_TW": "第 {page} 頁已證實完成 {count} 次進化。",
+    "en_US": "Page {page}: {count} evolutions confirmed.",
+    "ja_JP": "第 {page} ページで {count} 回の進化を確認しました。",
+    "ko_KR": "{page}페이지에서 {count}회 진화를 확인했습니다."
+  },
+  "筛选清理": {
+    "zh_TW": "篩選清理",
+    "en_US": "Filter Cleanup",
+    "ja_JP": "フィルタ整理",
+    "ko_KR": "필터 정리"
+  },
+  "管理奇波专用，不会放生奇波，现有三种工作模式：\n属性管理：根据自己设置的属性来锁定奇波，奇特奇波会强制上锁\n筛选清理：专门用于解锁没有闪光的异色/星彩奇波\n奇波进化：逐只核对下一形态，默认跳过需要材料的进化": {
+    "zh_TW": "管理奇波專用，不會放生奇波，現有三種工作模式：\n屬性管理：根據自己設置的屬性來鎖定奇波，奇特奇波會強制上鎖\n篩選清理：專門用於解鎖沒有閃光的異色/星彩奇波\n奇波進化：逐隻核對下一形態，預設跳過需要材料的進化",
+    "en_US": "Dedicated Kibo manager; never releases Kibo. Three work modes:\nStat Management: lock Kibo by your stat thresholds; rare Kibo are always force-locked\nFilter Cleanup: unlock non-sparkle shiny/palette Kibo\nKibo Evolution checks the next form and skips evolutions requiring materials by default.",
+    "ja_JP": "奇波管理専用。奇波を解放しません。3つの作業モード：\n能力管理：設定した能力で奇波をロック、奇特な奇波は強制ロック\nフィルター整理：閃光なしの色違い/星彩を解除\nキボ進化では次の形態を確認し、初期設定では素材が必要な進化をスキップします。",
+    "ko_KR": "키보 관리 전용. 키보를 방생하지 않습니다. 세 가지 작업 모드:\n능력 관리: 설정한 능력치로 키보 잠금, 특수 키보는 강제 잠금\n필터 정리: 섬광 없는 이색/성색 해제 전용\n키보 진화 시 다음 형태를 확인하고 기본적으로 재료가 필요한 진화는 건너뜁니다."
+  },
+  "结果未知次数": {
+    "zh_TW": "結果未知次數",
+    "en_US": "Unknown results",
+    "ja_JP": "結果不明の回数",
+    "ko_KR": "결과 불명 횟수"
+  },
+  "翻页后未读到页码，扫描未完成，停止翻页。": {
+    "zh_TW": "翻頁後未讀到頁碼，掃描未完成，停止翻頁。",
+    "en_US": "Page number unreadable after turning; scan incomplete, stopping page turns.",
+    "ja_JP": "ページ送り後にページ番号を読み取れませんでした。スキャン未完成のためページ送りを停止します。",
+    "ko_KR": "페이지 넘기기 후 페이지 번호를 읽지 못했습니다. 스캔이 완료되지 않아 페이지 넘기를 중단합니다."
+  },
+  "解锁": {
+    "zh_TW": "解鎖",
+    "en_US": "Unlock",
+    "ja_JP": "解除",
+    "ko_KR": "해제"
+  },
+  "请先开启「执行奇波进化」并勾选进化不可逆风险确认后再运行。": {
+    "zh_TW": "請先開啟「執行奇波進化」並勾選進化不可逆風險確認後再執行。",
+    "en_US": "Enable 'Evolve Kibo' and check the irreversible-risk confirmation first.",
+    "ja_JP": "先に「キボ進化を実行」と不可逆リスク確認をオンにしてください。",
+    "ko_KR": "먼저 '키보 진화 실행'과 불가역 위험 확인을 켜세요."
+  },
+  "请先开启「解锁单独异色/星彩」并勾选风险确认后再运行。": {
+    "zh_TW": "請先開啟「解鎖單獨異色/星彩」並勾選風險確認後再運行。",
+    "en_US": "Enable unlock and confirm the risk before running.",
+    "ja_JP": "解除とリスク確認を有効にしてから実行してください。",
+    "ko_KR": "해제 및 위험 확인 후 실행하세요."
+  },
+  "请至少设置一项属性等级或要上锁的名字。": {
+    "zh_TW": "請至少設定一項屬性等級或要上鎖的名字。",
+    "en_US": "Set at least one stat grade or a name to lock.",
+    "ja_JP": "少なくとも1項目の等級、またはロックする名前を設定してください。",
+    "ko_KR": "능력치 등급을 하나 이상 설정하거나 잠글 이름을 입력하세요."
+  },
+  "超限强度": {
+    "zh_TW": "超限強度",
+    "en_US": "Overlimit Strength",
+    "ja_JP": "限界突破強度",
+    "ko_KR": "한계 돌파 강도"
+  },
+  "跳过 {name} 的进化，需要 {item} × {count}。": {
+    "zh_TW": "跳過 {name} 的進化，需要 {item} × {count}。",
+    "en_US": "Skipping evolution of {name}. Requires {item} × {count}.",
+    "ja_JP": "{item} × {count} が必要なため、{name} の進化をスキップします。",
+    "ko_KR": "{item} × {count}개가 필요하여 {name}의 진화를 건너뜁니다."
+  },
+  "达到就锁定。": {
+    "zh_TW": "達到就鎖定。",
+    "en_US": "Lock when reached.",
+    "ja_JP": "達したらロック。",
+    "ko_KR": "도달하면 잠금."
+  },
+  "进化结束：已请求 {requested} 次，已证实完成 {confirmed} 次，结果未知 {unknown} 次。": {
+    "zh_TW": "進化結束：已請求 {requested} 次，已證實完成 {confirmed} 次，結果未知 {unknown} 次。",
+    "en_US": "Evolution finished: requested {requested}, confirmed {confirmed}, unknown {unknown}.",
+    "ja_JP": "進化終了：要求 {requested} 回、確認済み {confirmed} 回、結果不明 {unknown} 回。",
+    "ko_KR": "진화 종료: 요청 {requested}회, 확인 {confirmed}회, 결과 불명 {unknown}회."
+  },
+  "选择要清理的特殊类型。": {
+    "zh_TW": "選擇要清理的特殊類型。",
+    "en_US": "Pick the special type to clean.",
+    "ja_JP": "整理する特殊タイプを選択。",
+    "ko_KR": "정리할 특수 유형 선택."
+  },
+  "锁定": {
+    "zh_TW": "鎖定",
+    "en_US": "Lock",
+    "ja_JP": "ロック",
+    "ko_KR": "잠금"
+  },
+  "闪光": {
+    "zh_TW": "閃光",
+    "en_US": "Sparkle",
+    "ja_JP": "閃光",
+    "ko_KR": "섬광"
+  },
+  "防御": {
+    "zh_TW": "防禦",
+    "en_US": "Defense",
+    "ja_JP": "防御",
+    "ko_KR": "방어력"
+  },
+  "预设：上锁周本奇波": {
+    "zh_TW": "預設：上鎖週本奇波",
+    "en_US": "Lock weekly boss Kibo",
+    "ja_JP": "週ボスのキボをロック",
+    "ko_KR": "주간 보스 키보 잠금"
+  },
+  "预设：上锁珍迹奇波": {
+    "zh_TW": "預設：上鎖珍跡奇波",
+    "en_US": "Lock rare encounter Kibo",
+    "ja_JP": "レアな遭遇のキボをロック",
+    "ko_KR": "희귀 조우 키보 잠금"
+  },
+  "默认跳过消耗材料的进化。开启后允许按游戏表中的数量消耗专属材料。": {
+    "zh_TW": "預設跳過消耗材料的進化。開啟後允許按遊戲資料表中的數量消耗專屬材料。",
+    "en_US": "Evolutions that require materials are skipped by default. Enable to use the material quantities listed in the game data.",
+    "ja_JP": "初期設定では素材が必要な進化をスキップします。有効にすると、ゲームデータに記載された数の専用素材を消費します。",
+    "ko_KR": "기본적으로 재료가 필요한 진화는 건너뜁니다. 켜면 게임 데이터에 명시된 수량만큼 전용 재료를 사용합니다."
+  }
+}

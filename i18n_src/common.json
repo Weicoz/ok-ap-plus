@@ -45,6 +45,18 @@
     "ja_JP": "無効",
     "ko_KR": "사용 안 함"
   },
+  "全不选": {
+    "zh_TW": "全不選",
+    "en_US": "Deselect all",
+    "ja_JP": "すべて解除",
+    "ko_KR": "모두 해제"
+  },
+  "全选": {
+    "zh_TW": "全選",
+    "en_US": "Select all",
+    "ja_JP": "すべて選択",
+    "ko_KR": "모두 선택"
+  },
   "关闭": {
     "zh_TW": "關閉",
     "en_US": "Close",

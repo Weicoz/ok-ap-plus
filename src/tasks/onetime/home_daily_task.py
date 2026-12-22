@@ -6,6 +6,7 @@ from src.core.base_game_task import BaseGameTask
 from src.data.feature_list import FeatureList
 from src.data.page import page_home, page_main
 from src.home.harvest import claim_home
+from src.home.shiny_treasure import ShinyTreasureShop
 from src.icons import Icons
 from src.image.seed_shop import storage_state
 from src.tasks.daily.daily_feature import DailyFeature
@@ -16,7 +17,7 @@ from src.tasks.onetime.seed_shop_task import SeedShopTask
 
 
 class HomeDailyTask(BaseGameTask):
-    """家园每日任务：收菜 → 领取奇波并按需孵蛋 → 回主界面 → 买种子 → 添加种子。
+    """家园每日任务：收菜 → 领取奇波并按需孵蛋 → 回主界面 → 买种子 → 添加种子 → 闪亮奇珍。
 
     独立运行；也可由 ``DailyFeature`` 包装后接入一键日常（日常不继承本类）。
     """
@@ -36,6 +37,7 @@ class HomeDailyTask(BaseGameTask):
         "自动补餐桌": False,
         "自动买种子": False,
         "自动添加种子": False,
+        "闪亮奇珍": False,
     }
     # 与 sub_task_default_config 同键的说明文案
     sub_task_config_description: dict = {
@@ -44,6 +46,7 @@ class HomeDailyTask(BaseGameTask):
         "自动做波波饼在「奇波餐桌补粮」任务中开启。",
         "自动买种子": "在「自动买种子」任务中勾选种子。每种买到当日上限，未勾选时跳过。",
         "自动添加种子": "进入耕作小屋，在种子仓库点击一键添加。",
+        "闪亮奇珍": "按最大数量购买角色养成和奇波养成的折扣商品，星结卡只买幻彩",
     }
 
     def __init__(self, *args, **kwargs):
@@ -122,6 +125,9 @@ class HomeDailyTask(BaseGameTask):
 
         if self._sub_task_cfg("自动添加种子") is True:
             self._add_seeds()
+
+        if self._sub_task_cfg("闪亮奇珍") is True:
+            ShinyTreasureShop(self).run()
 
     def run(self):
         self.run_home_daily()

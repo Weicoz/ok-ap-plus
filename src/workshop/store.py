@@ -170,7 +170,7 @@ def execution_path(path: Path):
     try:
         # Local edits have not gone through the installer's package checks yet.
         if digest(files) != item["digest"]:
-            inspect_files(files, expected_type=item["type"])
+            inspect_files(files, expected_type=item["type"], execution_folder=folder)
         with TemporaryDirectory(prefix="ok-ap-") as temp:
             copy = Path(temp) / folder.name
             write_files(copy, files)
@@ -243,6 +243,13 @@ def replace(state: dict, key: str, kind: str, files: dict[str, bytes] | None, *,
         if files is not None:
             (staging / "new").rename(target)
         state["committed"] = tx["id"]
-        save(state)
+        if kind in ("route", "patrol"):
+            from src.core.subroute_settings import subroute_settings
+
+            # A failed reset must leave the transaction uncommitted so recovery restores the old folder.
+            with subroute_settings.changing(kind, target.name):
+                save(state)
+        else:
+            save(state)
     finally:
         _recover(_read())

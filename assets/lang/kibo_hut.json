@@ -1,0 +1,206 @@
+{
+  "all_huts": {
+    "zh_CN": {
+      "string": "所有小屋"
+    },
+    "zh_TW": {
+      "string": "所有小屋"
+    },
+    "en_US": {
+      "string": "All Huts"
+    },
+    "ja_JP": {
+      "string": "すべての小屋"
+    },
+    "ko_KR": {
+      "string": "모든 집"
+    }
+  },
+  "shiny": {
+    "zh_CN": {
+      "string": "异色"
+    },
+    "zh_TW": {
+      "string": "異色"
+    },
+    "en_US": {
+      "string": "Shiny"
+    },
+    "ja_JP": {
+      "string": "異彩"
+    },
+    "ko_KR": {
+      "string": "이색"
+    }
+  },
+  "star_color": {
+    "zh_CN": {
+      "pattern": "星彩|早彩"
+    },
+    "zh_TW": {
+      "pattern": "星彩|早彩"
+    },
+    "en_US": {
+      "string": "Star Color"
+    },
+    "ja_JP": {
+      "string": "星彩"
+    },
+    "ko_KR": {
+      "string": "성색"
+    }
+  },
+  "flash": {
+    "zh_CN": {
+      "string": "闪光"
+    },
+    "zh_TW": {
+      "string": "閃光"
+    },
+    "en_US": {
+      "string": "Flash"
+    },
+    "ja_JP": {
+      "string": "輝く"
+    },
+    "ko_KR": {
+      "string": "섬광"
+    }
+  },
+  "confirm": {
+    "zh_CN": {
+      "string": "确认"
+    },
+    "zh_TW": {
+      "string": "確認"
+    },
+    "en_US": {
+      "string": "Confirm"
+    },
+    "ja_JP": {
+      "string": "確認"
+    },
+    "ko_KR": {
+      "string": "확인"
+    }
+  },
+  "filtering": {
+    "zh_CN": {
+      "pattern": "奇波筛选中|筛选中"
+    },
+    "zh_TW": {
+      "pattern": "奇波篩選中|篩選中"
+    },
+    "en_US": {
+      "pattern": "Kibo Filtering|Filtering"
+    },
+    "ja_JP": {
+      "pattern": "キボ絞り込み中|絞り込み中"
+    },
+    "ko_KR": {
+      "pattern": "키보 필터링 중|필터링 중"
+    }
+  },
+  "evolve_title": {
+    "zh_CN": {
+      "string": "奇波成长"
+    },
+    "zh_TW": {
+      "string": "奇波成長"
+    },
+    "en_US": {
+      "string": "Kibo Growth"
+    },
+    "ja_JP": {
+      "string": "キボ成長"
+    },
+    "ko_KR": {
+      "string": "키보 성장"
+    }
+  },
+  "evolve_confirm_body": {
+    "zh_CN": {
+      "pattern": "奇波成长不可逆转?[,，]?确认要继续吗[?？]?"
+    },
+    "zh_TW": {
+      "pattern": "奇波成長不可逆轉?[,，]?(?:確定|確認)要繼續嗎[?？]?"
+    },
+    "en_US": {
+      "pattern": "(?i)(?=.*(?:growth|evolution))(?=.*(?:irreversible|cannot be undone)).*continue.*"
+    },
+    "ja_JP": {
+      "pattern": "キボを成長させると後戻りできません[。.]?続けますか[?？]?"
+    },
+    "ko_KR": {
+      "pattern": "(?=.*(?:성장|진화)).*계속하시겠습니까[?？]?"
+    }
+  },
+  "click_continue": {
+    "zh_CN": {
+      "string": "点击继续"
+    },
+    "zh_TW": {
+      "string": "點擊繼續"
+    },
+    "en_US": {
+      "string": "Tap to Continue"
+    },
+    "ja_JP": {
+      "string": "タップして続行"
+    },
+    "ko_KR": {
+      "string": "탭하여 계속"
+    }
+  },
+  "click_end": {
+    "zh_CN": {
+      "string": "点击结束"
+    },
+    "zh_TW": {
+      "string": "點擊結束"
+    },
+    "en_US": {
+      "string": "Tap to Finish"
+    },
+    "ja_JP": {
+      "string": "タップして終了"
+    },
+    "ko_KR": {
+      "string": "탭하여 종료"
+    }
+  },
+  "hut_controls": {
+    "zh_CN": {
+      "pattern": "移动奇波|整理小屋|放生|奇波小屋"
+    },
+    "zh_TW": {
+      "pattern": "移動奇波|整理小屋|放生|奇波小屋"
+    },
+    "en_US": {
+      "pattern": "Move Kibo|Sort Huts?|Release|Kibo Hut"
+    },
+    "ja_JP": {
+      "pattern": "キボ移動|小屋の整理|お別れ|キボ小屋"
+    },
+    "ko_KR": {
+      "pattern": "키보 이동|집 정리|방생|키보 하우스"
+    }
+  },
+  "filter_heading": {
+    "zh_CN": {
+      "pattern": "筛选范围|特殊奇波类型"
+    },
+    "zh_TW": {
+      "pattern": "篩選範圍|特殊奇波類型"
+    },
+    "en_US": {
+      "pattern": "Filter Range|Special Kibo Type"
+    },
+    "ja_JP": {
+      "pattern": "絞り込み範囲|レアなキボの種類"
+    },
+    "ko_KR": {
+      "pattern": "필터 범위|특수 키보 유형"
+    }
+  }
+}

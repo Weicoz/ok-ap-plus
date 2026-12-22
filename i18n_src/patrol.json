@@ -197,6 +197,12 @@
     "ja_JP": "このサブルート {sub_count} 地点・計 {count} 地点・{distance:.0f} m",
     "ko_KR": "현재 하위 경로 {sub_count}개 · 총 {count}개 · {distance:.0f}m"
   },
+  "本子路线 {sub_count} 点 · 已启用 {enabled}/{total} 条 · 共 {count} 点": {
+    "zh_TW": "本子路線 {sub_count} 點 · 已啟用 {enabled}/{total} 條 · 共 {count} 點",
+    "en_US": "{sub_count} pts here · {enabled}/{total} enabled · {count} total",
+    "ja_JP": "このサブルート {sub_count} 地点・{enabled}/{total} 有効・計 {count} 地点",
+    "ko_KR": "현재 하위 경로 {sub_count}개 · {enabled}/{total} 사용 중 · 총 {count}개"
+  },
   "查看路线": {
     "zh_TW": "檢視路線",
     "en_US": "Fit route",

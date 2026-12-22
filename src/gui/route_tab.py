@@ -4,6 +4,7 @@ from typing import cast
 from ok import Icon, TaskDisabledException
 from ok.core.events import communicate
 from ok.ui.qt.kit.buttons import Button
+from ok.ui.qt.kit.cards import Card
 from ok.ui.qt.kit.dialogs import Dialog
 from ok.ui.qt.kit.inputs import ComboBox
 from ok.ui.qt.kit.labels import Label
@@ -11,14 +12,42 @@ from ok.ui.qt.tasks.tasks_page import start_pending, start_task, stop_task
 from ok.ui.qt.widget.CustomTab import CustomTab
 from PySide6.QtCore import QEvent, QObject, QSignalBlocker, Qt, QTimer, QUrl, Signal, Slot
 from PySide6.QtGui import QDesktopServices
-from PySide6.QtWidgets import QHBoxLayout, QLineEdit, QListWidget, QListWidgetItem, QSizePolicy
+from PySide6.QtWidgets import (
+    QCheckBox,
+    QFrame,
+    QHBoxLayout,
+    QLineEdit,
+    QListWidget,
+    QListWidgetItem,
+    QScrollArea,
+    QSizePolicy,
+    QVBoxLayout,
+    QWidget,
+)
 
+from src.core.subroute_settings import runnable_subroutes
 from src.data.game_map import map_catalog
 from src.route.base_scheduler import RoutePause
 from src.route.registry import route_labels
-from src.route.store import DisconnectedSegment, route_store
+from src.route.store import DisconnectedSegment, RouteStore, route_store
 from src.route.task import RecordingControl, TaskEventBus
 from src.tasks.onetime.super_queue_task import SuperQueueTask
+
+
+def read_subroute_states(tab, kind, target):
+    """Keep browsing and stopping available even if the settings cannot be read."""
+    try:
+        states = tab.store.settings.enabled_states(kind, target) if target is not None else ()
+    except (OSError, ValueError) as exc:
+        tab.settings_error = tab.tr("无法加载 {path}。请检查路线配置。{error}").format(
+            path=tab.store.settings.path, error=exc
+        )
+        tab.message.setText(tab.settings_error)
+        return ()
+    if tab.settings_error and tab.message.text() == tab.settings_error:
+        tab.message.clear()
+    tab.settings_error = ""
+    return states
 
 
 def start_single_route(task, tab, key, *, kind="route"):
@@ -193,14 +222,104 @@ class ImportSubroutesDialog(_SourceListPicker):
         super().__init__(page, title, message, choices, ok_text=ok_text, minimum_items=1, with_name=False)
 
 
+class SubrouteManagerDialog(Dialog):
+    """Enable or disable individual sub-routes for a route or patrol."""
+
+    def __init__(self, page, entries):
+        super().__init__(
+            page,
+            page.tr("子路线管理"),
+            page.tr("勾选需要运行的子路线，未勾选的子路线将在运行时跳过。"),
+            ok_text=page.tr("保存"),
+            cancel_text=page.tr("取消"),
+            width=520,
+        )
+        self._page = page
+        toolbar = QHBoxLayout()
+        self.summary_label = Label("", "secondary")
+        self.summary_label.setTextFormat(Qt.TextFormat.PlainText)
+        toolbar.addWidget(self.summary_label, 1)
+        self.select_all = Button(page.tr("全选"))
+        self.clear_all = Button(page.tr("全不选"))
+        self.select_all.clicked.connect(lambda: self._set_all(True))
+        self.clear_all.clicked.connect(lambda: self._set_all(False))
+        toolbar.addWidget(self.select_all)
+        toolbar.addWidget(self.clear_all)
+        self.body.addLayout(toolbar)
+
+        card = Card(look="inset")
+        card_layout = QVBoxLayout(card)
+        card_layout.setContentsMargins(2, 2, 2, 2)
+        self.scroll_area = QScrollArea()
+        self.scroll_area.setFrameShape(QFrame.Shape.NoFrame)
+        self.scroll_area.setWidgetResizable(True)
+        contents = QWidget()
+        contents.setObjectName("scrollContents")
+        rows = QVBoxLayout(contents)
+        rows.setContentsMargins(10, 8, 10, 8)
+        rows.setSpacing(6)
+        self.checkboxes: list[QCheckBox] = []
+        for label, enabled in entries:
+            box = QCheckBox(label.replace("&", "&&"))
+            box.setChecked(bool(enabled))
+            box.setToolTip(label)
+            box.toggled.connect(self._update_summary)
+            rows.addWidget(box)
+            self.checkboxes.append(box)
+        rows.addStretch(1)
+        self.scroll_area.setWidget(contents)
+        card_layout.addWidget(self.scroll_area)
+        self.body.addWidget(card)
+
+        self.warning = Label(page.tr("未启用任何子路线时将无法运行。"), "secondary", word_wrap=True)
+        self.warning.setProperty("tone", "warning")
+        self.warning.setTextFormat(Qt.TextFormat.PlainText)
+        self.body.addWidget(self.warning)
+        self._update_summary()
+
+    def _fit(self):
+        margin = 24
+        available = max(48, min(320, self.window().height() - 2 * margin - 220))
+        desired = min(320, max(56, len(self.checkboxes) * 32 + 18))
+        height = min(desired, available)
+        self.scroll_area.setMinimumHeight(height)
+        self.scroll_area.setMaximumHeight(available)
+        self.panel.setMaximumHeight(max(0, self.window().height() - 2 * margin))
+        super()._fit()
+
+    def _set_all(self, checked: bool):
+        for box in self.checkboxes:
+            with QSignalBlocker(box):
+                box.setChecked(checked)
+        self._update_summary()
+
+    def _update_summary(self, *_):
+        total = len(self.checkboxes)
+        enabled = sum(box.isChecked() for box in self.checkboxes)
+        self.summary_label.setText(
+            self._page.tr("已启用 {enabled}/{total} 条子路线").format(enabled=enabled, total=total)
+        )
+        self.select_all.setEnabled(enabled < total)
+        self.clear_all.setEnabled(enabled > 0)
+        was_visible = self.warning.isVisible()
+        show_warning = enabled == 0
+        self.warning.setVisible(show_warning)
+        if self.isVisible() and was_visible != show_warning:
+            self._fit()
+
+    def enabled_states(self) -> tuple[bool, ...]:
+        return tuple(box.isChecked() for box in self.checkboxes)
+
+
 class RouteTab(CustomTab):
     name = "路线管理"
     icon = Icon.GAME
     add_after_default_tabs = False
 
-    def __init__(self, store=route_store):
+    def __init__(self, store=route_store, settings=None):
         super().__init__()
-        self.store = store
+        self.store = store if settings is None else RouteStore(store.directory, settings=settings)
+        self.settings_error = ""
         self.route = self.job = self.control = None
         self.subroute_index = 0
         self.type_labels = {}
@@ -244,6 +363,9 @@ class RouteTab(CustomTab):
         self.subroutes.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
         self.subroutes.currentIndexChanged.connect(self._select_subroute)
         sub_row.addWidget(self.subroutes, 1)
+        self.manage_subroutes = Button(self.tr("子路线管理"))
+        self.manage_subroutes.clicked.connect(self._manage_subroutes)
+        sub_row.addWidget(self.manage_subroutes)
         self.add_subroute = Button(self.tr("新增子路线"))
         self.add_subroute.clicked.connect(self._new_subroute)
         sub_row.addWidget(self.add_subroute)
@@ -345,11 +467,17 @@ class RouteTab(CustomTab):
             return None
         return self.route.subroutes[self.subroute_index]
 
-    def _subroute_label(self, index, sub):
+    def _enabled_states(self):
+        return read_subroute_states(self, "route", self.route)
+
+    def _subroute_label(self, index, sub, *, enabled=True, include_status=True):
         area = map_catalog()[sub.area_id]
         waypoint = area.waypoint(sub.waypoint_id)
         title = sub.name or self.tr(waypoint.name)
-        return f"{index + 1}. {title} · {self.tr(area.name)} ({len(sub.points)})"
+        label = f"{index + 1}. {title} · {self.tr(area.name)} ({len(sub.points)})"
+        if include_status and not enabled:
+            label += f" · {self.tr('已禁用')}"
+        return label
 
     def _refresh(self, selected=None, index=None, subroute=None):
         previous_key = self.routes.currentData()
@@ -430,10 +558,19 @@ class RouteTab(CustomTab):
                 kind = self.tr("暂不支持此路线类型（{type}）").format(type=route.type_id)
                 label = f"{kind} · {label}"
         text = f"{label} ({x:.1f}, {z:.1f})"
+        states = self._enabled_states()
         if len(route.subroutes) > 1:
-            text += "  ·  " + self.tr("{count} 条子路线 · 共 {points} 段").format(
-                count=len(route.subroutes), points=len(route.points)
-            )
+            enabled_count = sum(states)
+            if states and enabled_count < len(route.subroutes):
+                text += "  ·  " + self.tr("已启用 {enabled}/{total} 条子路线 · 共 {points} 段").format(
+                    enabled=enabled_count, total=len(route.subroutes), points=len(route.points)
+                )
+            else:
+                text += "  ·  " + self.tr("{count} 条子路线 · 共 {points} 段").format(
+                    count=len(route.subroutes), points=len(route.points)
+                )
+        elif states and not states[0]:
+            text += f"  ·  {self.tr('已禁用')}"
         self.origin.setText(text)
 
     def _select(self, *_args, subroute=0):
@@ -446,9 +583,10 @@ class RouteTab(CustomTab):
         if key:
             try:
                 self.route = route = self.store.load(key)
+                states = self._enabled_states()
                 with QSignalBlocker(self.subroutes):
                     for idx, sub in enumerate(route.subroutes):
-                        self.subroutes.addItem(self._subroute_label(idx, sub), idx)
+                        self.subroutes.addItem(self._subroute_label(idx, sub, enabled=not states or states[idx]), idx)
                     self.subroute_index = max(0, min(subroute, len(route.subroutes) - 1))
                     self.subroutes.setCurrentIndex(self.subroute_index)
             except (OSError, ValueError, KeyError) as exc:
@@ -505,10 +643,13 @@ class RouteTab(CustomTab):
         self.route_type.setEnabled(available and bool(self.type_labels))
         self.open_folder.setEnabled(self.route is not None)
         self.run_button.setText(self.tr("停止路线") if running else self.tr("运行路线"))
-        self.run_button.setEnabled((idle and running) or (editable and self.route.runnable))
+        states = self._enabled_states()
+        runnable = self.route is not None and runnable_subroutes(self.route, states)
+        self.run_button.setEnabled((idle and running) or (editable and runnable))
         self.delete.setEnabled(local_idle)
         self.routes.setEnabled(idle)
         self.subroutes.setEnabled(idle and self.route is not None)
+        self.manage_subroutes.setEnabled(local_idle and bool(states))
         self.add_subroute.setEnabled(editable)
         self.import_subroute.setEnabled(local_idle)
         self.subroute_up.setEnabled(local_idle and self.subroute_index > 0)
@@ -532,12 +673,14 @@ class RouteTab(CustomTab):
     def _run_route(self):
         task = self.route_task
         executor = self.executor
-        if not task or not executor or not self.route or not self.route.runnable or self.job is not None:
+        if not task or not executor or not self.route or self.job is not None:
             return
         key = self.route.directory.name
         # The scheduler finishes any in-progress trigger check before starting the route.
         if self._running_selection(task):
             stop_task(task)
+        elif not runnable_subroutes(self.route, self._enabled_states()):
+            return
         elif (
             self._busy(task)
             or executor.current_job
@@ -630,11 +773,12 @@ class RouteTab(CustomTab):
         if self.control:
             self.destroyed.disconnect(self.control.cancel.set)
         self.job = self.control = None
+        prev_route = self.route
         added_subroute = bool(
             result
-            and self.route
-            and result.directory == self.route.directory
-            and len(result.subroutes) > len(self.route.subroutes)
+            and prev_route
+            and result.directory == prev_route.directory
+            and len(result.subroutes) > len(prev_route.subroutes)
         )
         if isinstance(error, RoutePause):
             text = str(error)
@@ -700,6 +844,36 @@ class RouteTab(CustomTab):
             lambda task, control: task.create_route(name, type_id, self.store, control=control),
             self.tr("正在读取初始传送点…"),
         )
+
+    def _manage_subroutes(self):
+        route = self.route
+        if route is None or self.phase != "idle" or self._busy(self.route_task):
+            return
+        current_states = self._enabled_states()
+        if not current_states:
+            return
+        entries = [
+            (self._subroute_label(idx, sub, enabled=enabled, include_status=False), enabled)
+            for idx, (sub, enabled) in enumerate(zip(route.subroutes, current_states, strict=True))
+        ]
+        dialog = SubrouteManagerDialog(self, entries)
+        try:
+            if not dialog.exec():
+                return
+            states = dialog.enabled_states()
+        finally:
+            dialog.deleteLater()
+        if self.route is not route or self.phase != "idle" or self._busy(self.route_task):
+            return
+        if states == current_states:
+            return
+        try:
+            self.store.set_subroute_enabled(route, states)
+            self.message.setText(self.tr("已保存路线。"))
+            self._refresh(route.directory.name, index=self.segments.currentRow(), subroute=self.subroute_index)
+        except (OSError, ValueError, KeyError) as exc:
+            self.message.setText(str(exc))
+            self._refresh()
 
     def _new_subroute(self):
         route = self.route

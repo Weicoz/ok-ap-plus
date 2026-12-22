@@ -548,12 +548,30 @@
     },
     {
       "id": 99,
-      "file_name": "screenshot_20260920_123132.png",
+      "file_name": "shiny_19-17.png",
       "width": 1920,
       "height": 1080
     },
     {
       "id": 100,
+      "file_name": "shiny_48-26.png",
+      "width": 1920,
+      "height": 1080
+    },
+    {
+      "id": 102,
+      "file_name": "shiny_cards.png",
+      "width": 1920,
+      "height": 1080
+    },
+    {
+      "id": 103,
+      "file_name": "screenshot_20260920_123132.png",
+      "width": 1920,
+      "height": 1080
+    },
+    {
+      "id": 104,
       "file_name": "element_particle_cap_alert.png",
       "width": 1920,
       "height": 1080
@@ -1640,9 +1658,74 @@
       "iscrowd": 0
     },
     {
-      "id": 223,
-      "image_id": 99,
+      "id": 228,
+      "image_id": 63,
       "category_id": 223,
+      "bbox": [
+        280.0,
+        958.0,
+        63.0,
+        62.0
+      ],
+      "area": 3906.0,
+      "iscrowd": 0
+    },
+    {
+      "id": 233,
+      "image_id": 100,
+      "category_id": 228,
+      "bbox": [
+        1318.0,
+        597.0,
+        40.0,
+        39.0
+      ],
+      "area": 1560.0,
+      "iscrowd": 0
+    },
+    {
+      "id": 244,
+      "image_id": 99,
+      "category_id": 224,
+      "bbox": [
+        103.0,
+        238.0,
+        64.0,
+        25.0
+      ],
+      "area": 1600.0,
+      "iscrowd": 0
+    },
+    {
+      "id": 255,
+      "image_id": 102,
+      "category_id": 229,
+      "bbox": [
+        273.0,
+        175.0,
+        50.0,
+        50.0
+      ],
+      "area": 2500.0,
+      "iscrowd": 0
+    },
+    {
+      "id": 256,
+      "image_id": 102,
+      "category_id": 230,
+      "bbox": [
+        355.0,
+        226.0,
+        94.0,
+        128.0
+      ],
+      "area": 12032.0,
+      "iscrowd": 0
+    },
+    {
+      "id": 257,
+      "image_id": 103,
+      "category_id": 231,
       "bbox": [
         936,
         194,
@@ -1653,9 +1736,9 @@
       "iscrowd": 0
     },
     {
-      "id": 224,
-      "image_id": 100,
-      "category_id": 224,
+      "id": 258,
+      "image_id": 104,
+      "category_id": 232,
       "bbox": [
         760,
         506,
@@ -2078,11 +2161,36 @@
     },
     {
       "id": 223,
-      "name": "home_restaurant_check",
+      "name": "shiny_entry",
       "supercategory": ""
     },
     {
       "id": 224,
+      "name": "shiny_selected",
+      "supercategory": ""
+    },
+    {
+      "id": 228,
+      "name": "shiny_slider",
+      "supercategory": ""
+    },
+    {
+      "id": 229,
+      "name": "shiny_discount",
+      "supercategory": ""
+    },
+    {
+      "id": 230,
+      "name": "shiny_rainbow",
+      "supercategory": ""
+    },
+    {
+      "id": 231,
+      "name": "home_restaurant_check",
+      "supercategory": ""
+    },
+    {
+      "id": 232,
       "name": "element_particle_cap_warning",
       "supercategory": ""
     }

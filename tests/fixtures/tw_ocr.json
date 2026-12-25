@@ -1,16 +1,16 @@
 {
-  "cn": "35102511",
-  "tw": "3384957",
+  "cn": "36013498",
+  "tw": "36053139",
   "examples": {
     "chiyo": {
       "event": [
         "刃鳴！狩獵盛典！"
       ],
       "quest_prompt": [
-        "解鎖活動「{0}」需要完成任務「{1}」，是否立即前往？"
+        "解鎖活動「刃鳴！狩獵盛典！」需要完成任務「開幕，狩獵盛典！」，是否立即前往？"
       ],
       "opening": [
-        "刃鳴！狩獵盛典！"
+        "開幕，狩獵盛典！"
       ],
       "activity_menu": [
         "活動"
@@ -191,6 +191,48 @@
       ],
       "remaining_label": [
         "剩餘奇波"
+      ]
+    },
+    "kibo_hut": {
+      "all_huts": [
+        "所有小屋"
+      ],
+      "hut_controls": [
+        "移動奇波",
+        "整理小屋",
+        "放生",
+        "奇波小屋"
+      ],
+      "filter_heading": [
+        "篩選範圍",
+        "特殊奇波類型"
+      ],
+      "shiny": [
+        "異色"
+      ],
+      "star_color": [
+        "星彩"
+      ],
+      "flash": [
+        "閃光"
+      ],
+      "confirm": [
+        "確認"
+      ],
+      "filtering": [
+        "奇波篩選中"
+      ],
+      "evolve_title": [
+        "奇波成長"
+      ],
+      "evolve_confirm_body": [
+        "奇波成長不可逆轉，確定要繼續嗎？"
+      ],
+      "click_continue": [
+        "點擊繼續"
+      ],
+      "click_end": [
+        "點擊結束"
       ]
     },
     "login": {
@@ -441,48 +483,6 @@
     "skip_dialog": {
       "skip_story_prompt": [
         "普羅米利亞之上，旅途還將繼續，是否確認跳過本段劇情？"
-      ]
-    },
-    "kibo_hut": {
-      "all_huts": [
-        "所有小屋"
-      ],
-      "hut_controls": [
-        "移動奇波",
-        "整理小屋",
-        "放生",
-        "奇波小屋"
-      ],
-      "filter_heading": [
-        "篩選範圍",
-        "特殊奇波類型"
-      ],
-      "shiny": [
-        "異色"
-      ],
-      "star_color": [
-        "星彩"
-      ],
-      "flash": [
-        "閃光"
-      ],
-      "confirm": [
-        "確認"
-      ],
-      "filtering": [
-        "奇波篩選中"
-      ],
-      "evolve_title": [
-        "奇波成長"
-      ],
-      "evolve_confirm_body": [
-        "奇波成長不可逆轉，確定要繼續嗎？"
-      ],
-      "click_continue": [
-        "點擊繼續"
-      ],
-      "click_end": [
-        "點擊結束"
       ]
     }
   },

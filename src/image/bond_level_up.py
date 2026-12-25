@@ -32,7 +32,7 @@ def bond_level_up_visible(frame: np.ndarray | None) -> bool:
     strokes = (gray >= 165) & (contrast >= 18)
     middle = strokes[12:56]
     rows = np.count_nonzero(middle, axis=1) >= 8
-    return (
+    return bool(
         8 <= np.count_nonzero(rows) <= 33
         and np.count_nonzero(middle) >= 0.8 * np.count_nonzero(strokes)
         and all(np.count_nonzero(side) >= 55 for side in np.hsplit(middle, 2))

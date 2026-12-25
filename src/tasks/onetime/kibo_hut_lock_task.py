@@ -524,7 +524,7 @@ def slot_has_number_badge(pixels: np.ndarray | None, *, tight: bool = False) -> 
     light = (value > 185) & (sat < 70)
     if tight:
         return _badge_score(dark, light, cv2.cvtColor(pixels, cv2.COLOR_BGR2GRAY)) > _BADGE_CELL_DARK_MIN
-    return dark.mean() > 0.03 and light.mean() > 0.003
+    return bool(dark.mean() > 0.03 and light.mean() > 0.003)
 
 
 def selected_card_from_pixels(pixels: np.ndarray | None) -> bool:

@@ -839,11 +839,11 @@
     "ja_JP": "1回の訪問で空き枠に応じて最大4回まで予約され、バッグに入った装備だけが依頼に反映されます。",
     "ko_KR": "방문마다 빈 슬롯에 맞춰 최대 4회까지 예약되며, 가방에 들어온 장비만 요청에 반영됩니다."
   },
-  "汇总背包中各星级的产物，只种「库存 ÷ 比例」最小且有种子的作物。按各星级种子数量从多到少排列，其余格子留空。": {
-    "zh_TW": "加總背包中各星級的產物，只種「庫存 ÷ 比例」最小且有種子的作物。按各星級種子數量從多到少排列，其餘格子留空。",
-    "en_US": "Count all crop grades in the backpack. Among crops with seeds, plant only the one with the lowest stock ÷ ratio. Sort seed grades by quantity, largest first, and leave other slots empty.",
-    "ja_JP": "バッグ内の収穫物を全等級で合計し、種がある作物のうち「在庫 ÷ 比率」が最も小さいものだけを植えます。種は等級ごとに数の多い順に並べ、残りの枠は空けます。",
-    "ko_KR": "가방에 있는 모든 등급의 수확물을 합산해 씨앗이 있는 작물 중 ‘재고 ÷ 비율’이 가장 낮은 한 종류만 심습니다. 등급별 씨앗 수가 많은 순서로 배치하고 나머지 칸은 비워 둡니다."
+  "汇总背包中各星级的产物，按「库存 ÷ 比例」由缺到足轮选最多 12 格种子（更缺且数量不少于当前项的优先入选），再按更缺、同种数量多、同量高星排序配置。": {
+    "zh_TW": "加總背包中各星級的產物，依「庫存 ÷ 比例」由缺到足輪選最多 12 格種子（更缺且數量不少於目前項的優先入選），再依更缺、同種數量多、同量高星排序配置。",
+    "en_US": "Count all crop grades in the backpack and pick up to 12 seed stacks in scarcity order (stock ÷ ratio), prioritizing scarcer stacks with at least as many seeds; then place them by scarcity, stack count, and star grade.",
+    "ja_JP": "バッグ内の収穫物を全等級で合計し、「在庫 ÷ 比率」の少ない作物から最大12枠まで種を順に選びます（より不足し数も同等以上の種を優先）。配置は不足度・同種内の数量・等級の順です。",
+    "ko_KR": "가방의 모든 등급 수확물을 합산해 ‘재고 ÷ 비율’이 낮은 작물부터 최대 12칸의 씨앗을 차례로 선택하며(더 부족하고 수량도 같거나 많은 씨앗 우선), 부족한 종류·많은 수량·높은 등급 순으로 배치합니다."
   },
   "没有匹配的物品": {
     "zh_TW": "沒有匹配的物品",

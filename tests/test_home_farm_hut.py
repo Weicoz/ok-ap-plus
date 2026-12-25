@@ -1,6 +1,8 @@
+import random
 import unittest
 from collections import deque
 from dataclasses import dataclass
+from fractions import Fraction
 from itertools import combinations, permutations
 from pathlib import Path
 from unittest.mock import Mock, call, patch
@@ -79,10 +81,10 @@ class SeedSelectionTest(unittest.TestCase):
                             actions += 1
                     self.assertEqual(actions, distance[state], (state, target, prepared))
 
-    def test_daily_scans_all_product_grades_once_and_orders_one_crop_by_combined_seed_count(self):
+    def test_daily_scans_all_product_grades_once_and_orders_multiple_crops_by_scarcity_and_count(self):
         ratios = {WHEAT: 9, CORN: 3, PIE: 0, SeedKind.FLAX: 1}
         products = dict.fromkeys(requested_products([LeastProduct([WHEAT, CORN, SeedKind.FLAX])]), 0)
-        # 80 / 9 < 30 / 3。若只比较有种子的星级，会漏掉玉米五星，误选玉米。
+        # 80 / 9 < 30 / 3。若只比较有种子的星级，会漏掉玉米五星，把玉米误排在金麦前面。
         products.update({SEED_PRODUCTS[WHEAT.at(1)]: 80, SEED_PRODUCTS[CORN.at(5)]: 30})
         stored = slots(SeedStack(WHEAT.at(3), 80), SeedStack(PIE.at(1), 3))
         bag = {WHEAT.at(1): 100, WHEAT.at(3): 25, WHEAT.at(5): 7, CORN.at(1): 1}
@@ -92,7 +94,7 @@ class SeedSelectionTest(unittest.TestCase):
         with patch("src.home.farm_hut.HomeInventory.scan", return_value=products | bag) as scan:
             farm.adjust_daily(ratios)
         scan.assert_called_once_with(SEED_KINDS.keys() | products.keys())
-        targets = (WHEAT.at(3), WHEAT.at(1), WHEAT.at(5))
+        targets = (WHEAT.at(3), WHEAT.at(1), WHEAT.at(5), CORN.at(1))
         stock = farm.ensure.call_args.kwargs["stock"]
         farm.ensure.assert_called_once_with(targets, exact=True, stock=stock)
         plan = stock.plan(targets, exact=True)
@@ -104,12 +106,313 @@ class SeedSelectionTest(unittest.TestCase):
         products = dict.fromkeys(requested_products([LeastProduct([WHEAT, flax])]), 0)
         products.update({SEED_PRODUCTS[WHEAT.at(5)]: 9, SEED_PRODUCTS[flax.value]: 1})
         stock = SeedStock(slots(SeedStack(flax.value, 6)), (SeedStack(WHEAT.at(1), 8),), products)
-        self.assertEqual(stock.daily_targets({flax: 1, WHEAT: 9}), (flax.value,))
-        self.assertEqual(stock.daily_targets({WHEAT: 9, flax: 1}), (WHEAT.value,))
-        self.assertEqual(stock.daily_targets({WHEAT: 8, flax: 1}), (flax.value,))
+        self.assertEqual(stock.daily_targets({flax: 1, WHEAT: 9}), (flax.value, WHEAT.value))
+        self.assertEqual(stock.daily_targets({WHEAT: 9, flax: 1}), (WHEAT.value, flax.value))
+        self.assertEqual(stock.daily_targets({WHEAT: 8, flax: 1}), (flax.value, WHEAT.value))
         del products[SEED_PRODUCTS[WHEAT.at(5)]]
         with self.assertRaisesRegex(ValueError, "not scanned"):
             stock.daily_targets({WHEAT: 9})
+
+    def test_daily_round_robin_fills_twelve_slots_and_orders_by_scarcity_count_grade(self):
+        kinds = [WHEAT, SeedKind.TOMATO, PIE, SeedKind.POTATO, CORN, SeedKind.PEPPER, SeedKind.CABBAGE]
+        ratios = dict.fromkeys(kinds, 1)
+        products = dict.fromkeys(requested_products([LeastProduct(kinds)]), 0)
+        for rank, kind in enumerate(kinds):
+            products[SEED_PRODUCTS[kind.at(1)]] = rank
+        # 无支配冲突：首轮取 7 种最大堆，次轮取前 5 种次大堆，合计 12 格。
+        counts = {
+            WHEAT: [(1, 500), (2, 80), (4, 10)],
+            SeedKind.TOMATO: [(1, 400), (3, 60), (5, 5)],
+            PIE: [(1, 300), (2, 40), (4, 2)],
+            SeedKind.POTATO: [(1, 200), (3, 30), (5, 1)],
+            CORN: [(1, 150), (2, 20), (3, 1)],
+            SeedKind.PEPPER: [(1, 120), (2, 15)],
+            SeedKind.CABBAGE: [(1, 100), (2, 12)],
+        }
+        bag = tuple(SeedStack(kind.at(grade), count) for kind, stacks in counts.items() for grade, count in stacks)
+        stock = SeedStock(slots(), bag, products)
+        expected = (
+            WHEAT.at(1),
+            WHEAT.at(2),
+            SeedKind.TOMATO.at(1),
+            SeedKind.TOMATO.at(3),
+            PIE.at(1),
+            PIE.at(2),
+            SeedKind.POTATO.at(1),
+            SeedKind.POTATO.at(3),
+            CORN.at(1),
+            CORN.at(2),
+            SeedKind.PEPPER.at(1),
+            SeedKind.CABBAGE.at(1),
+        )
+        self.assertEqual(stock.daily_targets(ratios), expected)
+
+    def test_daily_dominance_prioritizes_scarcer_and_more_abundant_stacks(self):
+        all_kinds = [
+            WHEAT,
+            SeedKind.TOMATO,
+            PIE,
+            SeedKind.POTATO,
+            CORN,
+            SeedKind.PEPPER,
+            SeedKind.CABBAGE,
+            SeedKind.CARROT,
+            SeedKind.MELON,
+            SeedKind.PUMPKIN,
+            SeedKind.FLAX,
+            SeedKind.COTTON,
+        ]
+
+        def run(spec: list[list[int]]) -> tuple[int, ...]:
+            used = all_kinds[: len(spec)]
+            ratios = dict.fromkeys(used, 1)
+            products = dict.fromkeys(requested_products([LeastProduct(used)]), 0)
+            bag = []
+            for rank, (kind, counts) in enumerate(zip(used, spec, strict=True)):
+                first_grade = 0 if kind in (SeedKind.FLAX, SeedKind.COTTON) else 1
+                products[SEED_PRODUCTS[kind.at(first_grade)]] = rank
+                for offset, count in enumerate(counts):
+                    bag.append(SeedStack(kind.at(first_grade + offset), count))
+            return SeedStock(slots(), tuple(bag), products).daily_targets(ratios)
+
+        # 1. 最缺作物多档大堆支配后续作物，必先入选；次轮最缺的 20 仍支配 10。
+        self.assertEqual(
+            run([[500, 400, 350, 20, 5], [300, 10], [250, 10], [200, 10], [150, 10], [100, 10], [50, 10]]),
+            (
+                WHEAT.at(1),
+                WHEAT.at(2),
+                WHEAT.at(3),
+                WHEAT.at(4),
+                SeedKind.TOMATO.at(1),
+                SeedKind.TOMATO.at(2),
+                PIE.at(1),
+                PIE.at(2),
+                SeedKind.POTATO.at(1),
+                CORN.at(1),
+                SeedKind.PEPPER.at(1),
+                SeedKind.CABBAGE.at(1),
+            ),
+        )
+        # 2. 次缺作物多档大堆支配第三作物时，不把最缺作物的极小堆提前拉入。
+        self.assertEqual(
+            run([[500, 10, 5, 3, 1], [400, 350, 320, 310, 20], [300], [290], [280], [270], [260], [250], [240], [230]]),
+            (
+                WHEAT.at(1),
+                SeedKind.TOMATO.at(1),
+                SeedKind.TOMATO.at(2),
+                SeedKind.TOMATO.at(3),
+                SeedKind.TOMATO.at(4),
+                PIE.at(1),
+                SeedKind.POTATO.at(1),
+                CORN.at(1),
+                SeedKind.PEPPER.at(1),
+                SeedKind.CABBAGE.at(1),
+                SeedKind.CARROT.at(1),
+                SeedKind.MELON.at(1),
+            ),
+        )
+        # 3. 十二种作物均有货且首作物占两格时，保留更缺的第二作物(300)，舍弃最不缺的第十二作物(450)。
+        self.assertEqual(
+            run([[500, 400], [300], *([[450]] * 10)]),
+            (
+                WHEAT.at(1),
+                WHEAT.at(2),
+                SeedKind.TOMATO.at(1),
+                PIE.at(1),
+                SeedKind.POTATO.at(1),
+                CORN.at(1),
+                SeedKind.PEPPER.at(1),
+                SeedKind.CABBAGE.at(1),
+                SeedKind.CARROT.at(1),
+                SeedKind.MELON.at(1),
+                SeedKind.PUMPKIN.at(1),
+                SeedKind.FLAX.at(0),
+            ),
+        )
+        # 4. 首作物前两档已入选且第三档极小时，其余作物先拿第二档(150)而不浪费格子给 3 颗。
+        self.assertEqual(
+            run([[500, 400, 3, 2, 1], *([[300, 150]] * 6)]),
+            (
+                WHEAT.at(1),
+                WHEAT.at(2),
+                SeedKind.TOMATO.at(1),
+                SeedKind.TOMATO.at(2),
+                PIE.at(1),
+                PIE.at(2),
+                SeedKind.POTATO.at(1),
+                SeedKind.POTATO.at(2),
+                CORN.at(1),
+                CORN.at(2),
+                SeedKind.PEPPER.at(1),
+                SeedKind.CABBAGE.at(1),
+            ),
+        )
+
+    def test_daily_equal_count_prefers_scarcer_kind_and_higher_grade_over_stored(self):
+        kinds = [WHEAT, SeedKind.TOMATO, PIE, SeedKind.POTATO]
+        ratios = dict.fromkeys(kinds, 1)
+        products = dict.fromkeys(requested_products([LeastProduct(kinds)]), 0)
+        for rank, kind in enumerate(kinds):
+            products[SEED_PRODUCTS[kind.at(1)]] = rank
+        # 1★ 已在仓但数量与 5★ 相同：同种类同数量仍优先高星，不偏向在仓低星。
+        # 第 12 格边界：WHEAT 1★(50) 与 TOMATO 5★(50) 同量，优先更缺的 WHEAT。
+        stored = slots(SeedStack(WHEAT.at(1), 50), SeedStack(WHEAT.at(2), 100))
+        bag = (
+            SeedStack(WHEAT.at(5), 100),
+            SeedStack(WHEAT.at(3), 100),
+            SeedStack(WHEAT.at(4), 50),
+            SeedStack(SeedKind.TOMATO.at(1), 100),
+            SeedStack(SeedKind.TOMATO.at(2), 100),
+            SeedStack(SeedKind.TOMATO.at(3), 100),
+            SeedStack(SeedKind.TOMATO.at(5), 50),
+            SeedStack(PIE.at(1), 100),
+            SeedStack(PIE.at(2), 100),
+            SeedStack(PIE.at(3), 100),
+            SeedStack(SeedKind.POTATO.at(1), 100),
+            SeedStack(SeedKind.POTATO.at(2), 100),
+        )
+        stock = SeedStock(stored, bag, products)
+        # 11 堆 100 全入（WHEAT 3 + TOMATO 3 + PIE 3 + POTATO 2），
+        # 剩余 1 格在 WHEAT 4★(50)、WHEAT 1★(50)、TOMATO 5★(50) 中选 WHEAT 4★(50)。
+        expected = (
+            WHEAT.at(5),
+            WHEAT.at(3),
+            WHEAT.at(2),
+            WHEAT.at(4),
+            SeedKind.TOMATO.at(3),
+            SeedKind.TOMATO.at(2),
+            SeedKind.TOMATO.at(1),
+            PIE.at(3),
+            PIE.at(2),
+            PIE.at(1),
+            SeedKind.POTATO.at(2),
+            SeedKind.POTATO.at(1),
+        )
+        self.assertEqual(stock.daily_targets(ratios), expected)
+        # 去掉 WHEAT 4★(50) 后，剩余 1 格在 WHEAT 1★(50) 与 TOMATO 5★(50) 中选更缺的 WHEAT 1★(50)。
+        without_w4 = SeedStock(stored, tuple(s for s in bag if s.item_id != WHEAT.at(4)), products)
+        self.assertEqual(without_w4.daily_targets(ratios), (*expected[:3], WHEAT.at(1), *expected[4:]))
+
+    def test_daily_randomized_dominance_monotonicity_and_order_invariants(self):
+        rng = random.Random(2026)
+        pool = [
+            WHEAT,
+            SeedKind.TOMATO,
+            PIE,
+            SeedKind.POTATO,
+            CORN,
+            SeedKind.PEPPER,
+            SeedKind.CABBAGE,
+            SeedKind.CARROT,
+            SeedKind.MELON,
+            SeedKind.PUMPKIN,
+            SeedKind.FLAX,
+            SeedKind.COTTON,
+        ]
+        all_products = dict.fromkeys(requested_products([LeastProduct(pool)]), 0)
+
+        def reference_frontier(ranked_stacks: list[list[tuple[int, int, int]]]) -> set[int]:
+            # 独立参考实现：每步仅从当前未被支配的帕累托前沿挑选，键为 (最小被支配轮次与类型, -数量, 类型, -星级)。
+            pos = [0] * len(ranked_stacks)
+            selected: set[int] = set()
+            while len(selected) < SLOT_COUNT:
+                frontier = []
+                max_c = -1
+                for i, stacks in enumerate(ranked_stacks):
+                    if pos[i] < len(stacks):
+                        count = stacks[pos[i]][0]
+                        if count > max_c:
+                            max_c = count
+                            frontier.append(i)
+                if not frontier:
+                    break
+                best = None
+                for i in frontier:
+                    tier = pos[i]
+                    count, grade, item_id = ranked_stacks[i][tier]
+                    p_star = (tier, i)
+                    for j in range(i + 1, len(ranked_stacks)):
+                        upper = min(p_star[0] + 1, len(ranked_stacks[j]))
+                        for t2 in range(pos[j], upper):
+                            if ranked_stacks[j][t2][0] <= count:
+                                p_star = min(p_star, (t2, j))
+                                break
+                    key = (p_star, -count, i, -grade, item_id)
+                    if best is None or key < best:
+                        best = key
+                assert best is not None
+                selected.add(best[4])
+                pos[best[2]] += 1
+            return selected
+
+        for _ in range(200):
+            chosen_kinds = rng.sample(pool, rng.randint(1, len(pool)))
+            ratios = {kind: rng.choice([0, 1, 2, 3, 6, 9]) for kind in chosen_kinds}
+            products = all_products.copy()
+            for kind in chosen_kinds:
+                for key in SEED_PRODUCTS:
+                    if SEED_KINDS[key] is kind:
+                        products[SEED_PRODUCTS[key]] = rng.randint(0, 30)
+            bag_counts: dict[int, int] = {}
+            for kind in chosen_kinds:
+                available_grades = [0] if kind in (SeedKind.FLAX, SeedKind.COTTON) else list(range(1, 6))
+                for grade in rng.sample(available_grades, rng.randint(0, len(available_grades))):
+                    bag_counts[kind.at(grade)] = rng.randint(1, 25)
+            # 随机拆一部分进仓库，验证合计数量生效。
+            stored_list: list[SeedStack] = []
+            bag_list: list[SeedStack] = []
+            for item_id, total in bag_counts.items():
+                if len(stored_list) < SLOT_COUNT and rng.random() < 0.35:
+                    in_hut = rng.randint(1, total)
+                    stored_list.append(SeedStack(item_id, in_hut))
+                    if total > in_hut:
+                        bag_list.append(SeedStack(item_id, total - in_hut))
+                else:
+                    bag_list.append(SeedStack(item_id, total))
+            stock = SeedStock(slots(*stored_list), tuple(bag_list), products)
+            result = stock.daily_targets(ratios)
+
+            # 构造按稀缺度排序的参与作物列表，检验全部不变量。
+            ranked: list[tuple[Fraction, SeedKind, list[tuple[int, int, int]]]] = []
+            for kind, ratio in ratios.items():
+                if ratio <= 0:
+                    continue
+                stacks = sorted(
+                    ((bag_counts[k], BACKPACK_ITEMS[k].grade, k) for k in bag_counts if SEED_KINDS[k] is kind),
+                    reverse=True,
+                )
+                if not stacks:
+                    continue
+                group = tuple(k for k in SEED_PRODUCTS if SEED_KINDS[k] is kind)
+                ranked.append((Fraction(sum(products[SEED_PRODUCTS[k]] for k in group), ratio), kind, stacks))
+            ranked.sort(key=lambda item: item[0])
+
+            rank_of = {kind: idx for idx, (_, kind, _) in enumerate(ranked)}
+            total_stacks = sum(len(stacks) for _, _, stacks in ranked)
+            self.assertEqual(len(result), min(SLOT_COUNT, total_stacks))
+            self.assertEqual(len(set(result)), len(result))
+            self.assertEqual(set(result), reference_frontier([stacks for _, _, stacks in ranked]))
+
+            # 1. 最终顺序严格按 (稀缺排名, -总数量, -星级) 递增。
+            place_keys = [(rank_of[SEED_KINDS[k]], -bag_counts[k], -BACKPACK_ITEMS[k].grade) for k in result]
+            self.assertEqual(place_keys, sorted(place_keys))
+
+            # 2. 支配不变量：不存在未入选种子比任一已入选种子更缺且数量不少于它，或同种更优。
+            selected_set = set(result)
+            unselected = [k for _, _, stacks in ranked for _, _, k in stacks if k not in selected_set]
+            for s in result:
+                sr, sc, sg = rank_of[SEED_KINDS[s]], bag_counts[s], BACKPACK_ITEMS[s].grade
+                for u in unselected:
+                    ur, uc, ug = rank_of[SEED_KINDS[u]], bag_counts[u], BACKPACK_ITEMS[u].grade
+                    self.assertFalse(ur < sr and uc >= sc, (u, s))
+                    self.assertFalse(ur == sr and (uc, ug) > (sc, sg), (u, s))
+
+            # 3. 单调性：任一已入选种子数量增加后必然继续入选。
+            if result:
+                boost = rng.choice(result)
+                boosted_bag = {**bag_counts, boost: bag_counts[boost] + rng.randint(1, 50)}
+                boosted_stock = SeedStock(slots(), tuple(SeedStack(k, n) for k, n in boosted_bag.items()), products)
+                self.assertIn(boost, boosted_stock.daily_targets(ratios))
 
     def test_daily_never_clears_storage_when_no_candidates(self):
         farm = FarmHut(Mock())

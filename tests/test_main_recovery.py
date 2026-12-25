@@ -18,7 +18,9 @@ ROOT = Path(__file__).resolve().parents[1]
 def bond_frame():
     # 720p 的牵绊 3 → 4，有「前往查看」按钮。只保留面板和关闭提示。
     frame = np.zeros((720, 1280, 3), np.uint8)
-    frame[256:640, 576:976] = cv2.imread(str(ROOT / "tests/fixtures/login/bond_level_up.png"))
+    crop = cv2.imread(str(ROOT / "tests/fixtures/login/bond_level_up.png"))
+    assert crop is not None
+    frame[256:640, 576:976] = crop
     return frame
 
 
@@ -107,6 +109,7 @@ class TestMainRecovery(unittest.TestCase):
             with self.subTest(name=name):
                 hud = cv2.imread(str(Path(__file__).parent / "fixtures" / "login" / name))
                 self.assertIsNotNone(hud)
+                assert hud is not None
                 frame = np.zeros((2160, 3840, 3), np.uint8)
                 frame[48:128, 3664:3760] = hud
                 executor = Mock(feature_set=templates, frame=frame, exit_event=None)

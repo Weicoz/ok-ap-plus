@@ -239,7 +239,7 @@ class RhythmDetector:
         top, bottom = max(0, y - 5), min(hsv.shape[0], y + h + 5)
         _, labels, stats, _ = cv2.connectedComponentsWithStats(mask[top:bottom])
         head_labels = labels[max(0, y - top) : y - top + h, x : x + w]
-        counts = np.bincount(head_labels.ravel())
+        counts = np.bincount(head_labels.ravel().astype(np.intp, copy=False))
         if len(counts) <= 1:
             return None
         label = int(np.argmax(counts[1:]) + 1)

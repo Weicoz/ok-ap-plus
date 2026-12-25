@@ -27,6 +27,7 @@ FIXTURES = Path(__file__).parent / "fixtures" / "map"
 def map_frame(name):
     # Only the central crop of each live observation is shipped. The missing 81% is occluded.
     crop = cv2.imread(str(FIXTURES / f"{name}.webp"))
+    assert crop is not None
     frame = np.zeros((1080, 1920, 3), np.uint8)
     frame[298:782, 548:1372] = crop
     return frame

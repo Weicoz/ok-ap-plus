@@ -78,7 +78,7 @@
       "pattern": "(?:(?:prefer|prioritize|prioritise)low(?:er)?[-－]?qualityingredients|low(?:er)?[-－]?qualityingredientsfirst)"
     },
     "ja_JP": {
-      "pattern": "(?:低品質食材を優先|低品質の食材を優先)"
+      "pattern": "低品質の?食材を?優先"
     },
     "ko_KR": {
       "pattern": "(?:낮은품질식재료우선|저품질식재료우선)"
@@ -95,7 +95,7 @@
       "pattern": "(?:(?:prefer|prioritize|prioritise)high(?:er)?[-－]?qualityingredients|high(?:er)?[-－]?qualityingredientsfirst)"
     },
     "ja_JP": {
-      "pattern": "(?:高品質食材を優先|高品質の食材を優先)"
+      "pattern": "高品質の?食材を?優先"
     },
     "ko_KR": {
       "pattern": "(?:높은품질식재료우선|고품질식재료우선)"

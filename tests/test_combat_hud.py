@@ -172,6 +172,7 @@ class TestCombatHud(unittest.TestCase):
     def test_low_health_elite_requires_remaining_fill_empty_track_and_badge(self):
         # 实机截图去掉了倒计时和其他 HUD。精英只剩十几个逻辑像素的红色填充。
         sample = cv2.imread(str(FIXTURES / "elite_low_health.webp"))
+        assert sample is not None
         frame = np.zeros((1426, 2556, 3), np.uint8)
         frame[495:575, 1470:1755] = sample
         no_track = frame.copy()

@@ -92,7 +92,8 @@ Python 模块文件统一用 `snake_case.py`，`tests/` 中的测试文件用 `t
 | `tools/extract_char_portraits.py` | 按角色和服装表更新内置透明头像与角色索引 |
 | `tools/extract_home.py` | 家园资产统一入口，选择区服、版本和输出目录，一次更新全部家园资产 |
 | `tools/home/` | 家园表解析、建筑和配方关联、订单和背包索引、纹理导出与文件发布 |
-| `tools/sync_game_text.py` | 按游戏 ID 核对国服、日服和台服文本，更新 gettext、地图名称和 OCR 回归样本 |
+| `tools/sync_game_text.py` | 按游戏 ID 核对国服、日服和台服文本，更新 gettext、地图名称、奇波进化表和 OCR 回归样本 |
+| `tools/sync_game_update.py` | 一站式同步游戏热更新：解析显式版本或本地游戏目录，预检三服清单与 OCR 规则，更新 `RELEASES` 并按依赖顺序同步家园、规划器预计算、地图、角色头像、三服文本与 i18n |
 | `tests/` | unittest 测试 |
 
 ## 页面导航与加载
@@ -213,17 +214,41 @@ view = self.open_region_map(101000)  # 保持弗利斯城邦的区域地图打�
 生成时不需要安装游戏，应用运行时只读仓库中的生成结果。
 默认使用 `RELEASES` 中锁定的国服资源，`--server jp` 选择日服，`--server tw` 选择台服。
 每次提取使用同一区服的数据。三个区服分别使用 `chs`、`jp`、`cht` 语言表。
-台服 PC 的字符串池、配置表和纹理清单均锁定为 `3384957`，清单前缀为 `0release`。
+台服 PC 的字符串池、配置表和纹理清单均锁定为 `36053139`，清单前缀为 `0release`。
 同包的 `en` 表含带 `[AI]` 标记的文本，繁中同步只读取 `cht`。
 字符串池和配置表共用 `--version`。若同次更新的纹理清单 `default_package` 单独编号，
 用 `--texture-version` 一起指定。试用未锁定的表版本时，省略纹理号会按表版本查找纹理，
 缺包时会报错。工具不会自动追踪新版本或回退到旧包。
 
-12 月 17 日的日服客户端使用表 `35107086` 和纹理 `3510739`。
-国服表已更新到 `35102511`。因国服本次纹理号尚未确认，显式锁定国服 `3403586`。
-家园和地图引用的 619 个纹理资源在新表中都能按原路径定位，
-且与新版日服对应资源的 SHA-256 逐项一致。
-此核对只覆盖项目用到的资源。
+12 月 25 日热更后，三服锁定版本分别为：
+国服表 `36013498` / 纹理 `35950337`，日服表与纹理 `36073714`，台服表与纹理 `36053139`。
+
+#### 一站式同步游戏更新
+
+后续游戏热更时，优先使用 `tools/sync_game_update.py` 统一编排预检与同步：
+
+```powershell
+# 1. 只读预检（可手动指定版本，或从已安装游戏目录自动读取当前清单版本）
+uv run --locked python tools/sync_game_update.py `
+    --cn 36013498:35950337 `
+    --from-install "D:\YostarGames\AZUPRO_JP" `
+    --tw 36053139
+
+# 2. 若预检报告 OCR 规则不匹配，先按提示更新 assets/lang/*.json，再落盘并跑测试
+uv run --locked python tools/sync_game_update.py `
+    --cn 36013498:35950337 `
+    --from-install "D:\YostarGames\AZUPRO_JP" `
+    --tw 36053139 --write --test
+```
+
+默认模式不修改仓库文件，会先校验各服 `raw_base_package`、
+`raw_streaming_package`、`default_package` 清单，
+汇总全部不匹配的 OCR 规则、译名变化、奇波进化变化及国服资产摘要。
+存在任意 OCR 规则失败时即使加上 `--write` 也会在写入前中止；全部通过后才更新
+`tools/game_cdn.py` 的 `RELEASES`，并按依赖顺序通过独立子进程依次执行
+`extract_home` → `build_planner_data` → `extract_maps` →
+`extract_char_portraits` → `sync_game_text --write` →
+`i18n format/compile`。可用 `--server`、`--steps`、`--skip` 按需裁剪范围。
 
 清单按对应的 `.hash` 校验，按需下载包含所选资源的 `.r` 包，核对文件大小、CRC 和切片。
 缓存位于 `cache/game_cdn/<区服>/<实际包版本>/<包名>/`，可用 `--cache` 改位置。
@@ -304,7 +329,7 @@ gettext 原文的中文名称。`--output` 指定四个子目录的共同父目�
 ```powershell
 uv run --locked python tools/extract_home.py --output tmp/home_cn --csv tmp/home_recipes.csv
 uv run --locked python tools/extract_home.py --server jp `
-    --version 35107086 --texture-version 3510739 --output tmp/home_jp
+    --version 36073714 --texture-version 36073714 --output tmp/home_jp
 uv run --locked python tools/extract_home.py --server tw
 uv run --locked python tools/extract_maps.py --server tw
 uv run --locked python -m unittest discover -s tests -p "test_extract*.py"
@@ -1881,7 +1906,8 @@ uv run --locked python -m unittest discover -s tests -p test_game_text.py
 ```
 
 第二条命令只写入日服数据。省略 `--server` 时，`--write` 会依次更新所有区服。
-试用新表时同时指定 `--server` 和 `--version`，确认后更新 `RELEASES` 并重新生成。
+试用新表时同时指定 `--server` 和 `--version`，确认后更新 `RELEASES` 并重新生成；
+若需联动更新家园、规划器预计算、地图、头像和三服文本，使用上文的 `tools/sync_game_update.py`。
 
 国服提供项目使用的简中名称。工具按主表 ID 和字段取各服的语言表引用。
 `words` 按标题定位，保留完整的有符号文本 ID。

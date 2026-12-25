@@ -76,15 +76,20 @@ class ProductionPanelTests(unittest.TestCase):
         panel._quantity = Mock(side_effect=AssertionError("Refreshing quality should leave the quantity alone"))
         high = [("优先高品质食材", 0.685, 0.510)]
         low = [("低品質食材を優先", 0.686, 0.510)]
+        jp_high = [("高品質食材優先", 0.685, 0.510)]
+        jp_low = [("低品質食材優先", 0.686, 0.510)]
         for target, frames, clicks in (
             ("high", [[low], [low, high]], [call(0.686, 0.510, after_sleep=0.30)]),
+            ("high", [[jp_low], [jp_low, jp_high]], [call(0.686, 0.510, after_sleep=0.30)]),
             (
                 "high",
                 [[high], [high, low], [low, high]],
                 [call(0.685, 0.510, after_sleep=0.30), call(0.686, 0.510, after_sleep=0.30)],
             ),
             ("low", [[high], [high, low]], [call(0.685, 0.510, after_sleep=0.30)]),
+            ("low", [[jp_high], [jp_high, jp_low]], [call(0.685, 0.510, after_sleep=0.30)]),
             ("low", [[low]], []),
+            ("low", [[jp_low]], []),
         ):
             with self.subTest(target=target, initial=frames[0]):
                 self.task.click.reset_mock()

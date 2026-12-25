@@ -4,6 +4,7 @@ from collections import Counter
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
 from fractions import Fraction
+from heapq import nsmallest
 from itertools import combinations
 
 from src.data.home_orders import BACKPACK_ITEMS
@@ -225,23 +226,45 @@ class SeedStock:
         return item
 
     def daily_targets(self, ratios: Mapping[SeedKind, int]) -> tuple[int, ...]:
-        """按全星产物总量除以比例选一种有种子的作物，同分时保留列表先后顺序。"""
+        """按全星产物总量除以比例由缺到足排作物，选出最多十二格并按稀缺度、数量和星级排列。"""
         totals = self._totals()
-        best = None
-        chosen = []
+        ranked: list[tuple[Fraction, list[int]]] = []
         for kind, ratio in ratios.items():
-            if not ratio:
+            if ratio <= 0:
                 continue
             grades = self._grades(kind, totals)
             if not grades:
                 continue
             group = tuple(k for k in SEED_PRODUCTS if SEED_KINDS[k] is kind)
             score = Fraction(self._product_count(group), ratio)
-            if best is None or score < best:
-                best, chosen = score, grades
-        stored = self.stored
-        chosen.sort(key=lambda k: (totals[k], k in stored, BACKPACK_ITEMS[k].grade), reverse=True)
-        return tuple(chosen)
+            grades.sort(key=lambda k: (totals[k], BACKPACK_ITEMS[k].grade), reverse=True)
+            ranked.append((score, grades))
+        ranked.sort(key=lambda item: item[0])
+
+        # 每项为 (kind_rank, tier, grade, count, item_id)，初始即按最终种植顺序排列。
+        entries = [
+            (rank, tier, BACKPACK_ITEMS[item_id].grade, totals[item_id], item_id)
+            for rank, (_, grades) in enumerate(ranked)
+            for tier, item_id in enumerate(grades)
+        ]
+        if len(entries) <= SLOT_COUNT:
+            return tuple(e[4] for e in entries)
+
+        # 支配偏序：更缺且数量不少于当前项的堆叠必须先入选；同种数量多、同量高星先入选。
+        # 每个堆叠的有效轮次为自身 (tier, rank) 与所有被其支配堆叠中 (tier, rank) 的最小值。
+        # 因被支配项绝不能先于支配项入选，该值在挑选全程保持不变，按数量升序单遍扫描即可求得。
+        entries.sort(key=lambda e: (e[3], -e[0], e[2]))
+        sentinel = (max(len(grades) for _, grades in ranked), len(ranked))
+        earliest = [sentinel] * len(ranked)
+        scored = []
+        for rank, tier, grade, count, item_id in entries:
+            effective = min((tier, rank), min(earliest[rank + 1 :], default=sentinel))
+            scored.append((effective, -count, rank, -grade, item_id))
+            earliest[rank] = (tier, rank)
+
+        chosen = nsmallest(SLOT_COUNT, scored)
+        chosen.sort(key=lambda e: (e[2], e[1], e[3]))
+        return tuple(e[4] for e in chosen)
 
     def plan(self, targets: Iterable[SeedTarget], *, exact: bool = False) -> SeedPlan:
         """目标依次占据前几格。非精确模式按原顺序保留能放下的其他种子。"""

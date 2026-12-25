@@ -37,7 +37,7 @@ from src.image.home_inventory import (
     particle_slots,
 )
 from src.image.home_items import reference_frame
-from src.image.home_order_board import board_row
+from src.image.home_order_board import Card, board_row
 from src.image.home_recipes import (
     find_recipe_cards,
     ingredient_grade,
@@ -401,6 +401,23 @@ class BoardAndInventoryTests(unittest.TestCase):
             self.assertRaises(HomeReadError),
         ):
             list(board._orders(frame, board_row(frame)))
+
+    def test_tilted_second_row_card_identifies_detailed_souvenir_and_rejects_mismatch(self):
+        frame = fixture_frame("ja_second_row.webp", 618, 430)
+        cards = board_row(frame)
+        self.assertEqual([(c.tier, c.ready) for c in cards], [(3, False), (2, False), (1, True), (1, True)])
+        for height in (720, 1080, 1440):
+            with self.subTest(height=height):
+                scaled = cv2.resize(
+                    frame,
+                    (height * 16 // 9, height),
+                    interpolation=cv2.INTER_AREA if height < 1080 else cv2.INTER_LINEAR,
+                )
+                self.assertEqual(cards[0].identify(scaled, 23), 1200005)
+                self.assertEqual(cards[1].identify(scaled, 280), 351000)
+        self.assertIsNone(cards[0].identify(frame, 35))
+        self.assertIsNone(cards[0].identify(frame, 28))
+        self.assertIsNone(Card(10, 10, 3, False).identify(frame, 23))
 
 
 class ScheduleTests(unittest.TestCase):
@@ -777,6 +794,14 @@ class JapaneseOrderScreenTests(unittest.TestCase):
         self.assertEqual(
             list(board._orders(frame, board_row(frame))),
             [Order(1200007, 35), Order(1200016, 21), Order(1200025, 28)],
+        )
+
+    def test_tilted_japanese_second_row_reads_quantity_and_identifies_orders(self):
+        frame = fixture_frame("ja_second_row.webp", 618, 430)
+        board = OrderBoard(self.task)
+        self.assertEqual(
+            list(board._orders(frame, board_row(frame))),
+            [Order(1200005, 23), Order(351000, 280)],
         )
 
     def test_real_inventory_quantity_ocr_and_default_switches(self):

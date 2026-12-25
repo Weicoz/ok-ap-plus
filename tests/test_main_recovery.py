@@ -22,6 +22,15 @@ def bond_frame():
     return frame
 
 
+def mail_popup_frame():
+    # Issue #405 收到新邮件弹窗右上角圆框关闭叉，按 1080p 原坐标回放。
+    frame = np.zeros((1080, 1920, 3), np.uint8)
+    crop = cv2.imread(str(ROOT / "tests/fixtures/login/mail_popup_close.png"))
+    assert crop is not None
+    frame[260:440, 1360:1560] = crop
+    return frame
+
+
 class TestBondLevelUp(unittest.TestCase):
     def test_different_characters_levels_and_optional_view_button(self):
         # 牵绊 2 → 3 的实机整图没有跳转按钮。
@@ -338,3 +347,143 @@ class TestMainRecovery(unittest.TestCase):
         task.back.assert_not_called()
         self.assertFalse(task._ensure_main(True))
         task.back.assert_called_once_with()
+
+    def _template_task(self, templates, frame):
+        executor = Mock(feature_set=templates, frame=frame, exit_event=None)
+        executor.method.height, executor.method.width = frame.shape[:2]
+        executor.device_manager.supported_ratio = 16 / 9
+        task = self.navigation_task()
+        task._executor = executor
+        return task
+
+    def test_mail_popup_close_button_detection_across_resolutions_and_guards(self):
+        templates = FeatureSet(debug=False, coco_json="", **config["template_matching"])
+        popup = mail_popup_frame()
+
+        for width, height in ((1280, 720), (1920, 1080), (2560, 1440), (3840, 2160)):
+            scaled = cv2.resize(popup, (width, height))
+            for frame in (scaled, cv2.cvtColor(scaled, cv2.COLOR_BGR2BGRA)):
+                with self.subTest(size=(width, height), channels=frame.shape[2]):
+                    task = self._template_task(templates, frame)
+                    button = task.find_panel_close_button(frame)
+                    self.assertIsNotNone(button)
+                    cx, cy = button.center()
+                    self.assertAlmostEqual(cx / width, 0.771, delta=0.005)
+                    self.assertAlmostEqual(cy / height, 0.295, delta=0.005)
+
+        task = self._template_task(templates, popup)
+        self.assertIsNone(task.find_panel_close_button(None))
+        self.assertIsNone(task.find_panel_close_button(object()))
+        self.assertIsNone(task.find_panel_close_button((popup * 0.5).astype(np.uint8)))
+
+        ambiguous = popup.copy()
+        ambiguous[80:260, 1600:1800] = popup[260:440, 1360:1560]
+        self.assertIsNone(task.find_panel_close_button(ambiguous))
+
+        for name in (
+            "0.png",
+            "screenshot_20260918_224930.png",
+            "screenshot_20260925_123947.png",
+            "screenshot_20261201_194738.png",
+            "screenshot_20261208_164835.png",
+        ):
+            with self.subTest(image=name):
+                frame = cv2.imread(str(ROOT / "ok_templates" / name))
+                self.assertIsNotNone(frame)
+                self.assertIsNone(self._template_task(templates, frame).find_panel_close_button(frame))
+
+    def test_mail_popup_closes_after_swallowed_click_and_delayed_dismissal(self):
+        templates = FeatureSet(debug=False, coco_json="", **config["template_matching"])
+        popup = mail_popup_frame()
+        blank = np.zeros_like(popup)
+        loading = popup.copy()
+        main = cv2.imread(str(ROOT / "ok_templates/screenshot_20260918_224930.png"))
+        assert main is not None
+        task = self._template_task(templates, popup)
+        task.is_loading_screen = lambda frame=None: frame is loading
+
+        # 第一次点击被吞；第二次点击后经历空白过渡与加载，再稳定进入主界面。
+        timeline = iter(
+            [
+                (0.0, popup),
+                (3.1, popup),
+                (3.2, popup),  # 捕获 PageNotFoundError 后的恢复帧：第 1 次点关闭叉（被吞）
+                (4.7, popup),
+                (7.8, popup),
+                (7.9, popup),  # 第 2 次点关闭叉（生效）
+                (9.4, blank),
+                (10.0, loading),
+                (10.5, main),
+                (11.3, main),
+                (12.1, main),
+            ]
+        )
+
+        def next_frame():
+            self.now, frame = next(timeline)
+            task._executor.frame = frame
+            return frame
+
+        clicks = []
+        task.next_frame = next_frame
+        task.click = Mock(side_effect=lambda box: clicks.append((self.now, box.center())))
+        task.back = Mock()
+        task.send_key = Mock()
+
+        task.ensure_main(time_out=30)
+
+        self.assertTrue(task._logged_in)
+        self.assertEqual(len(clicks), 2)
+        for _, (cx, cy) in clicks:
+            self.assertAlmostEqual(cx, 1479, delta=5)
+            self.assertAlmostEqual(cy, 319, delta=5)
+        self.assertEqual([t for t, _ in clicks], [3.2, 7.9])
+        task.back.assert_not_called()
+        task.send_key.assert_not_called()
+
+    def test_mail_popup_respects_esc_false_source_disappearance_and_confirm_priority(self):
+        templates = FeatureSet(debug=False, coco_json="", **config["template_matching"])
+        popup = mail_popup_frame()
+        blank = np.zeros_like(popup)
+
+        # esc=False 时不得点击关闭叉；多轮重试耗尽总预算后报错包含总预算而非仅末次余量。
+        task = self._template_task(templates, popup)
+        frames = iter([(0.0, popup), (3.1, popup), (3.2, popup), (4.0, popup), (5.1, popup)])
+
+        def next_frame():
+            self.now, frame = next(frames)
+            return frame
+
+        task.next_frame = next_frame
+        task.click = Mock()
+        task.back = Mock()
+        with self.assertRaisesRegex(WaitFailedException, r"budget 5s") as ctx:
+            task.ensure_main(esc=False, time_out=5)
+        self.assertIn("page_main", str(ctx.exception))
+        self.assertFalse(task._logged_in)
+        task.click.assert_not_called()
+        task.back.assert_not_called()
+
+        # 来源在恢复取帧前已消失时不误点。
+        task2 = self._template_task(templates, blank)
+        task2.ui_ensure = Mock(side_effect=PageNotFoundError())
+        task2.next_frame = Mock(return_value=blank)
+        task2.click = Mock()
+        task2.back = Mock()
+        self.assertFalse(task2._ensure_main(True))
+        task2.click.assert_not_called()
+        task2.back.assert_not_called()
+
+        # 非队列模式下确认弹窗优先于关闭叉。
+        notice = cv2.imread(str(ROOT / "ok_templates/screenshot_20260915_215005.png"))
+        assert notice is not None
+        task3 = self._template_task(templates, notice)
+        task3.ui_ensure = Mock(side_effect=PageNotFoundError())
+        task3.next_frame = Mock(return_value=notice)
+        task3.handle_confirm = Mock(return_value=True)
+        task3.find_panel_close_button = Mock()
+        task3.click = Mock()
+        self.assertFalse(task3._ensure_main(True))
+        task3.handle_confirm.assert_called_once_with(notice)
+        task3.find_panel_close_button.assert_not_called()
+        task3.click.assert_not_called()

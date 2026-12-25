@@ -264,6 +264,27 @@ def travel_action(view):
 
 
 def deployment(view):
+    # 退出未过关的出征后还有一屏「狩猎失败」，点横幅再返回盛典。
+    if (
+        fraction(view[183:242, 233:567], PAPER) > 0.90
+        and fraction(view[18:80, 30:182], DARK) > 0.86
+        and fraction(view[315:405, 179:429], PAPER) > 0.95
+        and fraction(view[405:448, 43:669], PAPER) > 0.9
+        and count(view[310:386, 660:790], RED) > 4900
+        and 115 < count(view[192:215, 366:437], ((71, 44, 31), (219, 201, 192))) < 420
+        and count(view[221:236, 299:507], ((21, 21, 21), (189, 183, 180))) > 130
+    ):
+        return "hunt_failed", (400, 215)
+    # 出征未到最低分数时，三行积分门槛下方是左黑「退出」、右金「重新挑战」。
+    if (
+        fraction(view[326:341, 244:380], DARK) > 0.88
+        and fraction(view[326:341, 424:555], GOLD) > 0.76
+        and fraction(view[:75:4, ::4], DARK) > 0.91
+        and 120 < count(view[113:143, 274:526]) < 680
+        and count(view[181:207, 372:430]) > 55
+        and all(0.7 < fraction(view[y - 5 : y + 5, 338:446], DARK) < 0.98 for y in (227, 248, 269))
+    ):
+        return "failed_expedition", (310, 333)
     if (
         count(view[152:194, 522:643]) > 230
         and count(view[93:125, 451:652], GOLD) > 600
@@ -426,20 +447,55 @@ def bonus_panel(view):
     return None
 
 
+def _guide_edge(strip):
+    b, g, r = cv2.split(strip)
+    edge = (b > 150) & (g > 150) & (cv2.subtract(b, r) > 10) & (cv2.absdiff(b, g) < 24)
+    return np.count_nonzero(edge.any(axis=1)) >= strip.shape[0] * 0.91
+
+
+def trial_guide(view) -> Point | None:
+    """第二个结局解锁试炼。引导只高亮右下方的短卷轴，旁边有枫糖和提示框。"""
+    if fraction(view[284:319, 542:644], PAPER) < 0.8 or fraction(view[::8, ::8], DARK) < 0.83:
+        return None
+    if count(view[264:321, 488:540], ((80, 140, 190), (210, 228, 255))) < 480:
+        return None
+    if fraction(view[225:375, 664:688], PAPER) < 0.60:
+        return None
+    if all(_guide_edge(view[220:382, x - 3 : x + 4]) for x in (661, 689)):
+        return 675, 301
+    return None
+
+
+def friends_guide(view) -> Point | None:
+    """首个结局后的益友引导也可能是重新启动任务时的第一个画面。"""
+    if fraction(view[150:190, 480:590], PAPER) < 0.70 or fraction(view[::8, ::8], DARK) < 0.83:
+        return None
+    # 提示框右侧的益友卷轴由两条贯穿画面的青白色竖线围住。排除相邻的启行引导。
+    if not all(_guide_edge(view[:, x - 3 : x + 4]) for x in (606, 659)):
+        return None
+    return _scroll_arrow(view, (610, 245, 657, 335), (19, 27))
+
+
 def _journey_arrow(view) -> Point | None:
     """定位启行的红色圆钮，避开同列下方的重置键。"""
     # 国服 pageActivityScenarioMain 中 btnStartCultivation 的 ImgDec 直径为 96，按 1/3 缩小后约 32 像素。
     # 国服圆心约在 y=289，日服约在 y=319。用红绿差分离圆钮和国服同色的卷轴底纹。
-    region = view[260:342, 558:604]
+    return _scroll_arrow(view, (558, 260, 604, 342), (26, 35))
+
+
+def _scroll_arrow(view, rect, diameter) -> Point | None:
+    left, top, right, bottom = rect
+    low, high = diameter
+    region = view[top:bottom, left:right]
     _, g, r = cv2.split(region)
     mask = _in_range(region, *RED) & _in_range(cv2.subtract(r, g), 54, 255)
     for x, y, w, h, area in cv2.connectedComponentsWithStats(mask)[2][1:]:
-        if 26 <= w <= 35 and 26 <= h <= 35 and 0.55 * w * h < area < 0.88 * w * h:
+        if low <= w <= high and low <= h <= high and 0.55 * w * h < area < 0.88 * w * h:
             cx, cy = int(x + w // 2), int(y + h // 2)
             # 中心只有箭头的细线比红底亮。缩放后细线会混入底色，不能按题字的金色取色。
             center = g[cy - 7 : cy + 8, cx - 6 : cx + 7]
             if 8 <= np.count_nonzero(center > 145) <= 60:
-                return 558 + cx, 260 + cy
+                return left + cx, top + cy
     return None
 
 

@@ -5,7 +5,7 @@ from contextlib import contextmanager, suppress
 from typing import Literal, TypedDict, overload
 
 import numpy as np
-from ok import BaseTask, CannotFindException, TaskDisabledException, TriggerTask
+from ok import BaseTask, CannotFindException, TaskDisabledException, TriggerTask, WaitFailedException
 
 from src.account.override_mixin import AccountOverrideMixin
 from src.config import config as app_config
@@ -28,6 +28,7 @@ from src.image.button_detector import ButtonThresholds
 from src.image.frame_processes import make_hsv_isolator
 from src.image.hsv_config import HSVRange
 from src.image.stability import hamming_distance, perceptual_hash
+from src.image.team_portraits import valid_frame
 from src.interaction.child_session import is_child_session_window
 from src.interaction.cloud_game import CloudInteraction, cloud_scroll_budget
 from src.interaction.screen_position import ScreenPosition
@@ -44,10 +45,11 @@ SKIP_STORY_BUTTON = ButtonThresholds.for_button(
     min_backdrop_ratio=0.70,
 )
 
-type TaskConfigValue = bool | int | float | str | list[str] | None
+type TaskConfigValue = bool | int | float | str | list[str] | list[dict[str, int]] | None
 
 
 class ConfigTypeSpec(TypedDict, total=False):
+    hidden: bool
     type: str
     options: Sequence[str]
     sub_configs: Mapping[str | bool, list[str]]
@@ -351,9 +353,13 @@ class BaseGameTask(AccountOverrideMixin, RuntimeMixin, UIMixin, MapMixin, Framew
                 or self.handle_claim_popup(frame)
             ):
                 self.sleep(self.once_sleep_time)
-            elif esc and self.find_one(FeatureList.close_button, frame=frame):
-                self.back()
-                self.sleep(self.once_sleep_time)
+            elif esc:
+                if close := self.find_panel_close_button(frame):
+                    self.click(close)
+                    self.sleep(self.once_sleep_time)
+                elif self.find_one(FeatureList.close_button, frame=frame):
+                    self.back()
+                    self.sleep(self.once_sleep_time)
             return False
 
     def ensure_main(self, esc=True, time_out=90, after_sleep=0):
@@ -363,12 +369,13 @@ class BaseGameTask(AccountOverrideMixin, RuntimeMixin, UIMixin, MapMixin, Framew
         采用基于 UI 拓扑图导航与兜底恢复机制回到主界面：
         1. 将剩余活跃时间传给主界面导航，登录加载和弹窗重试共用总超时；
         2. 若处于未识别页面（捕获 `PageNotFoundError`），依次尝试处理登录弹窗（`handle_login`）、
-           非队列任务的确认弹窗（`handle_confirm`）或发送返回键（`back`）；
+           非队列任务的确认弹窗（`handle_confirm`）、领奖弹窗（`handle_claim_popup`），
+           或点击可见的关闭叉 / 发送返回键（`back`）；
         3. 在总超时时间（`time_out`）内循环重试。若在已知页面间拓扑导航超时，
            按设计直接向外抛出 `WaitFailedException`，由调用方处理或中断任务。
 
         Args:
-            esc: 在未能识别页面但能确认关闭入口时，是否尝试返回。
+            esc: 在未能识别页面但能确认关闭入口时，是否尝试关闭或返回。
             time_out: 等待主界面的总超时时间（秒）。
             after_sleep: 成功回到主界面后额外等待时间（秒）。
 
@@ -381,12 +388,22 @@ class BaseGameTask(AccountOverrideMixin, RuntimeMixin, UIMixin, MapMixin, Framew
         """
         self.check_resolution()
         self.info_set("current task", self.tr("wait main esc={esc}").format(esc=esc))
-        deadline = self.active_time() + time_out
+        start = self.active_time()
+        deadline = start + time_out
         for _ in self.loop(time_out, yield_frame=False, raise_if_time_out=False):
             remaining = deadline - self.active_time()
             if remaining <= 0:
                 break
-            if self._ensure_main(esc, time_out=remaining):
+            try:
+                arrived = self._ensure_main(esc, time_out=remaining)
+            except WaitFailedException as exc:
+                if remaining < time_out:
+                    elapsed = max(0.0, self.active_time() - start)
+                    raise WaitFailedException(
+                        f"UI goto {page_main} timed out after {elapsed:.1f}s (budget {time_out:g}s)"
+                    ) from exc
+                raise
+            if arrived:
                 if after_sleep > 0:
                     self.sleep(after_sleep)
                 self.info_set("current task", self.tr("in main esc={esc}").format(esc=esc))
@@ -467,6 +484,25 @@ class BaseGameTask(AccountOverrideMixin, RuntimeMixin, UIMixin, MapMixin, Framew
             return False
         self.click(self.safe_box)
         return True
+
+    def find_panel_close_button(self, frame):
+        """查找弹窗或面板右上角的前景白色关闭叉。灰度相关性也会命中被遮罩压暗的下层按钮。"""
+        if not valid_frame(frame):
+            return None
+        crosses = self.find_feature(
+            FeatureList.home_claim_cross,
+            box=self.box_of_screen(0.66, 0.008, 0.997, 0.44),
+            frame=frame,
+            use_gray_scale=True,
+            threshold=0.78,
+            target_height=1080,
+        )
+        visible = [
+            box
+            for box in crosses
+            if (crop := box.crop_frame(frame)).size > 0 and (crop[:, :, :3].min(axis=2) > 175).mean() >= 0.10
+        ]
+        return visible[0] if len(visible) == 1 else None
 
     @property
     def hwnd(self):

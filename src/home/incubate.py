@@ -14,6 +14,10 @@ from src.image.home_hatch import Egg, has_card_cost, scroll_position, visible_eg
 from src.interaction.cloud_game import cloud_scroll_budget
 
 
+class _EggPreviewTimeout(WaitFailedException):
+    """仅用于未提交孵化操作的选蛋预览超时。"""
+
+
 class HatchIncubator(HatchCollector):
     MAX_EGG_SCROLLS = 18
 
@@ -43,12 +47,20 @@ class HatchIncubator(HatchCollector):
         submitted = False
         dialog_seen = False
         prompt = None
+        prompt_mismatch = 0
         confirmations = 0
         start_at = check_at = confirm_at = 0.0
         observe_only = False
         for frame in task.loop(10, raise_if_time_out=False):
-            if frame is None or task.is_loading_screen(frame) or self._notice_visible(frame):
+            if frame is None:
                 previous = None
+                prompt_mismatch = 0
+                if dialog_seen and (confirmations or observe_only):
+                    observe_only = True
+                continue
+            if task.is_loading_screen(frame) or self._notice_visible(frame):
+                previous = None
+                prompt_mismatch = 0
                 if dialog_seen:
                     observe_only = True
                 continue
@@ -63,12 +75,28 @@ class HatchIncubator(HatchCollector):
                 previous = None
                 if observe_only:
                     continue
+                # 首次确认前，空帧、漏检、正文不可读、勾选未知或单帧正文不一致只跳过当前帧。
                 action, text = dialog
                 confirming = action is not None and action.name == FeatureList.confirm_button_2
-                if (prompt is not None and text != prompt) or (confirmations and not confirming):
+                if text is None:
+                    prompt_mismatch = 0
+                    if confirmations:
+                        observe_only = True
+                    continue
+                if prompt is None:
+                    prompt = text
+                if text != prompt:
+                    if confirmations:
+                        observe_only = True
+                    else:
+                        prompt_mismatch += 1
+                        if prompt_mismatch >= 2:
+                            observe_only = True
+                    continue
+                prompt_mismatch = 0
+                if confirmations and not confirming:
                     observe_only = True
                     continue
-                prompt = text
                 if action is None:
                     continue
                 if confirming and task.active_time() >= confirm_at:
@@ -82,7 +110,9 @@ class HatchIncubator(HatchCollector):
                 continue
 
             if dialog_seen:
-                observe_only = True
+                prompt_mismatch = 0
+                if confirmations or observe_only:
+                    observe_only = True
             if free is not None and free == previous:
                 if after_start is None:
                     return frame, free
@@ -92,6 +122,7 @@ class HatchIncubator(HatchCollector):
                     return frame, free
                 if (
                     egg is not None
+                    and not dialog_seen
                     and free == after_start
                     and not observe_only
                     and task.active_time() >= start_at
@@ -130,6 +161,19 @@ class HatchIncubator(HatchCollector):
         raise WaitFailedException(self.task.tr("无法确认孵化桩的空位。"))
 
     def _select_next(self, frame, free: int) -> Egg | None:
+        # 领完最后一颗时，左侧空位可能先于蛋架稳定。只在尚未提交时重新读一次列表。
+        prefix = self._occupied_prefix
+        try:
+            return self._scan_eggs(frame, free)
+        except _EggPreviewTimeout:
+            self.task.logger.warning("自动孵蛋：选蛋预览超时，重新核对空位和蛋架一次")
+            fresh, current_free = self._queue()
+            if current_free != free:
+                raise
+            self._occupied_prefix = prefix
+            return self._scan_eggs(fresh, free)
+
+    def _scan_eggs(self, frame, free: int) -> Egg | None:
         if (position := scroll_position(frame)) is not None and position > 3:
             frame = self._scroll_eggs(position, free, top=True)
         for page in range(self.MAX_EGG_SCROLLS + 1):
@@ -188,7 +232,8 @@ class HatchIncubator(HatchCollector):
             elif self._ready(frame, egg):
                 return True
             task.sleep(0.12)
-        raise WaitFailedException(task.tr("未能确认选中的奇波蛋可以孵化。"))
+        task.logger.warning(f"自动孵蛋：预览超时，目标格 ({egg.x}, {egg.y})，特殊标志 {egg.special}，空位 {free}")
+        raise _EggPreviewTimeout(task.tr("未能确认选中的奇波蛋可以孵化。"))
 
     def _card_dialog(self, frame) -> tuple[Box | None, str | None] | None:
         """没有弹窗返回 None。弹窗可见时分别返回本帧允许的操作和已核对的消耗正文。"""

@@ -33,6 +33,9 @@ from src.image.team_portraits import SLOT_COUNT
 
 def portrait_pixmap(image: np.ndarray) -> QPixmap:
     h, w = image.shape[:2]
+    if image.ndim == 3 and image.shape[2] == 4:
+        rgba = np.ascontiguousarray(image[:, :, (2, 1, 0, 3)])
+        return QPixmap.fromImage(QImage(rgba.data, w, h, rgba.strides[0], QImage.Format.Format_RGBA8888).copy())
     return QPixmap.fromImage(QImage(image.data, w, h, image.strides[0], QImage.Format.Format_BGR888).copy())
 
 

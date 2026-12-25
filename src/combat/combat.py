@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from collections.abc import Callable, Generator, Iterator, Sequence
+from collections.abc import Callable, Generator, Iterator, Mapping, Sequence
 from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass
 from math import inf
@@ -25,7 +25,7 @@ from src.combat.combat_policy import CombatPolicy
 from src.combat.combat_state import CombatOutcome, CombatResult, CombatState, SlotState
 from src.combat.flash_defense import CombatFlashDefense, FlashDefenseSettings
 from src.combat.meta import META
-from src.combat.registry import CombatMetaInput, load_plan, selected_plan, validate_meta
+from src.combat.registry import CombatMetaInput, load_plan, selected_plans, validate_meta
 from src.combat.team_manager import TeamManager, TeamSlot
 from src.combat.team_manager import team_manager as default_team_manager
 from src.image.combat_hud import battle_visible, read_boss_state, skill_e_cooldown_crop, skill_ready
@@ -106,6 +106,7 @@ class Combat:
         self._allow_audio = False
         factory = self.team_manager.factory
         self.meta, self.char_overrides = validate_meta(META, factory) if meta is None else validate_meta(meta, factory)
+        self.plan_key: str = ""
         self._scheduler: BaseScheduler | None = None
         self.frame_action: Callable[[], bool] | None = None
         self._interrupt_action = interrupt_action
@@ -235,15 +236,20 @@ class Combat:
         scheduler._dispatched = True
         return scheduler
 
-    def validate_team(self, slots: Sequence[TeamSlot]) -> None:
-        """用入战时同一组头像匹配结果检查队伍，并确定本场打法。"""
-        if len(slots) == SLOT_COUNT and all(slot.char_name == BASE_CHAR_NAME for slot in slots):
+    def _reject_all_default(self, slots: Sequence[TeamSlot], overrides: Mapping[str, type[BaseChar]]) -> None:
+        effective_names = [
+            slot.char_name if slot.char_name in overrides else self.team_manager.factory.resolve_name(slot.char_name)
+            for slot in slots
+        ]
+        if len(slots) == SLOT_COUNT and all(name == BASE_CHAR_NAME for name in effective_names):
             raise CombatTeamError(
                 self.task.tr(
                     "队伍中的三名角色均为「默认」，任务已停止。请在「角色管理」中截图并绑定至少一名角色后重试。"
                 )
             )
-        recognized = set()
+
+    def _check_team_identities(self, slots: Sequence[TeamSlot]) -> set[str]:
+        recognized: set[str] = set()
         for slot in slots:
             identity = slot.char_name if slot.char_name != BASE_CHAR_NAME else slot.template_id
             if identity is None:
@@ -251,6 +257,17 @@ class Combat:
             if identity in recognized:
                 raise CombatTeamError(f"Duplicate character in detected team: {identity}")
             recognized.add(identity)
+        return recognized
+
+    def validate_team(self, slots: Sequence[TeamSlot]) -> None:
+        """用入战时同一组头像匹配结果检查队伍（用于显式传入的战斗方案）。"""
+        if len(slots) == SLOT_COUNT and all(slot.char_name == BASE_CHAR_NAME for slot in slots):
+            raise CombatTeamError(
+                self.task.tr(
+                    "队伍中的三名角色均为「默认」，任务已停止。请在「角色管理」中截图并绑定至少一名角色后重试。"
+                )
+            )
+        recognized = self._check_team_identities(slots)
         missing = self.char_overrides.keys() - recognized
         if missing and not self._use_selected_plan:
             raise CombatTeamError(f"Required character missing from detected team: {', '.join(sorted(missing))}")
@@ -263,18 +280,68 @@ class Combat:
         if missing or mismatch:
             self.task.logger.info("战斗方案与当前队伍不匹配，使用默认战斗方案")
             self.meta, self.char_overrides = validate_meta(META, self.team_manager.factory)
-            effective_names = [
-                slot.char_name
-                if slot.char_name in self.char_overrides
-                else self.team_manager.factory.resolve_name(slot.char_name)
-                for slot in slots
-            ]
-            if len(slots) == SLOT_COUNT and all(name == BASE_CHAR_NAME for name in effective_names):
-                raise CombatTeamError(
-                    self.task.tr(
-                        "队伍中的三名角色均为「默认」，任务已停止。请在「角色管理」中截图并绑定至少一名角色后重试。"
-                    )
+            self.plan_key = ""
+            self._reject_all_default(slots, self.char_overrides)
+
+    def _load_selected_plan(self, frame: np.ndarray | None, count: int) -> tuple[TeamSlot, ...]:
+        """按优先级从上到下匹配战斗方案，命中后立即跳过后续方案，均不匹配时使用内置方案兜底。"""
+        self._plan_modules.close()
+        self.plan_key = ""
+        try:
+            plan_keys = selected_plans()
+        except Exception as exc:
+            raise CombatTeamError(self.task.tr("加载战斗方案失败。{error}").format(error=exc)) from exc
+        factory = self.team_manager.factory
+        base_slots: tuple[TeamSlot, ...] | None = None
+
+        def read_slots(overrides: Mapping[str, type[BaseChar]]) -> tuple[TeamSlot, ...]:
+            nonlocal base_slots
+            local_names = {name for name in overrides if factory.get_spec(name) is None}
+            if local_names:
+                return tuple(self.team_manager._read_slots(frame, extra_names=local_names)[:count])
+            if base_slots is None:
+                base_slots = tuple(self.team_manager.observe(frame)[:count])
+            return base_slots
+
+        for key in plan_keys:
+            candidate_stack = ExitStack()
+            try:
+                try:
+                    meta = candidate_stack.enter_context(load_plan(key))
+                    validated, overrides = validate_meta(meta, factory)
+                except Exception as exc:
+                    raise CombatTeamError(self.task.tr("加载战斗方案失败。{error}").format(error=exc)) from exc
+                slots = read_slots(overrides)
+                recognized = self._check_team_identities(slots)
+                missing = overrides.keys() - recognized
+                matches_team = validated.get("matches_team")
+                mismatch = (
+                    not missing
+                    and matches_team is not None
+                    and not matches_team(tuple(slot.char_name for slot in slots))
                 )
+                if missing or mismatch:
+                    candidate_stack.close()
+                    continue
+                self._reject_all_default(slots, overrides)
+            except BaseException:
+                candidate_stack.close()
+                raise
+            self._plan_modules = candidate_stack
+            self.meta = validated
+            self.char_overrides = overrides
+            self.plan_key = key
+            self.task.logger.info(f"匹配到战斗方案：{validated.get('name') or key} ({key})")
+            return slots
+
+        self.meta, self.char_overrides = validate_meta(META, factory)
+        self.plan_key = ""
+        slots = read_slots(self.char_overrides)
+        self._reject_all_default(slots, self.char_overrides)
+        self._check_team_identities(slots)
+        if plan_keys:
+            self.task.logger.info("战斗方案列表均与当前队伍不匹配，使用默认战斗方案")
+        return slots
 
     def request_combat(self, seconds: float = 3.0) -> None:
         """用户主动按下技能键时延后脱战判定，避免 HUD 短暂隐藏导致提前退出战斗。"""
@@ -481,17 +548,13 @@ class Combat:
         in_team, index, count = self.team_manager.team_state(frame)
         if not in_team or not 0 <= index < count <= SLOT_COUNT:
             return False
-        if self._use_selected_plan:
-            # Only import after detecting a fight. Keep the package alive for lazy imports in actions.
-            self._plan_modules.close()
-            try:
-                meta = self._plan_modules.enter_context(load_plan(selected_plan()))
-                self.meta, self.char_overrides = validate_meta(meta, self.team_manager.factory)
-            except Exception as exc:
-                self._plan_modules.close()
-                raise CombatTeamError(self.task.tr("加载战斗方案失败。{error}").format(error=exc)) from exc
         previous = self.chars
-        chars = self.team_manager.instantiate(self, frame, count, previous)
+        if self._use_selected_plan:
+            # Only import candidates in priority order after detecting a fight. Keep the winner alive.
+            slots = self._load_selected_plan(frame, count)
+            chars = self.team_manager.create_chars(self, slots, previous)
+        else:
+            chars = self.team_manager.instantiate(self, frame, count, previous)
         now = self.task.active_time()
         self.chars = chars
         self.state.reset_team(count)
@@ -706,6 +769,7 @@ class Combat:
         self.chars = []
         self.state.reset_team(0)
         self._plan_modules.close()
+        self.plan_key = ""
 
     def _check_in_combat(self) -> bool:
         scene = self.task.scene

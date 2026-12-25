@@ -190,10 +190,9 @@ def _recover(state: dict) -> None:
         require_plain(staging)
     if state.get("committed") == tx["id"]:
         if tx["remove"] and tx["type"] == "combat":
-            from src.combat.registry import select_plan, selected_plan
+            from src.combat.registry import remove_selected_plan
 
-            if selected_plan().casefold() == target.name:
-                select_plan("")
+            remove_selected_plan(target.name)
         if tx["preserve"] and old.exists():
             BACKUPS.mkdir(exist_ok=True)
             require_plain(BACKUPS)

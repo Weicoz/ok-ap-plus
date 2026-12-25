@@ -24,45 +24,53 @@ Python 模块文件统一用 `snake_case.py`，`tests/` 中的测试文件用 `t
 | `src/core/config_migration.py` | 配置键迁移工具（改键名时使用，防丢用户配置） |
 | `src/core/i18n.py` | 模块化 UI 翻译源（`i18n_src/*.json`）校验、格式化与纯标准库 `.mo` 编译器（本地启动/测试按 `mtime` 自动编） |
 | `src/core/game_window.py` | 定位游戏窗口，手动截图前后核对捕获目标，仅在子会话内处理截图焦点 |
+| `src/core/game_lifecycle.py` | 等待回访期间安全关闭游戏、无窗口离线等待，并在到点后重新拉起游戏与登录归位（覆盖普通窗口、子会话和云游戏） |
 | `src/core/gathering.py` | 自动收集和路线收集共用的 F 提示定位、选中行图标与名称检查 |
 | `src/core/user_data.py` | 角色模板、战斗方案、路线及其调度配置、路线方案、子路线开关、账号覆盖、按键映射和日常汇总的持久化路径 |
 | `src/core/subroute_settings.py` | 在 `user_data/configs/subroute_settings.json` 中独立持久化路线与巡游的子路线启用状态，不修改路线或巡游目录文件；子路线变更或工坊更新后自动丢弃旧配置 |
 | `src/core/local_meta.py` | 路线与战斗方案共用的静态名称读取、临时 Python 包加载和清理 |
 | `src/account/` | `store.py` 管理账号注册表与配置覆盖，`context.py` 生成账号快照，`override_mixin.py` 将快照绑定到当前执行的任务，`login.py` 负责游戏登录页的账号切换和核对 |
 | `src/char/` | 角色身份、专属动作 `BaseChar.do_perform()` 和切入条件 |
-| `src/combat/` | `meta.py` 提供默认战斗方案，`registry.py` 管理本地方案、选择与元数据校验。`Combat` 校验实机队伍，管理战斗生命周期和切人。`CombatState` 保存全队状态，`BaseScheduler` 定义调度接口，`DefaultScheduler` 决定默认行动和轮换，`TeamManager` 与 `CharFactory` 识别和实例化队员 |
+| `src/combat/` | `meta.py` 提供默认战斗方案，`registry.py` 管理本地方案、优先级列表与元数据校验。`Combat` 按优先级依次匹配实机队伍，管理战斗生命周期和切人。`CombatState` 保存全队状态，`BaseScheduler` 定义调度接口，`DefaultScheduler` 决定默认行动和轮换，`TeamManager` 与 `CharFactory` 识别和实例化队员 |
 | `src/image/team_portraits.py` | 客户区队伍槽位、出战标记和角色头像提取与匹配 |
 | `src/image/map_location.py`、`src/data/game_map.py` | 地形配准与箭头测向、地图目录、传送点及原图像素与世界 X/Z 的双向换算 |
 | `src/data/map_images.py` | 下载社区彩色地图、检查地形对齐并缓存，供巡游编辑器、报告和工坊封面使用 |
 | `src/image/combat_hud.py`、`src/image/element_marks.py` | 战斗与技能 HUD、首领架势状态、全队元素印记计数 |
-| `src/data/char_templates.py` | 本机角色头像与绑定索引 |
+| `src/data/char_templates.py` | 内置角色头像加载、本机头像与绑定索引 |
 | `src/interaction/` | 窗口与键鼠：`GameInteraction`、`CloudInteraction`、`GameChildSessionInteraction`、`child_session_agent`（子会话独立 Agent 入口：单 STA 线程 WGC 捕获、无边框 1080p 窗口贴合、前台保活与 `SendInput` 相对鼠标）、`ChildSessionLogonGuard`（子会话登录防护：Run/RunOnce 策略、StartupApproved 启动目录与 Run/Run32、UWP 启动项、含隐藏项的登录/会话切换计划任务以及 MuMu/UU 远程服务暂避与崩溃恢复）、`Mouse`、`ScreenPosition`。各输入后端与自动冲刺共用 `key_mapping.py`，任务传入原始键名，由发送端映射一次 |
 | `src/image/` | 图像算法：`rotated_template`（旋转模板匹配）、`stability`（图像指纹）、`frame_processes`、`hsv_config`、`button_detector`（固定 Box 按钮检测，无 OCR）、`glow_target_detector`（可射击光圈，HSV+圆弧拟合）、`treasure_band_detector`（开锁颜色带，HSV+连通域）、`rhythm_detector`（音游音符及长条头尾）、`jenga_detector`（祖赞卡之梯的悬挂图腾与塔顶）、`kibo_pair_detector` 和 `kibo_pair_solver`（奇波好伙伴的棋盘识别和配对规划） |
 | `src/yolo/` | YOLO 模型注册（`models.py`）与 OpenVINO 推理 |
 | `src/tasks/onetime/` | 一次性任务 |
-| `src/home/` | [家园操作与调度](home_refactor.md)。收菜、孵化、背包、建筑导航、生产面板、库存快照、物品规划、批次调度、装备锻造和共用 OCR。每次运行由宿主任务提供取帧、输入和活跃时间 |
+| `src/home/` | [家园操作与调度](home_refactor.md)。收菜、孵化、买种子、耕作、出售、背包、建筑导航、生产面板、分账号账本、配方展开、批次调度、装备锻造和共用 OCR。每次运行由宿主任务提供取帧、输入和活跃时间 |
+| `src/home/optimization/` | 通用约束建模与求解，不依赖家园数据、游戏操作或任务入口 |
 | `src/home/orders/` | 订单看板识别、需求读取和交单确认 |
+| `src/home/sales.py`、`src/home/market.py` | 货品定量和整堆出售、行商手记查询、按账号和行情更新周期缓存行情及计算出售窗口、保存待核对的出售记录 |
 | `src/super_queue/` | [超级队列](super_queue.md)的方案、日历、定时与冷却记录和本次运行的调度状态。游戏调用与任务配置隔离放在 `src/tasks/` |
 | `src/route/` | 路线与运行方案存储、分段录制、导航回放、每条路线的配置加载与调度器（刷闪、收集） |
 | `src/patrol/` | 巡游计划存储、飞行调度、发现定位、进度快照和报告。复用路线的定位、转向、停稳和按键释放 |
 | `src/tasks/trigger/` | 触发式任务 |
 | `src/tasks/test/` | 调试/测试任务 |
-| `src/tasks/daily/` | 多步骤任务的编排（四态统计、失败标记、分账号轮次、汇总报告） |
-| `src/tasks/account_session.py` | 解析家园终端账号归属，切号前检查家园请求并标记库存过期 |
-| `src/gui/` | 按键映射设置、账号配置、角色管理、战斗方案、家园终端、路线管理和创意工坊页。工坊的网络请求、打包和安装由后台线程处理，界面线程更新控件 |
+| `src/tasks/daily/` | 家园每日配置、一键日常的单轮队列、账号轮次、五态统计与汇总报告 |
+| `src/tasks/home_production.py` | 手动任务、单轮日常和超级队列共用的制作回访与到点出售，独立制作的等待循环 |
+| `src/tasks/account_session.py` | 解析本次任务的终端账号，核对当前会话与账本账号 |
+| `src/gui/` | 按键映射设置、账号配置、角色管理、战斗方案、家园每日、家园终端、路线管理和创意工坊页。工坊的网络请求、打包和安装由后台线程处理，界面线程更新控件 |
 | `src/workshop/` | [创意工坊](../workshop.md)的包校验、地图预览、HTTP 客户端与发布签名验证、安装事务、回退、撤销检查和运行时快照 |
 | `src/patches/` | 启动补丁。**是对框架内部实现的猴子补丁，升级 ok-script 前必须逐个复核** |
 | `src/data/feature_list.py` | 模板名枚举（**由标注自动生成**，代码里不要写裸字符串模板名） |
 | `src/data/home_buildings.py` | 家园建筑枚举、游戏 ID、模板索引和矿场预览图 |
 | `src/data/home_recipe_ids.py` | 提取工具和配方索引共用的配置键与游戏 ID |
 | `src/data/home_recipes.py` | 家园配方、原料、产物与基础生产时间的模型，完整配方表和按建筑索引的已适配配方 |
-| `src/data/home_orders.py` | 背包物品、订单需求、按产物和建筑查找的配方索引 |
+| `src/data/home_orders.py` | 背包物品、订单需求、出售基价、行情标签与涨价物品、按产物和建筑查找的配方索引 |
+| `src/data/home_seeds.py` | 耕作小屋的种子种类、星级、堆叠数量及种子与常规收获物的 ID 对应关系 |
+| `src/home/seed_plan.py`、`src/home/farm_hut.py` | 一次盘点背包和仓库，按种植顺序规划十二格，结合下架前移、整堆拖入和一键添加减少换位，逐格核验 |
 | `src/data/home_forging.py` | 锻造铺 132 件目标装备与候选配方优先级模型、部位/套装/品质三级级联选项、左对齐难度槽位和原料槽重排 |
 | `src/image/home_buildings.py` | 建筑模板编解码、管理列表和详情页的单帧识别、翻页遮挡检查 |
 | `src/image/home_items.py` | 家园物品纹理缓存、图标匹配、矿场预览图和画面缩放 |
+| `src/image/home_sales.py` | 行商手记的今日原料栏、货品卡片、定量面板和出售箱的单帧识别 |
+| `src/image/home_farm_hut.py` | 耕作小屋的空槽、种子图标与星标、背包横栏和存入弹窗的单帧识别 |
 | `src/image/home_recipes.py` | 生产卡片、已选产物、同图配方的原料、选料弹窗和缺料红字的单帧识别 |
 | `src/image/home_forge.py` | 锻造铺套装竖卡、左对齐难度胶囊、4 格原料与红字及数量控件防呆的单帧识别 |
-| `src/image/home_inventory.py`、`src/image/home_order_board.py` | 背包常规分类与装备 5 部位子页签、单目标装备双掩码匹配与重叠行去重、订单行与卡片的单帧识别 |
+| `src/image/home_inventory.py`、`src/image/home_order_board.py` | 背包常规分类与装备 5 部位子页签、按部位全量装备两阶段粗筛与双掩码精验、重叠行去重，以及订单行与卡片的单帧识别 |
 | `src/image/home_hatch.py` | 孵化桩的蛋格位置、特殊标志、占用与选中状态、滚动条和星结卡用量区域 |
 | `src/image/raid_notice.py` | 识别左侧「危机讨伐」通知的倒计时，供孵化桩和种子小铺共用 |
 | `src/data/lang/` | `assets/lang/*.json` 的读取器 |
@@ -71,7 +79,7 @@ Python 模块文件统一用 `snake_case.py`，`tests/` 中的测试文件用 `t
 | `assets/home/items/` | 家园物品的无损 WebP 图标，供配方、矿场预览、背包和订单共用 |
 | `assets/home/recipes/` | 完整配方表（含基础生产时间） |
 | `assets/home/buildings/` | 建筑表和预计算二进制模板 |
-| `assets/home/orders/` | 订单需求和背包物品索引 |
+| `assets/home/orders/` | 订单需求、背包物品索引，以及从交易站配置表提取的出售和行情数据 |
 | `assets/map/` | 每个区域的灰度定位底图 `reference.jpg` 和保存原始坐标系、地图投影与传送点的 `map.json` |
 | `ok-script-toolkit.json` | VS Code 的 ok 开发插件使用的源目录、标签枚举路径与类名 |
 | `assets/lang/` | **OCR 匹配文本**（不是 UI 文案） |
@@ -81,6 +89,7 @@ Python 模块文件统一用 `snake_case.py`，`tests/` 中的测试文件用 `t
 | `tools/` | 开发与维护工具，包括资源提取、OCR 类型桩生成、模型训练和日志诊断。CI 也可直接调用这些工具 |
 | `tools/i18n.py` | [UI 翻译维护](#i18n)的命令行入口，扫描文案、格式化、校验、编译和修复译文 |
 | `tools/restore_log_screenshots.py` | 从去重日志包[恢复截图](#恢复日志截图)，根据标注信息重绘识别框 |
+| `tools/extract_char_portraits.py` | 按角色和服装表更新内置透明头像与角色索引 |
 | `tools/extract_home.py` | 家园资产统一入口，选择区服、版本和输出目录，一次更新全部家园资产 |
 | `tools/home/` | 家园表解析、建筑和配方关联、订单和背包索引、纹理导出与文件发布 |
 | `tools/sync_game_text.py` | 按游戏 ID 核对国服、日服和台服文本，更新 gettext、地图名称和 OCR 回归样本 |
@@ -105,6 +114,9 @@ Python 模块文件统一用 `snake_case.py`，`tests/` 中的测试文件用 `t
 只核对焦点，失焦返回 `False`。
 输入恢复最小化窗口时会重建该窗口的 WGC 会话。仅关闭旧会话会导致执行器的
 `connected()` 检查失败，无法继续取帧。框架仍可能因最小化暂停任务。
+手动还原窗口后，若 Python WGC 在同一会话中报告捕获尺寸变化，
+丢弃这一帧并核对窗口身份。在原目标上重建一次会话，重新取得画面和对应的时间戳。
+此过程不改变窗口焦点或最小化状态。
 
 本机仅提供 `WGC` 和 `BitBlt_RenderFull`，默认优先 WGC。`src/config.py` 在框架筛选后端前安装
 `src/patches/window_capture_patch.py`，升级 ok-script 时需复核两个入口。
@@ -194,12 +206,13 @@ view = self.open_region_map(101000)  # 保持弗利斯城邦的区域地图打�
 入口缺失、按钮被遮挡、无法靠近路牌或落点核对失败时也会抛出
 `MapUnavailableError`。
 
-### 从更新 CDN 提取地图和家园资产
+### 从更新 CDN 提取地图、角色头像和家园资产
 
-地图和家园资产提取工具共用 `tools/game_cdn.py` 下载 PC 热更新资源，由 `tools/game_assets.py`
-解析清单、配置表和纹理。生成时不需要安装游戏，应用运行时只读仓库中的生成结果。
+地图、角色头像和家园资产提取工具共用 `tools/game_cdn.py` 下载 PC 热更新资源，
+由 `tools/game_assets.py` 解析清单、配置表和纹理。
+生成时不需要安装游戏，应用运行时只读仓库中的生成结果。
 默认使用 `RELEASES` 中锁定的国服资源，`--server jp` 选择日服，`--server tw` 选择台服。
-地图和家园每次各从一个区服提取。三个区服分别使用 `chs`、`jp`、`cht` 语言表。
+每次提取使用同一区服的数据。三个区服分别使用 `chs`、`jp`、`cht` 语言表。
 台服 PC 的字符串池、配置表和纹理清单均锁定为 `3384957`，清单前缀为 `0release`。
 同包的 `en` 表含带 `[AI]` 标记的文本，繁中同步只读取 `cht`。
 字符串池和配置表共用 `--version`。若同次更新的纹理清单 `default_package` 单独编号，
@@ -226,6 +239,54 @@ view = self.open_region_map(101000)  # 保持弗利斯城邦的区域地图打�
 试提取日服地图时可用 `--output tmp/map_jp` 保留项目中的简中名称。
 简中、繁中和日文区域及点位名称的 OCR 对照保存在 `assets/lang/map_names.json`。
 更新各服译名只需[同步游戏文本](#同步游戏文本)，无需下载纹理。
+
+#### 更新角色和皮肤头像
+
+在仓库根目录运行以下命令，更新 `assets/char_portraits/` 中的透明 WebP 和 `index.json`。
+
+```powershell
+uv run --locked python tools/extract_char_portraits.py
+uv run --locked python -m unittest tests.test_char_portraits tests.test_character_management
+```
+
+核对新版本时用 `--version`、`--texture-version` 指定表和纹理版本，用
+`--output tmp/portraits` 试导出。日服、台服默认输出到 `<缓存目录>/<区服>/<表版本>/char_portraits/`。
+工具逐张核对游戏原图和无损 WebP 的 RGBA 像素，全部通过后才更新索引，
+只清理旧索引中已不再使用的图片。提交时一并检查索引和图片的增删。
+
+工具从 `hero.isUsable` 筛选可用角色，按 `hero_clothing.hero` 关联所有服装，
+读取 `avatarTexture` 和 `icon` 中的 `HeroM` 路径，保留原文件名并改用 `.webp` 扩展名。
+皮肤可以使用独立编号，例如涂山小玉的 `101029` 和原版 `101010` 都绑定到 `TushanXiaoyu`。
+新增皮肤只需重新导出。新角色的 `hero.englishName` 忽略大小写、空格和标点后与
+`src/char/` 中的类名匹配。尚无对应类时工具会提示并暂记为 `BaseChar`，补齐类后重新导出即可。
+
+普通角色使用 336×336 的 `HeroM`，主角按 `player_avatar.heroid` 单独处理。
+内置头像只能从游戏数据导出，截图仅用于比对测试。纹理缺失或引用冲突时会停止导出。
+
+#### 核对星临者的战斗头像
+
+游戏提供男女星临者的默认战斗照片，也支持按外观生成个人照片。
+运行以下命令可查看当前版本的默认图片路径、清单收录情况、拍摄配置和队伍栏绑定。
+可加 `--server jp` 或 `--server tw`，版本参数与静态头像导出相同。
+
+```powershell
+uv run --locked python tools/extract_char_portraits.py --inspect-player
+```
+
+以下资源路径均相对于 `Assets/ResourcesAssets/UI/`。
+
+- 捏脸和换装页面的 `Pages/MOD/Module/moduleAvatarCapture.prefab` 包含
+  `HeroCapture` 和透明背景相机 `camera_capture`，相机视野角为 10°。
+  预制体的 `assetInfo` 引用了 `Pages/MOD/ModPhotoInfos.asset`。
+- 工具在照片配置中按 `ModDataKey == battleHeadUrl` 找到 `Name`，当前为 `head3`。
+  对应的两张透明原图是 `Texture/Mod/default_femalehead3.png` 和
+  `Texture/Mod/default_malehead3.png`，均为 664×664，统一绑定 `Starborn`。
+  男女主角有各自的相机位置，截取矩形起点为 (750, 360)。
+  普通头像 `headImgUrl` 和奇波对决的 `kiboDuelAvatar` 属于其他用途。
+- 队伍槽位 `CommonModules/cellHeroAvatar.prefab` 的 `imgPlayer` 绑定
+  `Lens.Framework.UI.LPhotoImage`。服装表中的男女主角 `HeroM` 路径在当前纹理清单中没有对应图片。
+
+两张默认照片不包含账号的个性化捏脸数据。本机角色绑定与内置库独立保存。
 
 #### 家园配方和家园终端
 
@@ -330,14 +391,21 @@ uv run --locked python -m unittest discover -s tests -p "test_home*.py"
   未持有的物品查得 0。默认扫描配方、订单、家园出售涉及的可入包物品，以及材料和食材分类（含种子）。
   传入 ID 集合时只访问相关分类，只对命中格子的数量做批量识别。
   滚动重叠按 ID 去重，同图的作物和食材按星级或品质条区分，两个相同图标的罗盘通过详情标题区分。
-- `HomeInventory(task).count_equipment(target)` 独立进入背包「装备」分类，
-  仅打开目标装备所属的单个部位子页签（武器、上装、下装、头饰、手饰，无「全部」子页签），
-  用 `94×94` 双掩码匹配目标图标，低置信度命中还要与同部位其他图标比对，并按相邻页网格局部块最大差跳过滚动重叠行，
-  统计不可堆叠的同名装备总件数。
-- 看板每行最多四张。首次查看缺料的中高级订单时，按等级、数量和图标确定所需物品。普通订单只检查可提交状态。交单后先确认总数减少，再继续下一单。
-- `HomeOrderTask` 开始时调用 `claim_home(task)`。`BoardScan` 只返回缺料订单和提交数。需要补产、处理待办或检查补货规则时，共用这次收集并扫描一次背包。按能完成的整单预留已有物品，向家园终端请求净缺口。「自动开始制作并提交」默认开启，确认入包后回看板核对物品、需求数量与提交按钮，达到计划单数即停。
-- 「一键日常」最后两项依次是「一键家园订单」「更新背包库存」，默认不勾选。超级队列直接调度或经日常调用这两个任务时，临时关闭相应的自动制作开关，由「随队制作」决定是否排产和回访看板。
-- `TerminalState.snapshot` 只接收完整背包扫描结果。物品变化取相邻快照的有符号差值。预留、点击开工、读到完成槽位和交单均不改写库存。交单使快照过期，下一次需要使用时再更新。元素微粒属于货币，在元素石炉选料页单独核对。
+- `HomeInventory(task).scan_tabs(tabs)` 进入背包「装备」分类时，
+  按部位子页签（武器、上装、下装、头饰、手饰，无「全部」子页签）一次翻页扫描该部位下全部可锻造装备：
+  逐格先用去角标 `24×24` 粗筛定位候选
+  （底行裁切同步截断归一化，偏移/遮挡时自动多偏移补全），
+  再用 `94×94` 双掩码精确核验并确保每格唯一归属，
+  按相邻页网格局部块最大差跳过滚动重叠行，完整翻页后未出现的同部位装备记为 0。
+- 看板每行最多四张。按等级、需求数量和图标读取中高级订单，包括材料齐备的卡片。普通订单独立处理，仅在开启相应选项时提交。
+- [家园每日](home_refactor.md#家园每日)启动先收菜。买种子、调整耕作小屋、家园订单、制作与出售各自读取同一份配置快照。
+  每次按当前看板选出能完成的整单，以新的 `VirtualRecipe` 替换同账号的旧看板请求。原料齐备后回看板复核，每确认一单就登记对应行。
+- 「一键日常」用[单轮队列](super_queue.md#一键日常的单轮队列)按账号执行清单。等待制作时继续孵化、委托等后续任务。
+  家园每日独立运行时最后统一制作，已有超级队列调用时由随队制作接手。
+- `HomeTerminal(account)` 保存请求、实际库存、批次和已完工的出售待办。
+  调度器将可靠读数一次交给 `apply_scan`，未扫描的物品保留原值。
+  微粒按具体种类计数，开工时核对实际选料。
+  详见[账本算法](home_terminal_ledger_design.md)。
 
 ##### 家园建筑识别与生产
 
@@ -353,16 +421,15 @@ uv run --locked python -m unittest discover -s tests -p "test_home*.py"
 测试期间不会下载资源。缺少缓存时，依赖原始帧的用例会跳过，先运行上面的国服提取命令即可补齐。
 实机截图、遮挡物干扰和模板完整性测试始终使用仓库中的资源。
 
-家园的 `Page` 导航只保留家园主页和订单。
-领取已孵化的奇波、自动孵蛋、家园订单、家园终端和装备制作
-都通过 `BuildingNavigator` 进入建筑管理。
+家园的 `Page` 导航连接家园主页、订单与外层菜单，可从种子仓库经耕作小屋返回家园。
+孵化奇波、家园终端和装备制作通过 `BuildingNavigator` 进入建筑管理。
 已在列表时直接扫描。仍在家园主页就重试管理入口，仍在生产详情就重试返回。
 详情面板尚未完全消失时，列表页签可能已经出现。等卡片间的纸面露出后再识别和点击。
 列表按列定位，根据可见区域核对局部明暗和颜色，避免奇波和收获图标主导结果。
 普通生产、装备制作和采集的详情页分别有自己的建筑位置。
 手动请求、自动补货和订单共用 `ProductionPanel.start_batch()` 核验配方、选料、数量和新增槽位。
-点击前持久化待核对记录，确认后标记为制作中。同一轮能并行的槽位统一收集和扫描。
-请求只按背包相对开工前的净增量结算。回访先扫包，仍有缺口时才检查能否安全补做。详见[家园操作与调度](home_refactor.md)。
+确认开工后才记录整批实际耗料和预计时间。回访先收取并扫描，按入包增量和期间已确认消耗结算。
+详见[家园操作与调度](home_refactor.md)。
 
 生产任务在同一帧核对建筑和队列。工作台与防具台共用贴图，详情页按生产类型区分布局。
 风铜、闪锡、镜铁、空铁矿场也共用贴图，列表只能定位候选格，详情页还要核对采集清单的首项。
@@ -383,24 +450,16 @@ uv run --locked python -m unittest discover -s tests -p "test_home*.py"
 `src/patches/cascade_dropdown_patch.py` 供通用多级分组配置使用），
 提供全部 132 件可锻造装备的部位与套装/品质联动筛选、拼音搜索和
 新增制作数量 `+N` 下单。
-点击终端「制作」启动 `HomeProductionTask` → `TerminalRunner.run()` 后，
-若仅存在装备请求则直接跳过常规五页签背包扫描进入装备锻造阶段
-（超级队列的 `TerminalRunner.advance()` 仅处理常规道具波次）。
-`ForgeRunner`（`src/home/forge.py`）先调用 `claim_home` 在家园主界面一键收取已完成建筑产物，
-再调用 `HomeInventory.count_equipment` 盘点背包对应部位子页签中的件数，
-锁定起始基准 `baseline`。之后持久化最近一次盘点数 `current`，
-按 `min(quantity, max(0, current - baseline))` 重算 `done`。
-新增入包量 `done` 已满请求数量 `quantity` 时直接完成并从 `equip_requests`
-移除（全程不进入建筑管理或锻造铺）。
-未满时进入锻造铺核验空闲槽位稳定，按候选配方优先级
-（掉率降序、元素微粒消耗升序、难度升序）选择配方。
-`ForgePanel` 针对锻造铺 206 像素竖卡网格、左对齐难度胶囊、左多选一右固定的 4 格原料槽及数量控件防呆
-（拦截未解锁时的「前往委托」且不消耗定向织造图谱；配方未解锁或缺料时自动回退下一候选配方），
-每波按空闲槽位排产后只读观察。出现首个可收取的篮子、队列已空或到达复查时间时，
-退回 `page_home` 经 `claim_home` 一键收取并回背包对应部位重数，
-通过 `on_progress` 实时写回 `TerminalStore` 的 `equip_stock` 与 `equip_requests`，不做获得弹窗图标识别。
-第一次收取前将常规库存标为过期。每批单独扫描与订单预留重叠的原料，按当前选料的可支配量限制开工数量。
-点击前先持久化「批次待核对」，确认空槽减少后才改为「制作中」。未确认的批次需在终端人工核对后续跑。
+终端「制作」和超级队列随队制作共用 `src/home/scheduler.py` 的 `run_once`。
+`planner.py` 展开需求并调用 `optimization/` 求解，`building_session.py` 管理建筑实例探测和面板复用。
+`ProductionSession` 在内存中依次同步、消耗、探测、规划、派发和等待。
+同一终端实例保留批次对应的建筑实例和满槽退避次数，每次调用重新判断配方锁定状态。
+普通排程保留锻造备料。等待期间由 `forge_gap` 单独下单，
+每批落账和收菜刷新后检查主生产唤醒时间。
+详见[调度流程](home_terminal_rewrite.md#4-调度流程)。
+`HomeInventory.scan_tabs()` 在同一次背包访问中按 `TabKey` 读取所需常规页签、微粒和装备部位子页签下的全部可锻造装备，缺少的中间物按普通配方展开。
+`ForgePanel` 负责套装、难度、选料和数量，遇到定向图谱槽占用时停止，确认未解锁时由调度器换下一个候选。
+开工按实测占用的槽数登记锻造次数。实际入包的装备按请求先后分配，同一批计入的总件数受尝试次数限制。
 
 配方和矿场预览图统一为 252×252 RGBA 无损 WebP。提取时启用 `exact=True`，
 并用 OpenCV 与源图逐像素比对，确保全透明像素的 RGB 也不会改变。
@@ -844,16 +903,17 @@ OpenCV 定位单个清晰图标，在同一位置核对蓝紫主体、粉耳和�
 角色头像和绑定在 `char/`，超级队列方案在 `configs/super_queue_plans.json`。旧的路线和巡游方案只供手动导入。
 超级队列的正式运行和试跑各自从头调度。正式运行在 `super_queue/timing.json` 保存定时和冷却记录。
 试跑不读写这些记录。执行进度、重试和让位状态只保存在内存中。
-家园终端账本在 `home/terminal.json`。账号覆盖在
+家园终端账本在 `home/terminal.json`，补货规则在 `home/rules.json`。账号覆盖在
 `configs/account_scoped_overrides.json`，日常任务生成的汇总在 `reports/`。首次访问账号覆盖时，如果新文件尚未建立，
 存储层会迁入原先的 `./configs/account_scoped_overrides.json`。两个文件都存在时优先使用新文件，旧文件保留在原位。
 
 `account_key` 将已登记的账号名解析为稳定 ID，未登记的本机标签按原值处理。账号列表与注册表分开保存，
 删减列表不回收 ID。注册和修改覆盖时用进程内锁和 `QLockFile` 保护读取、合并和原子写入。
-换绑终端时同时核对当前账号和已保存规则的归属，多个标识指向同一账号时拒绝合并。
+终端按账号隔离库存、请求、批次和补货规则，编辑队列方案只更改方案的账号。
 
-`src/account/` 不依赖任务入口、家园、超级队列或 GUI。日常的 `AccountMixin` 在多账号登录前调用
-`prepare_account_switch` 检查家园请求并标记库存过期。默认的 `login_flow` 调用
+`src/account/` 不依赖任务入口、家园、超级队列或 GUI。多账号登录成功后，
+在 `use_account` 作用域中选择对应终端，重新盘点。
+默认的 `login_flow` 调用
 `login_account(task, username)`，账号列表和选中栏都唯一匹配时才允许点击登录。
 在同一账号的登录页仍可见时重试，看到登录完成标志后才返回成功。核对失败时停止后续轮次。
 多账号日常结束后，宿主结束本次队列。
@@ -896,7 +956,8 @@ ok-script 维护安装根目录的 `configs/`（任务参数和界面设置）�
 角色名可对照[国服角色公告](https://azurpromilia.manjuu.com/home/news/detail/912772234182004736)和[日服角色介绍](https://azurpromilia.jp/character)。
 
 角色管理页和 `Combat.load_chars()` 共用 `TeamManager`。它从同一帧按游戏客户区比例裁剪三个槽位，
-用 OpenCV 逐槽比较本机模板。只有用户点击截图才会录入新模板。
+用 OpenCV 逐槽比较本机模板。未命中本机绑定时，再匹配[内置角色和皮肤头像](#更新角色和皮肤头像)，
+按透明通道排除背景，识别阈值为 0.78。只有用户点击截图才会录入新模板。
 专属角色模板的识别阈值为 0.82，基类模板的复用阈值为 0.98。
 截图相似度达到 0.98 时复用已有头像文件，其他新外观单独分配 UUID。
 基类槽位统一显示「默认」，角色识别置信度为 0。
@@ -911,9 +972,10 @@ ok-script 维护安装根目录的 `configs/`（任务参数和界面设置）�
 在触发任务里启用「自动战斗」后，手动进入战斗即可接管。实机可从 F4 的「日常委托」选择「结晶萃取」或「首领挑战」，进入单人挑战，再走到调查点。
 
 自动战斗、委托每日和刷闪通过 `Combat(self)`
-或对应子类使用「战斗方案」选中的方案。
-检测到入战且队伍 HUD 就绪时读取所选方案，本场调度和收尾共用同一份实现。
-需要固定方案的调用方可直接传入字典 `Combat(self, META)`。
+或对应子类按「战斗方案」优先级列表选择方案。
+检测到入战且队伍 HUD 就绪时，从上到下依次将当前队伍与列表中各方案的要求匹配，
+首个命中的方案立即生效并跳过后续方案；均不匹配时由末尾固定的内置调度器（`META`）兜底，本场调度和收尾共用同一份实现。
+需要固定方案的调用方可直接传入字典 `Combat(self, META)`（不匹配时抛出 `CombatTeamError`）。
 内置判据识别委托倒计时或敌方血条，入战还需确认队伍 HUD。
 小怪血条须在同一帧内同时有浅红上沿、深红下沿，以及左端附近上方的元素圆徽。
 红色填充很短时还会核对右侧相连的空血槽。入战和脱战检测均使用这套判据。
@@ -1026,10 +1088,12 @@ ok-script 维护安装根目录的 `configs/`（任务参数和界面设置）�
 
 ### 自定义战斗元数据
 
-默认方案直接使用 `src/combat/meta.py` 的 `META`。
-自定义方案使用 `user_data/combat/<目录名>/meta.py`。「战斗方案」把所选目录名写入
-`user_data/combat/selected.json`，空字符串表示内置方案。
-列表静态读取名称，查看所选方案及入战时会执行其 Python 代码，只使用可信方案。
+默认方案直接使用 `src/combat/meta.py` 的 `META`，并固定排在优先级列表末尾作为兜底。
+自定义方案使用 `user_data/combat/<目录名>/meta.py`。「战斗方案」把有序的自定义方案目录名列表写入
+`user_data/combat/selected.json`（`{"plans": ["plan_a", "plan_b"]}`），
+兼容读取旧版 `{"plan": "..."}` 单选格式。
+可添加下拉框仅静态读取名称，不会执行未加入列表方案的代码；
+添加、查看列表中方案及入战时会执行其 Python 代码，只添加可信方案。
 
 在 `meta.py` 中声明 `META` 字典。
 
@@ -1082,7 +1146,10 @@ META = {
 }
 ```
 
-在「战斗方案」刷新并选择「星临者首发」。`SkillStarborn` 继承 `Starborn`，因此界面会检查星临者的头像绑定。至少有一张可读取的已绑定头像时显示已绑定。缺少模板时仍可保存选择，随后到「角色管理」补齐。
+在「战斗方案」刷新并将「星临者首发」添加到优先级列表。
+列表会展示该方案要求的 3 个角色头像槽位（未限定的位置显示「任意」）。
+`SkillStarborn` 继承 `Starborn`，因此界面会优先检查本机绑定头像，
+没有本机模板时回退使用内置头像预览；两者皆缺时提示到「角色管理」补齐。
 
 ### 战斗音效触发
 
@@ -1118,7 +1185,10 @@ import numpy as np
 from src.audio.matching import SAMPLE_RATE, AudioTemplate, _BINS, _HOP, _WINDOW
 
 template = AudioTemplate.from_wav(
-    "example_cue", Path("cue.wav"), threshold=0.85, cooldown=0.25
+    "example_cue",
+    Path("cue.wav"),
+    threshold=0.85,
+    cooldown=0.25,
 )
 plan_audio = Path("user_data/combat/my_plan/audio")
 plan_audio.mkdir(parents=True, exist_ok=True)
@@ -1173,9 +1243,7 @@ def listen_for_chiyo(combat):
         return None
     try:
         finisher = AudioTemplate.from_fingerprint(PLAN_AUDIO / f"{FINISHER}.npz")
-        charge_two = AudioTemplate.from_fingerprint(
-            PLAN_AUDIO / f"{CHARGE_TWO}.npz"
-        )
+        charge_two = AudioTemplate.from_fingerprint(PLAN_AUDIO / f"{CHARGE_TWO}.npz")
         if (finisher.name, charge_two.name) != (FINISHER, CHARGE_TWO):
             raise ValueError("请按文档设置两个模板的内部名称")
     except (OSError, ValueError) as exc:
@@ -1194,12 +1262,10 @@ def charge_after_normals(chiyo, audio, *, normal_hold, fast_hold):
     max_hold = normal_hold
 
     for _ in chiyo.action_frames(7.0):
-        if (
-            first_press is not None
-            and audio.poll(FINISHER, since=first_press) is not None
-        ):
-            max_hold = fast_hold
-            break
+        if first_press is not None:
+            if audio.poll(FINISHER, since=first_press) is not None:
+                max_hold = fast_hold
+                break
         if attacks_sent >= 14 or chiyo.task.active_time() < next_attack:
             continue
 
@@ -1216,12 +1282,10 @@ def charge_after_normals(chiyo, audio, *, normal_hold, fast_hold):
         attacks_sent += 1
         next_attack = chiyo.task.active_time() + chiyo.ATTACK_INTERVAL
 
-    return chiyo.hold_attack(
-        max_hold,
-        release_when=lambda pressed_at: (
-            audio.poll(CHARGE_TWO, since=pressed_at) is not None
-        ),
-    )
+    def charge_ready(pressed_at):
+        return audio.poll(CHARGE_TWO, since=pressed_at) is not None
+
+    return chiyo.hold_attack(max_hold, release_when=charge_ready)
 ```
 
 `poll()` 只消费新鲜命中，可用 `since` 排除输入确认前开始的声音。
@@ -1847,6 +1911,20 @@ uv run --locked python -m unittest discover -s tests -p test_game_text.py
 国服截图的启行圆心约为 (580, 289)，日服截图约为 (580, 319)。
 日服客户端切换简中后仍会沿用日服布局。
 [识别器](../../src/image/chiyo.py)按当前帧定位圆钮，首次引导也复用该坐标。
+
+首个结局后的「益友」引导和第二个结局后的「试炼」引导都可作为任务起点。
+识别时同时核对蒙层、提示框和高亮卷轴的两侧边缘。益友卷轴还需定位红色箭头，
+试炼短卷轴则需核对白底和枫糖。大赛旅迹前两行都显示 `0/1` 且第三行已领取时，
+会进入试炼并继续核对存档分数。
+
+首领出场时试用标签可能比三人头像更早恢复。任务等队伍槽位齐全才进入战斗。
+出征失败时根据三行积分门槛和黑金双按钮定位「退出」，看到「狩猎失败」后
+清除本局的编队、狩猎和修行进度，回到主页重新核对奖励。
+
+返技冲分时优先培养星临者，最多持续到星临者协助 10 次或完成 12 次修行。
+结缘护符生效时可提前比较各项目。优先取四项预览增量之和，增量不完整时
+用基础属性总和乘以修行加成倍率估算。每次修行只在结算页计数一次。
+
 以下命令可复验两种布局和三服文本。
 
 ```powershell
@@ -1909,8 +1987,8 @@ uv run python main.py          # Release
 uv run python main_debug.py    # Debug（更多日志、overlay、热重载）
 ```
 
-命令行参数只有三个：`-t <1 起的序号>`、`-e`（跑完退出）、`-h`（headless）。
-注意 `-t` **只接受序号**，不接受任务名。
+命令行参数支持 `-t <1 起的序号 / 任务名 / 类名>`、`-e`（跑完退出）、
+`-h`（headless）与 `-r <宽x高>`（启动后调整窗口客户区尺寸）。
 
 ## 发布
 

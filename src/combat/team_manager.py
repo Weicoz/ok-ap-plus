@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from collections.abc import Collection
+from collections.abc import Collection, Sequence
 from dataclasses import dataclass, replace
 from pathlib import Path
 from threading import RLock
@@ -58,12 +58,19 @@ class TeamManager:
         self.current_team = (TeamSlot(),) * SLOT_COUNT
         self._lock = RLock()
 
+    @property
+    def builtin_dir(self) -> Path | None:
+        return self._builtin_dir
+
     def _builtin(self) -> tuple[CharTemplate, ...]:
         if self._builtin_templates is None:
             self._builtin_templates = (
                 load_builtin_char_templates(self._builtin_dir) if self._builtin_dir is not None else ()
             )
         return self._builtin_templates
+
+    def has_builtin_portrait(self, name: str) -> bool:
+        return any(template.char_name == name for template in self._builtin())
 
     @staticmethod
     def team_state(frame: np.ndarray | None) -> tuple[bool, int, int]:
@@ -153,15 +160,7 @@ class TeamManager:
                 TeamSlot(slot.portrait) if slot.template_id == key else slot for slot in self.current_team
             )
 
-    def instantiate(
-        self, combat: Combat, frame: np.ndarray | None, count: int, previous: list[BaseChar]
-    ) -> list[BaseChar]:
-        local_names = {name for name in combat.char_overrides if self.factory.get_spec(name) is None}
-        # 独立实现也能匹配同名的已有绑定，只在声明了它的战斗中使用。
-        observed = self._read_slots(frame, extra_names=local_names) if local_names else self.observe(frame)
-        slots = observed[:count]
-        combat.validate_team(slots)
-
+    def create_chars(self, combat: Combat, slots: Sequence[TeamSlot], previous: list[BaseChar]) -> list[BaseChar]:
         return [
             self.factory.create(
                 combat,
@@ -173,6 +172,16 @@ class TeamManager:
             )
             for i, slot in enumerate(slots)
         ]
+
+    def instantiate(
+        self, combat: Combat, frame: np.ndarray | None, count: int, previous: list[BaseChar]
+    ) -> list[BaseChar]:
+        local_names = {name for name in combat.char_overrides if self.factory.get_spec(name) is None}
+        # 独立实现也能匹配同名的已有绑定，只在声明了它的战斗中使用。
+        observed = self._read_slots(frame, extra_names=local_names) if local_names else self.observe(frame)
+        slots = observed[:count]
+        combat.validate_team(slots)
+        return self.create_chars(combat, slots, previous)
 
 
 team_manager = TeamManager()

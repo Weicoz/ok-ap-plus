@@ -2,9 +2,11 @@ import gettext
 import json
 import sys
 import unittest
+from itertools import pairwise
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from textwrap import dedent
+from threading import Event
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 from uuid import UUID
@@ -257,7 +259,7 @@ class TestCharacterManagement(unittest.TestCase):
             self.manager.observe(self.frame, capture=True)
         self.assertEqual(self.store.index.read_text(encoding="utf-8"), "broken")
 
-    def test_combat_tab_tracks_saved_plan_and_usable_templates_by_base_character(self):
+    def test_combat_tab_priority_list_avatars_and_templates(self):
         self.assertIn(["src.gui.combat_tab", "CombatTab"], config["custom_tabs"])
         app = QApplication.instance() or QApplication(["test", "-platform", "offscreen"])
         translations = gettext.translation("ok", ROOT / "i18n", languages=["en_US"])
@@ -282,54 +284,328 @@ class TestCharacterManagement(unittest.TestCase):
         """),
             encoding="utf-8",
         )
+        second = directory / "second"
+        second.mkdir()
+        (second / "meta.py").write_text(
+            dedent("""\
+            from src.char.abby import Abby
+            from src.char.tushan_xiaoyu import TushanXiaoyu
+            from src.combat import DefaultScheduler
+            META = {"name": "双人队", "scheduler": DefaultScheduler, "chars": (TushanXiaoyu, Abby, None)}
+        """),
+            encoding="utf-8",
+        )
         broken = directory / "broken"
         broken.mkdir()
         (broken / "meta.py").write_text(
             'from pathlib import Path\nPath(__file__).with_suffix(".ran").touch()\nraise ValueError("bad plan")',
             encoding="utf-8",
         )
+
+        # Without built-in portraits, missing templates surface warning state.
         tab = CombatTab(self.manager)
         self.addCleanup(app.sendPostedEvents, tab, QEvent.Type.DeferredDelete)
         self.addCleanup(tab.deleteLater)
         self.addCleanup(tab.close)
+        self.addCleanup(tab.wait_pending_loads)
         tab.show()
         app.processEvents()
-        self.assertEqual(tab.selector.currentText(), "Default combat plan")
+
+        # Initial list only contains the fixed built-in fallback row.
+        tab.resize(860, 680)
+        app.processEvents()
+        self.assertEqual(len(tab.rows), 1)
+        fallback_row = tab.rows[0]
+        self.assertEqual(fallback_row.rank_text, "Fallback")
+        self.assertEqual(fallback_row.title_text, "Default combat plan")
+        self.assertIsNone(fallback_row.up_button)
+        self.assertIsNone(fallback_row.down_button)
+        self.assertIsNone(fallback_row.delete_button)
+        self.assertEqual([slot.slot_kind for slot in fallback_row.avatars.slots], ["any", "any", "any"])
         self.assertFalse(tab.warning.isVisible())
         self.assertFalse((broken / "meta.ran").exists())
-        tab.selector.setCurrentIndex(tab.selector.findText("首发"))
-        self.assertEqual(registry.selected_plan(), custom.name)
+
+        def assert_row_geometry() -> None:
+            app.processEvents()
+            for row in tab.rows:
+                slots = row.avatars.slots
+                self.assertEqual(len(slots), 3)
+                for slot in slots:
+                    self.assertEqual(slot.width(), 42)
+                    self.assertEqual(slot.height(), 42)
+                for prev, nxt in pairwise(slots):
+                    self.assertLess(prev.geometry().right(), nxt.geometry().left())
+                if row.up_button is not None and row.down_button is not None and row.delete_button is not None:
+                    buttons = (row.up_button, row.down_button, row.delete_button)
+                    for button in buttons:
+                        self.assertGreaterEqual(button.width(), button.sizeHint().width())
+                    for prev, nxt in pairwise(buttons):
+                        self.assertLess(prev.geometry().right(), nxt.geometry().left())
+
+        # Adding a valid plan persists it above the fallback row and shows 3 avatar slots.
+        tab.available.setCurrentIndex(tab.available.findData(custom.name))
+        tab.add_button.click()
+        assert_row_geometry()
+        self.assertEqual(registry.selected_plans(), (custom.name,))
+        self.assertEqual(len(tab.rows), 2)
+        row0_avatars = tab.rows[0].avatars
+        self.assertEqual([slot.slot_kind for slot in row0_avatars.slots], ["missing", "any", "any"])
+        self.assertEqual(row0_avatars.slots[0].char_name, "Starborn")
         self.assertEqual(tab.characters.count(), 1)
         self.assertTrue(tab.warning.isVisible())
+
+        # Adding a second plan appends before fallback; reordering works and stays above fallback.
+        tab.available.setCurrentIndex(tab.available.findData(second.name))
+        tab.add_button.click()
+        assert_row_geometry()
+        self.assertEqual(registry.selected_plans(), (custom.name, second.name))
+        self.assertEqual(len(tab.rows), 3)
+        assert tab.rows[0].up_button is not None and tab.rows[0].down_button is not None
+        assert tab.rows[1].up_button is not None and tab.rows[1].down_button is not None
+        self.assertFalse(tab.rows[0].up_button.isEnabled())
+        self.assertTrue(tab.rows[0].down_button.isEnabled())
+        self.assertTrue(tab.rows[1].up_button.isEnabled())
+        self.assertFalse(tab.rows[1].down_button.isEnabled())
+        tab.rows[1].up_button.click()
+        assert_row_geometry()
+        self.assertEqual(registry.selected_plans(), (second.name, custom.name))
+        self.assertEqual([row.rank_text for row in tab.rows], ["1", "2", "Fallback"])
+        # Move back to restore order [custom, second].
+        assert tab.rows[0].down_button is not None
+        tab.rows[0].down_button.click()
+        self.assertEqual(registry.selected_plans(), (custom.name, second.name))
+
+        # Bindings update both row avatars and detail warnings.
         (key,) = self.store.add([(np.zeros((56, 56, 3), dtype=np.uint8), None)])
-        tab.refresh()
+        tab.refresh(select_key=custom.name)
         self.assertTrue(tab.warning.isVisible())
         self.manager.bind(key, "Starborn")
         (other,) = self.store.add([(np.full((56, 56, 3), 180, dtype=np.uint8), "Starborn")])
         tab.hide()
         tab.show()
         self.assertFalse(tab.warning.isVisible())
-        self.assertEqual(tab.selector.currentData(), custom.name)
+        self.assertEqual(tab.active_key, custom.name)
+        self.assertEqual(tab.rows[0].avatars.slots[0].slot_kind, "portrait")
+        self.assertTrue(tab.rows[0].avatars.slots[0].has_pixmap)
         first_item = tab.characters.itemAt(0)
         assert first_item is not None
         card = first_item.widget()
         assert card is not None
-        self.assertEqual(sum(not label.pixmap().isNull() for label in card.findChildren(QLabel)), 2)
+        from src.gui.combat_tab import _AvatarSlot
+
+        detail_avatars = card.findChildren(_AvatarSlot)
+        self.assertEqual(len(detail_avatars), 2)
+        self.assertTrue(all(slot.has_pixmap for slot in detail_avatars))
         (self.folder / f"{key}.png").write_bytes(b"broken")
-        tab.refresh()
+        tab.refresh(select_key=custom.name)
         self.assertFalse(tab.warning.isVisible())
         self.manager.delete(other)
-        tab.refresh()
+        tab.refresh(select_key=custom.name)
         self.assertTrue(tab.warning.isVisible())
-        tab.selector.setCurrentIndex(tab.selector.findData(broken.name))
+
+        # Broken plan cannot be added and does not alter the persisted list.
+        tab.available.setCurrentIndex(tab.available.findData(broken.name))
+        tab.add_button.click()
         self.assertIn("bad plan", tab.error.text())
-        self.assertEqual(tab.selector.currentData(), custom.name)
-        self.assertEqual(registry.selected_plan(), custom.name)
-        tab.selector.setCurrentIndex(tab.selector.findData(""))
-        self.assertEqual(registry.selected_plan(), "")
-        self.assertFalse((directory / "default").exists())
+        self.assertEqual(registry.selected_plans(), (custom.name, second.name))
+
+        # Deleting a row removes it from selected.json and returns it to the add dropdown.
+        assert tab.rows[1].delete_button is not None
+        tab.rows[1].delete_button.click()
+        self.assertEqual(registry.selected_plans(), (custom.name,))
+        self.assertNotEqual(tab.available.findData(second.name), -1)
+        assert tab.rows[0].delete_button is not None
+        tab.rows[0].delete_button.click()
+        self.assertEqual(registry.selected_plans(), ())
+        self.assertEqual(len(tab.rows), 1)
         self.assertFalse(tab.warning.isVisible())
-        self.assertFalse(tab.error.isVisible())
+
+        # With built-in portraits enabled, row avatars render real pixmaps without local templates.
+        builtin_manager = TeamManager(self.store, builtin_dir=ROOT / "assets" / "char_portraits")
+        builtin_tab = CombatTab(builtin_manager)
+        self.addCleanup(app.sendPostedEvents, builtin_tab, QEvent.Type.DeferredDelete)
+        self.addCleanup(builtin_tab.deleteLater)
+        self.addCleanup(builtin_tab.close)
+        self.addCleanup(builtin_tab.wait_pending_loads)
+        registry.select_plans([second.name])
+        builtin_tab.show()
+        app.processEvents()
+        avatars = builtin_tab.rows[0].avatars
+        self.assertEqual([slot.slot_kind for slot in avatars.slots], ["portrait", "portrait", "any"])
+        self.assertTrue(avatars.slots[0].has_pixmap)
+        self.assertTrue(avatars.slots[1].has_pixmap)
+        self.assertEqual([slot.char_name for slot in avatars.slots], ["TushanXiaoyu", "Abby", None])
+        self.assertFalse(builtin_tab.warning.isVisible())
+        self.assertIn("Using built-in portrait", [label.text() for label in builtin_tab.findChildren(QLabel)])
+        builtin_tab.wait_pending_loads()
+
+    def _priority_tab(self, *keys: str) -> CombatTab:
+        app = QApplication.instance() or QApplication(["test", "-platform", "offscreen"])
+        directory = self.folder.parent / "combat"
+        self.enterContext(patch.object(registry, "COMBAT_DIR", directory))
+        for key in keys:
+            folder = directory / key
+            folder.mkdir(parents=True)
+            (folder / "meta.py").write_text(
+                "from src.combat import DefaultScheduler\n"
+                "META = {'scheduler': DefaultScheduler, 'chars': (None, None, None)}\n",
+                encoding="utf-8",
+            )
+        tab = CombatTab(self.manager)
+        self.addCleanup(app.sendPostedEvents, tab, QEvent.Type.DeferredDelete)
+        self.addCleanup(tab.deleteLater)
+        self.addCleanup(tab.close)
+        return tab
+
+    def test_priority_edits_preserve_external_changes(self):
+        tab = self._priority_tab("a", "b", "c", "d")
+        registry.select_plans(["a", "b"])
+        tab.refresh()
+        tab.wait_pending_loads()
+        registry.remove_selected_plan("a")
+        (registry.COMBAT_DIR / "a" / "meta.py").unlink()
+        tab.available.setCurrentIndex(tab.available.findData("c"))
+        tab.add_button.click()
+        self.assertEqual(registry.selected_plans(), ("b", "c"))
+
+        registry.select_plans(["d", "b", "c"])
+        tab._move("c", -1)
+        self.assertEqual(registry.selected_plans(), ("d", "c", "b"))
+        registry.select_plans(["b", "d", "c"])
+        tab._remove("c")
+        self.assertEqual(registry.selected_plans(), ("b", "d"))
+        self.assertEqual([row.key for row in tab.rows], ["b", "d", ""])
+
+    def test_invalid_priority_file_is_never_overwritten_by_tab(self):
+        tab = self._priority_tab("a", "b", "c")
+        registry.select_plans(["a", "b"])
+        tab.refresh()
+        tab.wait_pending_loads()
+        selection = registry.COMBAT_DIR / "selected.json"
+        invalid = b'{"plans":["a","","b"]}'
+        selection.write_bytes(invalid)
+        for action in (tab.add_button.click, lambda: tab._move("b", -1), lambda: tab._remove("b")):
+            action()
+            self.assertEqual(selection.read_bytes(), invalid)
+        tab.refresh()
+        self.assertFalse(tab.add_button.isEnabled())
+        self.assertFalse(tab.error.isHidden())
+        self.assertEqual(selection.read_bytes(), invalid)
+        selection.write_text('{"plans":["a"]}', encoding="utf-8")
+        tab.refresh()
+        self.assertTrue(tab.add_button.isEnabled())
+
+    def test_removed_queued_preview_does_not_execute(self):
+        tab = self._priority_tab("slow", "later", "external", "keep")
+        registry.select_plans(["slow", "later", "external", "keep"])
+        started, release = Event(), Event()
+        original = registry.load_plan_preview
+        calls = []
+
+        def load(key):
+            calls.append(key)
+            if key == "slow":
+                started.set()
+                release.wait(5)
+            return original(key)
+
+        with patch.object(registry, "load_plan_preview", side_effect=load):
+            try:
+                tab.refresh()
+                self.assertTrue(started.wait(5))
+                tab._remove("later")
+                # A second editor removes another plan and re-adds the first one.
+                # The old queued request must stay cancelled even if its key is back.
+                registry.select_plans(["slow", "keep", "later"])
+            finally:
+                release.set()
+            tab.wait_pending_loads()
+        self.assertEqual(calls, ["slow", "keep"])
+        tab.refresh()
+        tab.wait_pending_loads()
+        self.assertEqual([row.key for row in tab.rows], ["slow", "keep", "later", ""])
+
+    def test_preview_exception_without_message_disables_sharing(self):
+        tab = self._priority_tab("broken")
+        (registry.COMBAT_DIR / "broken" / "meta.py").write_text("raise AssertionError()\n", encoding="utf-8")
+        registry.select_plans(["broken"])
+        tab.refresh()
+        tab.wait_pending_loads()
+        self.assertIn("AssertionError", tab.error.text())
+        self.assertFalse(tab.share.isEnabled())
+        self.assertTrue(all(slot.slot_kind == "error" for slot in tab.rows[0].avatars.slots))
+
+    def test_combat_tab_caches_unchanged_plans_and_validates_in_background(self):
+        import threading
+
+        app = QApplication.instance() or QApplication(["test", "-platform", "offscreen"])
+        directory = self.folder.parent / "combat_cache"
+        self.enterContext(patch.object(registry, "COMBAT_DIR", directory))
+        first = directory / "first"
+        first.mkdir(parents=True)
+        (first / "meta.py").write_text(
+            dedent("""\
+            from src.char.starborn import Starborn
+            from src.combat import DefaultScheduler
+            META = {"name": "一队", "scheduler": DefaultScheduler, "chars": (Starborn, None, None)}
+        """),
+            encoding="utf-8",
+        )
+        second = directory / "second"
+        second.mkdir()
+        (second / "meta.py").write_text(
+            dedent("""\
+            from src.char.abby import Abby
+            from src.combat import DefaultScheduler
+            META = {"name": "二队", "scheduler": DefaultScheduler, "chars": (Abby, None, None)}
+        """),
+            encoding="utf-8",
+        )
+        registry.select_plans([first.name, second.name])
+        main_thread = threading.current_thread()
+        calls: list[tuple[str, threading.Thread]] = []
+        original_load = registry.load_plan_preview
+
+        def spy_load(key: str):
+            calls.append((key, threading.current_thread()))
+            return original_load(key)
+
+        self.enterContext(patch.object(registry, "load_plan_preview", side_effect=spy_load))
+        manager = TeamManager(self.store, builtin_dir=ROOT / "assets" / "char_portraits")
+        tab = CombatTab(manager)
+        self.addCleanup(app.sendPostedEvents, tab, QEvent.Type.DeferredDelete)
+        self.addCleanup(tab.deleteLater)
+        self.addCleanup(tab.close)
+        tab.show()
+        # Static preview is ready immediately on the first frame without waiting for background validation.
+        self.assertEqual([slot.char_name for slot in tab.rows[0].avatars.slots], ["Starborn", None, None])
+        self.assertEqual([slot.char_name for slot in tab.rows[1].avatars.slots], ["Abby", None, None])
+        tab.wait_pending_loads()
+        self.assertEqual(len(calls), 2)
+        self.assertTrue(all(thread is not main_thread for _, thread in calls))
+
+        # Switching tabs away and back, or reordering, hits cache with zero extra meta executions.
+        tab.hide()
+        tab.show()
+        tab.wait_pending_loads()
+        assert tab.rows[1].up_button is not None
+        tab.rows[1].up_button.click()
+        tab.wait_pending_loads()
+        self.assertEqual(registry.selected_plans(), (second.name, first.name))
+        self.assertEqual(len(calls), 2)
+
+        # Modifying a plan invalidates its fingerprint cache and surfaces the new error.
+        (second / "meta.py").write_text('raise ValueError("broken later")\n', encoding="utf-8")
+        tab.hide()
+        tab.show()
+        tab.wait_pending_loads()
+        self.assertEqual(len(calls), 3)
+        self.assertIn("broken later", tab.error.text())
+
+        # Force refresh re-validates all listed plans.
+        tab.refresh(force=True)
+        tab.wait_pending_loads()
+        self.assertEqual(len(calls), 5)
 
     def test_tab_capture_edit_save_locale_restart_and_scrollable_delete(self):
         self.assertIn(["src.gui.character_tab", "CharacterTab"], config["custom_tabs"])

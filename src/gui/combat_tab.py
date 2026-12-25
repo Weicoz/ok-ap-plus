@@ -50,6 +50,19 @@ class CombatTab(CustomTab):
             Label(self.tr("查看所选方案和入战时会执行其 meta.py，请只选择可信方案。"), "secondary", word_wrap=True)
         )
         self.addLayout(settings)
+        self.plan_info = Card()
+        details = QVBoxLayout(self.plan_info)
+        details.setContentsMargins(14, 12, 18, 12)
+        details.setSpacing(4)
+        self.plan_name = Label(role="strong", word_wrap=True)
+        self.plan_source = Label(role="secondary", word_wrap=True)
+        self.plan_description = Label(word_wrap=True)
+        for label in (self.plan_name, self.plan_source, self.plan_description):
+            label.setTextFormat(Qt.TextFormat.PlainText)
+            label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+            details.addWidget(label)
+        self.plan_info.hide()
+        self.add_widget(self.plan_info)
         self.error = Label(word_wrap=True)
         self.error.setTextFormat(Qt.TextFormat.PlainText)
         self.error.hide()
@@ -91,6 +104,7 @@ class CombatTab(CustomTab):
             self._error(self.tr("无法打开方案目录。"))
 
     def refresh(self):
+        self.plan_info.hide()
         self._clear_characters()
         self.error.hide()
         self.active_key = None
@@ -123,13 +137,14 @@ class CombatTab(CustomTab):
             self._error(self.tr("切换战斗方案失败。{error}").format(error=exc))
 
     def _show_plan(self, key, *, save):
-        with registry.load_plan(key) as meta:
-            _, required = registry.validate_meta(meta, self.manager.factory)
+        with registry.load_plan_preview(key) as (meta, manifest):
+            validated, required = registry.validate_meta(meta, self.manager.factory)
         if save:
             registry.select_plan(key)
             self.active_key = key
             self.share.setEnabled(bool(key))
         self.error.hide()
+        self._show_plan_info(key, validated, manifest)
         self._clear_characters()
         if not required:
             self.characters.addWidget(Label(self.tr("此方案不限角色。"), "secondary"))
@@ -145,6 +160,22 @@ class CombatTab(CustomTab):
         for name in required:
             self._add_character(name, portraits[name])
         self.warning.setVisible(any(not portraits[name] for name in required))
+
+    def _show_plan_info(self, key: str, meta: registry.ValidatedCombatMeta, manifest: dict[str, object] | None):
+        name = meta.get("name") or self.selector.currentText()
+        self.plan_name.setText(name if key else self.tr(name))
+        source = [self.tr("创意工坊")] if manifest is not None else ([key] if key else [])
+        extra = manifest if manifest is not None else meta
+        version = extra.get("version")
+        if isinstance(version, str) and version.strip():
+            source.append(f"{self.tr('版本')} {version.strip()}")
+        self.plan_source.setText(" · ".join(source))
+        self.plan_source.setVisible(bool(source))
+        description = extra.get("description") or meta.get("description")
+        description = description.strip() if isinstance(description, str) else ""
+        self.plan_description.setText(description)
+        self.plan_description.setVisible(bool(description))
+        self.plan_info.show()
 
     def _clear_characters(self):
         self.warning.hide()

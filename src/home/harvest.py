@@ -2,6 +2,7 @@
 
 from ok import TaskDisabledException
 
+from src.core.base_mixin.ui_mixin import UIMixin
 from src.data.feature_list import FeatureList
 from src.data.page import page_home
 from src.home.buildings import BuildingNavigator
@@ -32,6 +33,26 @@ _CLAIM_FEATURES = (
     FeatureList.home_ranch_claim,
 )
 _CLAIM_RESULT_TIMEOUT = 5.0
+_CONFIRM_BUTTON_BOX = (0.565, 0.58, 0.61, 0.65)
+_CONFIRM_RETRY_INTERVAL = 0.5
+
+
+def _plus_particle_cap_overlay_active(task) -> bool:
+    """plus 弹窗补丁接管元素微粒上限弹窗时禁用上游的「确认」回退路径。
+
+    plus 契约要求该警告框只点「取消」并在模板/OCR 任一不满足时保持 Fail-Closed；
+    仅当运行环境未挂接 plus 弹窗处理器（纯上游环境及其单元测试）时才保留上游的
+    「确认」领取路径。
+    """
+    handler = getattr(task, "_handle_element_particle_cap_overlay", None)
+    if handler is None:
+        return False
+    if getattr(handler, "_plus_transient_overlay_wrapped", False):
+        return True
+    return (
+        getattr(type(task), "_handle_element_particle_cap_overlay", None)
+        is not UIMixin._handle_element_particle_cap_overlay
+    )
 
 
 def claim_home(task):
@@ -39,15 +60,21 @@ def claim_home(task):
     frame = task.next_frame()
     if not find_levelup_popup(task, frame):
         # 先核实建筑列表已退出，再按日常任务的节奏进入家园。
-        if frame is not None and task.find_one(FeatureList.home_building_check, frame=frame):
-            BuildingNavigator(task).leave_list()
+        nav = BuildingNavigator(task)
+        if nav.queue_visible(frame):
+            nav.close()
+            nav.leave_list()
+        elif nav.list_visible(frame):
+            nav.leave_list()
         # Keep harvest navigation at the daily task's pace even for fast order scans.
         if not task.ui_goto(page_home, interval=1.5):
             raise TaskDisabledException()
 
     completed = set()
     pending = None
+    pending_confirmed = False
     retry_at = 0.0
+    confirm_at = 0.0
     home_since = None
     frames_seen = 0
     missing_frames = 0
@@ -56,6 +83,7 @@ def claim_home(task):
     levelup_clicks = 0
     particle_cap_clicks = 0
     close_clicks = 0
+    plus_cap_overlay = _plus_particle_cap_overlay_active(task)
     try:
         for frame in task.loop(10 + len(_CLAIM_FEATURES) * _CLAIM_RESULT_TIMEOUT):
             frames_seen += 1
@@ -76,13 +104,29 @@ def claim_home(task):
                 if pending is not None:
                     completed.add(pending)
                     pending = None
+                    pending_confirmed = False
                 home_since = None
             elif close := task.find_one(FeatureList.home_claim_cross, frame=frame):
                 close_clicks += 1
                 if pending is not None:
                     completed.add(pending)
                     pending = None
+                    pending_confirmed = False
                 task.click(close)
+            elif not plus_cap_overlay and (
+                confirm := task.find_one(
+                    FeatureList.confirm_button_2,
+                    box=task.box_of_screen(*_CONFIRM_BUTTON_BOX),
+                    frame=frame,
+                )
+            ):
+                # 部分元素微粒达到存储上限时，一键领取会先弹出确认框。
+                # 仅纯上游环境走该路径；plus 弹窗补丁接管后只取消、不点确认。
+                now = task.active_time()
+                if now >= confirm_at:
+                    if task.click(confirm) is not False and pending is not None:
+                        pending_confirmed = True
+                    confirm_at = now + _CONFIRM_RETRY_INTERVAL
             elif task.find_one(FeatureList.home_kibo_manage, frame=frame):
                 now = task.active_time()
                 if home_since is None:
@@ -93,7 +137,13 @@ def claim_home(task):
                         # 个别位置没有可领物品，但徽标仍然存在。保留另一个位置的领取机会。
                         completed.add(pending)
                         pending = None
-                    elif elapsed >= 0.5 and now >= retry_at and (target := task.find_one(pending, frame=frame)):
+                        pending_confirmed = False
+                    elif (
+                        not pending_confirmed
+                        and elapsed >= 0.5
+                        and now >= retry_at
+                        and (target := task.find_one(pending, frame=frame))
+                    ):
                         task.click(target)
                         retry_at = now + 1
                     if pending is not None:
@@ -102,7 +152,9 @@ def claim_home(task):
                     if feature not in completed and (target := task.find_one(feature, frame=frame)):
                         task.click(target)
                         pending = feature
+                        pending_confirmed = False
                         retry_at = now + 1
+                        confirm_at = 0.0
                         home_since = now
                         break
                 else:

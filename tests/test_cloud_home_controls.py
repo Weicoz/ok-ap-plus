@@ -1,14 +1,13 @@
 import unittest
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 import numpy as np
-from ok import WaitFailedException
+from ok import Box, WaitFailedException
 
 from src.data.home_buildings import HomeBuilding
 from src.home.buildings import BuildingNavigator
 from src.home.production import QUANTITY_ROW_Y, ProductionPanel
 from src.home.reading import HomeReadError
-from src.home.scheduler import TerminalRunner
 from src.image.home_buildings import building_scroll_distance
 from src.interaction.cloud_game import CloudInteraction
 
@@ -26,6 +25,26 @@ class CloudBuildingTests(unittest.TestCase):
         self.first = np.full((132, 240, 3), 60, dtype=np.uint8)
         self.last = self.first.copy()
         self.last[10:60, :, :] = 140
+
+    def test_open_rechecks_station_after_raid_notice(self):
+        target = Box(283, 598, 40, 40)
+        fresh = Box(286, 598, 40, 40)
+
+        def frames():
+            for self._now in (0, 6, 12):
+                yield self.first
+            yield self.last
+            yield "opened"
+
+        self.task.loop.return_value = frames()
+        self.nav.list_ready = Mock(side_effect=lambda frame: frame is self.last)
+        self.nav.on_building = Mock(side_effect=lambda frame, _: isinstance(frame, str))
+        self.nav.cards = Mock(return_value={0: fresh})
+        with patch("src.home.buildings.raid_notice_visible", side_effect=lambda frame: frame is self.first):
+            self.nav.open(HomeBuilding.HATCH_STATION, target)
+        self.task.loop.assert_called_once_with(100, raise_if_time_out=False)
+        self.nav.cards.assert_called_once_with(HomeBuilding.HATCH_STATION, self.last)
+        self.task.click_box.assert_called_once_with(fresh, after_sleep=0.6)
 
     def test_ignores_sprite_changes_at_top(self):
         animated = self.first.copy()
@@ -69,18 +88,18 @@ class CloudBuildingTests(unittest.TestCase):
         scene = np.random.default_rng(1).integers(0, 256, (1114, 1920, 3), dtype=np.uint8)
         first, second = scene[:1080], scene[34:]
         self.assertEqual(building_scroll_distance(first, second), 34)
-        runner = TerminalRunner(self.task)
-        runner.nav = Mock(MAX_SCROLLS=2)
-        runner.nav.scroll.return_value = False
-        runner.nav.list_frame.side_effect = [first, second]
+        self.nav.ensure_list = Mock()
+        self.nav.scroll = Mock(return_value=False)
+        self.nav.list_frame = Mock(side_effect=[first, second])
         cards = [Mock(), Mock(), Mock()]
         for box, y in zip(cards, (618, 584, 891), strict=True):
             box.center.return_value = (303, y)
-        runner.nav.cards.side_effect = [{1: cards[0]}, {1: cards[1], 2: cards[2]}]
-        job = Mock()
-        job.recipe.buildings = (HomeBuilding.WORKSHOP,)
-        runner._index([job], exhaustive=True)
-        self.assertEqual(runner.locations[HomeBuilding.WORKSHOP], [(0, cards[0]), (1, cards[2])])
+        self.nav.cards = Mock(side_effect=[{1: cards[0]}, {1: cards[1], 2: cards[2]}])
+        with patch.object(self.nav, "MAX_SCROLLS", 2):
+            index = self.nav.index_buildings({HomeBuilding.WORKSHOP}, exhaustive=True)
+        self.assertEqual(index.locations[HomeBuilding.WORKSHOP], [(0, cards[0]), (1, cards[2])])
+        self.assertEqual(index.visible[HomeBuilding.WORKSHOP], 2)
+        self.assertEqual(index.page, 1)
 
     def test_repeated_texture_does_not_merge_locations(self):
         frame = np.zeros((1080, 1920, 3), dtype=np.uint8)

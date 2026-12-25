@@ -1,5 +1,8 @@
-"""Building management controls. Callers own traversal order and the exit page."""
+"""Building management controls: list scanning, pagination, and panel open/close primitives."""
 
+from collections import Counter, defaultdict
+from collections.abc import Callable, Collection, Mapping
+from dataclasses import dataclass
 from typing import Final
 
 from ok import WaitFailedException
@@ -10,12 +13,31 @@ from src.data.feature_list import FeatureList
 from src.data.home_buildings import HomeBuilding
 from src.data.home_orders import CRAFTS_BY_BUILDING
 from src.data.page import page_home
-from src.image.home_buildings import BUILDING_GRID, building_grid_clear, find_building_cards, matches_building_detail
+from src.home.reading import HomeReadError
+from src.image.home_buildings import (
+    BUILDING_GRID,
+    building_grid_clear,
+    building_scroll_distance,
+    find_building_cards,
+    matches_building_detail,
+)
+from src.image.raid_notice import raid_notice_visible
 from src.image.stability import RegionSettle, changed_pixel_ratio, stability_sample
+from src.interaction.cloud_game import CloudInteraction
+
+
+@dataclass(frozen=True, slots=True)
+class BuildingIndex:
+    """Objective result of scanning the building management list."""
+
+    locations: dict[HomeBuilding, list[tuple[int, Box]]]
+    visible: Counter[HomeBuilding]
+    page: int
 
 
 class BuildingNavigator:
     MAX_SCROLLS: Final = 5
+    NOTICE_GRACE_SECONDS: Final = 90
     SCROLL_AFTER_SLEEP: Final = 0.0
     SCROLL_SETTLE_SECONDS: Final = 0.18
     SCROLL_MIN_WAIT: Final = 0.36
@@ -47,9 +69,18 @@ class BuildingNavigator:
     def open(self, building: HomeBuilding, target: Box) -> None:
         """目录位置可能来自之前的遍历。每次都在同一格重新找建筑。"""
         x, y = target.center()
-        for frame in self.task.loop(10, raise_if_time_out=False):
+        deadline = self.task.active_time() + 10
+        for frame in self.task.loop(10 + self.NOTICE_GRACE_SECONDS, raise_if_time_out=False):
             if self.on_building(frame, building):
                 return
+            now = self.task.active_time()
+            if now >= deadline:
+                break
+            # 通知也会遮住 list_ready 用于判断列表是否稳定的左侧纸面。
+            if frame is not None and raid_notice_visible(frame):
+                deadline = now + 10
+                self.task.sleep(0.2)
+                continue
             if self.list_ready(frame):
                 for card in self.cards(building, frame).values():
                     cx, cy = card.center()
@@ -176,3 +207,58 @@ class BuildingNavigator:
         for _ in range(current, target):
             if self.scroll(down=True):
                 raise WaitFailedException("Could not reach indexed building page")
+
+    def index_buildings(
+        self,
+        buildings: Collection[HomeBuilding],
+        *,
+        exhaustive: bool = False,
+        ready: Callable[[Mapping[HomeBuilding, list[tuple[int, Box]]]], bool] | None = None,
+    ) -> BuildingIndex:
+        """Scan building management pages for target cards, deduplicating overlapping cloud views."""
+        targets = set(buildings)
+        locations: dict[HomeBuilding, list[tuple[int, Box]]] = {}
+        visible: Counter[HomeBuilding] = Counter()
+        if not targets:
+            return BuildingIndex(locations, visible, 0)
+        self.ensure_list()
+        cloud = isinstance(getattr(getattr(self.task, "executor", None), "interaction", None), CloudInteraction)
+        previous = None
+        seen: defaultdict[HomeBuilding, list[tuple[float, float]]] = defaultdict(list)
+        offset = 0
+        current_page = 0
+        for page in range(self.MAX_SCROLLS):
+            if page and self.scroll(down=True):
+                break
+            current_page = page
+            frame = self.list_frame()
+            if cloud:
+                if previous is not None:
+                    distance = building_scroll_distance(previous, frame)
+                    if distance is None:
+                        seen.clear()
+                        offset = 0
+                    else:
+                        offset += distance
+                previous = frame.copy()
+            for building in targets:
+                cards = self.cards(building, frame)
+                visible[building] = max(visible[building], len(cards))
+                for target in cards.values():
+                    if cloud:
+                        x, y = target.center()
+                        y += offset
+                        if any(abs(x - a) < 12 and abs(y - b) < 14 for a, b in seen[building]):
+                            continue
+                        seen[building].append((x, y))
+                    locations.setdefault(building, []).append((page, target))
+            if not exhaustive and (ready(locations) if ready is not None else all(b in locations for b in targets)):
+                break
+        self.task.log_info(f"Terminal building positions: { {b.value: len(v) for b, v in locations.items()} }")
+        return BuildingIndex(locations, visible, current_page)
+
+    def leave_to_home(self) -> None:
+        """Leave Building Management and confirm the game has returned to the home page."""
+        self.leave_list()
+        if self.task.ui_ensure(page_home) is False:
+            raise HomeReadError("Could not leave production")

@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 import os
 from collections.abc import Callable, Iterable
-from contextlib import nullcontext
+from contextlib import contextmanager, nullcontext, suppress
 from inspect import isabstract, signature
 from pathlib import Path
 from tempfile import NamedTemporaryFile
@@ -19,7 +19,7 @@ from src.char.base_char import BaseChar
 from src.combat.base_scheduler import BaseScheduler
 from src.combat.char_factory import CharFactory
 from src.combat.meta import META
-from src.core.local_meta import local_meta, meta_fields, meta_label
+from src.core.local_meta import local_meta, local_package, meta_fields, meta_label
 from src.core.user_data import COMBAT_DIR
 from src.image.team_portraits import SLOT_COUNT
 
@@ -161,3 +161,21 @@ def select_plan(key: str):
 
 def load_plan(key: str):
     return local_meta(_plan_path(key)) if key else nullcontext(META)
+
+
+@contextmanager
+def load_plan_preview(key: str):
+    """Read display metadata from the same snapshot as the selected plan."""
+    if not key:
+        yield META, None
+        return
+    with local_package(_plan_path(key)) as (meta, folder):
+        manifest = None
+        with suppress(OSError, ValueError, RecursionError):
+            with (folder / "manifest.json").open("rb") as stream:
+                data = stream.read(65537)
+            if len(data) <= 65536:
+                record = json.loads(data.decode("utf-8"))
+                if isinstance(record, dict) and record.get("type") == "combat" and record.get("schema_version") == 1:
+                    manifest = record
+        yield meta, manifest

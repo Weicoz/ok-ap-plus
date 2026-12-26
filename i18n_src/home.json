@@ -1075,12 +1075,6 @@
     "ja_JP": "食卓の自動補充",
     "ko_KR": "식탁 자동 보충"
   },
-  "自动进家园，按每日剩余限额批量购买勾选的种子。已在家园时会先退出再进入。": {
-    "zh_TW": "自動進入家園，依每日剩餘限額批次購買勾選的種子。已在家園時會先離開再進入。",
-    "en_US": "Enter your home and buy the remaining daily stock of the selected seeds in one order. If already home, leave and re-enter first.",
-    "ja_JP": "農園に入り、選択した種を本日の残り購入上限までまとめて購入します。すでに農園にいる場合は一度出て入り直します。",
-    "ko_KR": "홈에 들어가 선택한 씨앗을 오늘 남은 한도까지 한꺼번에 구매합니다. 이미 홈에 있다면 나갔다가 다시 들어갑니다."
-  },
   "药剂": {
     "zh_TW": "藥劑",
     "en_US": "Potions",

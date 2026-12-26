@@ -282,7 +282,7 @@ class DailyTaskRunner:
     def _finish_task(self, key, error=None):
         ledger_matches = self._ledger.active_attempt_key == key
         started_at, duration_ms = self._ledger.attempt_timing()
-        if not ledger_matches and key in self._pending_attempts:
+        if key in self._pending_attempts:
             started_at, duration_ms = self._pending_attempts.pop(key)
         if error is not None:
             self.task_status["failed"].append(key)

@@ -46,6 +46,10 @@ def _can_pay(price: str, balance: str) -> bool:
 
 class SeedShop:
     NOTICE_GRACE_SECONDS = 90
+    SHOP_ATTEMPTS = 3
+    # 按键必须实际保持满 WALK_SECONDS；取帧与识别耗时不得吞掉移动时间。
+    WALK_SECONDS = 1.8
+    WALK_FRAME_GRACE = 2.0
 
     def __init__(self, task: BaseGameTask):
         self.task = task
@@ -142,7 +146,7 @@ class SeedShop:
         raise WaitFailedException(self.task.tr("进出家园后未检测到加载画面，已停止移动。"))
 
     def _open_shop(self):
-        for attempt in range(3):
+        for attempt in range(self.SHOP_ATTEMPTS):
             if attempt:
                 self.task.logger.warning(f"自动买种子：未发现小铺交互，重新进入家园，第 {attempt + 1} 次前往小铺")
             if not self._switch_home():
@@ -150,28 +154,42 @@ class SeedShop:
             self._walk_to_shop()
             if self._interact():
                 return
+        self.task.logger.warning(f"自动买种子：{self.SHOP_ATTEMPTS} 次前往小铺均未找到交互图标，停止购买")
         raise WaitFailedException(self.task.tr("未找到栗栗花小铺的交互图标。"))
 
     def _walk_to_shop(self):
         # 限制按住方向键的时间。卡顿时先停步等交互提示，避免跑过头。
+        # 取帧和识别发生在按键前，且耗时随卡顿增长；按键保持时长必须单独按
+        # 实际按下时刻计时，否则会在尚未到达小铺时提前停步。
         with ExitStack() as keys:
-            moving = False
-            for frame in self.task.loop(time_out=1.8, raise_if_time_out=False):
+            walk_started = None
+            for frame in self.task.loop(time_out=self.WALK_SECONDS, raise_if_time_out=False):
                 if frame is None:
                     continue
                 if self.task.is_loading_screen(frame) or self.task.find_one(
                     F.seed_shop_interact, frame=frame, threshold=0.84
                 ):
-                    break
+                    return
                 if not self.task._map_hud(frame):
+                    return
+                for key in ("w", "d"):
+                    if keys.enter_context(hold_key(self.task, key)) is None:
+                        keys.close()
+                        break
+                else:
+                    walk_started = self.task.active_time()
                     break
-                if not moving:
-                    for key in ("w", "d"):
-                        if keys.enter_context(hold_key(self.task, key)) is None:
-                            keys.close()
-                            break
-                    else:
-                        moving = True
+            if walk_started is None:
+                return
+            for frame in self.task.loop(time_out=self.WALK_SECONDS + self.WALK_FRAME_GRACE, raise_if_time_out=False):
+                if frame is not None and (
+                    self.task.is_loading_screen(frame)
+                    or self.task.find_one(F.seed_shop_interact, frame=frame, threshold=0.84)
+                    or not self.task._map_hud(frame)
+                ):
+                    break
+                if self.task.active_time() - walk_started >= self.WALK_SECONDS:
+                    break
 
     def _interact(self) -> bool:
         """停稳后复查第一条交互。只有未按过 F 且仍在主界面时才允许重新寻路。"""

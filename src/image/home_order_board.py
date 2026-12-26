@@ -6,7 +6,27 @@ import cv2
 import numpy as np
 
 from src.data.home_orders import BACKPACK_ITEMS, ORDER_DEMANDS
-from src.image.home_items import detail_area, item_score
+from src.image.home_items import item_score, reference_frame
+
+# Order cards tilt ~2.8 deg CCW and render item icons at ~58px (1080p).
+# A 66x66 patch (58 + 2*4) pairs with item_score's (side - 8) template sizing.
+_ICON_SIZE = 58
+_ICON_MARGIN = 4
+_CARD_TILT_DEGREES = -2.8
+
+
+def _icon_area(frame, x, y):
+    image = reference_frame(frame)
+    half = _ICON_SIZE // 2 + _ICON_MARGIN
+    pad = 4
+    span = half + pad
+    if y < span or x < span or y + span > image.shape[0] or x + span > image.shape[1]:
+        return None
+    region = image[y - span : y + span, x - span : x + span, :3]
+    side = region.shape[0]
+    matrix = cv2.getRotationMatrix2D(((side - 1) / 2, (side - 1) / 2), _CARD_TILT_DEGREES, 1.0)
+    rotated = cv2.warpAffine(region, matrix, (side, side), borderMode=cv2.BORDER_REPLICATE)
+    return rotated[pad : pad + 2 * half, pad : pad + 2 * half]
 
 
 @dataclass(frozen=True, slots=True)
@@ -25,7 +45,9 @@ class Card:
 
     def identify(self, frame, total):
         # Demand disambiguates lookalike products. Never guess from a number alone.
-        area = detail_area(frame, (self.x, self.y + 141, 54))
+        area = _icon_area(frame, self.x, self.y + 141)
+        if area is None:
+            return None
         scores = sorted(
             ((item_score(area, BACKPACK_ITEMS[i].icon), i) for i in ORDER_DEMANDS.get((self.tier, total), ())),
             reverse=True,

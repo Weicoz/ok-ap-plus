@@ -93,4 +93,4 @@ def read_xiaoyu_fan(frame) -> FanReading | None:
     py = cy[pivot] - np.rint(np.cos(rays) * radii).astype(int)
     b, g, r = region[py, px].astype(int).transpose(2, 0, 1)
     pink = (b > 162) & (r > 155) & (np.minimum(b, r) > g + 8)
-    return FanReading(float(angle), np.count_nonzero(pink) >= 7)
+    return FanReading(float(angle), bool(np.count_nonzero(pink) >= 7))

@@ -184,7 +184,10 @@ class WorkshopCoreTest(unittest.TestCase):
     def test_backup_update_rollback_and_selected_uninstall(self):
         row = installer.install(*self.release(1))
         key = row["id"]
-        registry.select_plan(row["directory"])
+        other = COMBAT_DIR / "other"
+        other.mkdir(parents=True)
+        (other / "meta.py").write_text((self.folder / "meta.py").read_text(encoding="utf-8"), encoding="utf-8")
+        registry.select_plans(["other", row["directory"]])
         (row["path"] / "notes.txt").write_bytes(b"my notes")
         (self.folder / "rotation.py").write_text("number = 2", encoding="utf-8")
         with self.assertRaises(ValueError):
@@ -193,15 +196,15 @@ class WorkshopCoreTest(unittest.TestCase):
         self.assertEqual(updated["path"], row["path"])
         self.assertTrue(updated["can_rollback"])
         self.assertEqual(next(store.BACKUPS.glob("*/notes.txt")).read_bytes(), b"my notes")
-        with registry.load_plan(registry.selected_plan()) as meta:
+        with registry.load_plan(registry.selected_plans()[1]) as meta:
             self.assertEqual(meta["read"](), 2)
         restored = installer.rollback(key)
         self.assertEqual(restored["version_id"], 1)
-        with registry.load_plan(registry.selected_plan()) as meta:
+        with registry.load_plan(registry.selected_plans()[1]) as meta:
             self.assertEqual(meta["read"](), 1)
-        self.assertEqual(registry.selected_plan(), row["directory"])
+        self.assertEqual(registry.selected_plans(), ("other", row["directory"]))
         installer.uninstall(key)
-        self.assertEqual(registry.selected_plan(), "")
+        self.assertEqual(registry.selected_plans(), ("other",))
         self.assertFalse(row["path"].exists())
         self.assertEqual(installer.installed(), [])
 
@@ -219,6 +222,29 @@ class WorkshopCoreTest(unittest.TestCase):
         self.assertEqual(installer.rollback(row["id"])["version_id"], 1)
         with self.assertRaises(ValueError):
             installer.install(self.release(3)[0])
+
+    def test_combat_preview_tracks_revocation_and_restoration_without_force_refresh(self):
+        from PySide6.QtCore import QEvent
+        from PySide6.QtWidgets import QApplication
+
+        from src.gui.combat_tab import CombatTab
+
+        row = installer.install(*self.release(1))
+        registry.select_plans([row["directory"]])
+        app = QApplication.instance() or QApplication(["test", "-platform", "offscreen"])
+        tab = CombatTab()
+        self.addCleanup(app.sendPostedEvents, tab, QEvent.Type.DeferredDelete)
+        self.addCleanup(tab.deleteLater)
+        self.addCleanup(tab.close)
+        tab.refresh()
+        tab.wait_pending_loads()
+        self.assertTrue(tab.share.isEnabled())
+        for revoked in (True, False):
+            installer.apply_updates([{"work_id": 5, "version_id": 1, "revoked": revoked}])
+            tab.refresh()
+            tab.wait_pending_loads()
+            self.assertEqual(tab.share.isEnabled(), not revoked)
+            self.assertEqual(tab.error.isHidden(), not revoked)
 
     def test_restoring_a_disabled_work_allows_loading_again(self):
         row = installer.install(*self.release(1))

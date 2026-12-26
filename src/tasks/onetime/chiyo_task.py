@@ -6,12 +6,14 @@ import cv2
 
 from src.combat import Combat
 from src.combat.meta import META
+from src.combat.team_manager import TeamManager
 from src.core.base_game_task import BaseGameTask
 from src.data.feature_list import FeatureList
 from src.data.page import page_main
 from src.icons import Icons
 from src.image import chiyo as ui
 from src.image.combat_hud import battle_visible
+from src.image.team_portraits import SLOT_COUNT
 
 BONUSES = (
     (286, 253),
@@ -86,7 +88,9 @@ class ChiyoTask(BaseGameTask):
                 last = decision[0]
             if now - changed > (
                 90
-                if self.fighting or self.opening or last in ("story", "skip", "record", "begin", "trial_launch")
+                if self.fighting
+                or self.opening
+                or last in ("story", "skip", "record", "begin", "trial_launch", "failed_expedition", "battle_result")
                 else 25
             ):
                 self.log_info(f"Chiyo: stalled after {last}")
@@ -102,8 +106,9 @@ class ChiyoTask(BaseGameTask):
             if label == "done":
                 self.log_info(self.tr("源千代活动奖励已全部领取。"))
                 return
-            if label in ("record", "trial_result"):
-                if label == "record":
+            if label in ("record", "hunt_failed", "trial_result"):
+                # 出征失败会从狩猎失败横幅直接返回主页，没有正常的结局记录页。
+                if label != "trial_result":
                     self.bonuses = self.maxed_bonuses.copy()
                 else:
                     self.trial_attempted = True
@@ -181,6 +186,11 @@ class ChiyoTask(BaseGameTask):
         if ui.hunting_party(view):
             self.fighting = True
             if battle_visible(frame):
+                # 首领转场时试用标签先于头像出现。过早加载会固定为一人队，
+                # 头像恢复后 Combat.update_state 会因人数不符而一直跳过出招。
+                visible, _, count = TeamManager.team_state(frame)
+                if not visible or count != SLOT_COUNT:
+                    return None
                 return "combat", (0, 0)
             if ui.starting_beacon(view):
                 return "approach", (0, 0)
@@ -197,6 +207,9 @@ class ChiyoTask(BaseGameTask):
             return self._lobby(frame, view)
         if move := ui.encounter(view):
             return move
+        # 结局解锁后的益友、试炼引导各有独立的提示框和高亮卷轴，可以从这里接续。
+        if point := ui.friends_guide(view) or ui.trial_guide(view):
+            return "tutorial", point
         # 活动列表切换时也会出现黑幕和高亮圆环。确认进入盛典后才处理新手引导。
         # 方向选择页/方向详情面板的白底与角色立绘会误命中新手引导的配色条件，先排除这两种画面。
         if (
@@ -249,12 +262,15 @@ class ChiyoTask(BaseGameTask):
                 if not move:
                     return None
             elif move[0] == "stats":
-                if self.star_pending:
-                    self.star_sessions += 1
-                self.star_pending = False
+                if self.star_pending is not None:
+                    self.training_sessions += 1
+                    if self.star_pending:
+                        self.star_sessions += 1
+                    self.star_pending = None
                 self.examined.clear()
             elif move[0] == "summary":
                 self.bond_boost = False
+                self.star_pending = None
                 self.examined.clear()
             if move[0] in ("training", "train"):
                 funds = self._numbers(frame, (350, 6, 461, 30))
@@ -262,7 +278,11 @@ class ChiyoTask(BaseGameTask):
                     return None
                 # 料理和机缘的加价可以叠加，低于修行预留额先卖艺。
                 if funds[0] < 1700:
+                    self.star_pending = None
+                    self.examined.clear()
                     return ("perform", (718, 260)) if move[0] == "training" else ("close_training", (779, 19))
+                if move[0] == "train":
+                    self.star_pending = ui.starborn_support(view)
             if move[0] == "deploy":
                 if not self._stable("deploy", 1.3):
                     return None
@@ -282,10 +302,10 @@ class ChiyoTask(BaseGameTask):
         if current is None:
             return None
         target = self.focus
-        with_star = ui.starborn_support(view)
         # 心眼只需在选择结局前达到 S（800）。其他结局达成后，用返技路线冲分时才跨项追求总收益。
         if self.focus != 0 and self.book and all(self.book[:4]):
-            if self.star_sessions < 10 and not self.bond_boost:
+            with_star = ui.starborn_support(view)
+            if self.star_sessions < 10 and self.training_sessions < 12 and not self.bond_boost:
                 if with_star:
                     target = current
                 else:
@@ -295,23 +315,31 @@ class ChiyoTask(BaseGameTask):
                 target = self._best_training(frame, view, current, with_star)
         if target != current:
             return "select", (ui.TRAINING_X[target], 383)
-        self.star_pending = with_star
         return "train", (ui.TRAINING_X[current], 364)
 
     def _best_training(self, frame, view, current, with_star):
-        # 只在主项协助较弱时比较其他项目。情谊护符有效的当天优先同时培养更多益友。
-        team = ui.assistants(view)
-        boosted = ui.bond_training(view, current)
+        # 比较每个项目的实际增量。情谊护符有效的当天优先同时培养更多益友。
         if current not in self.examined:
-            rates = self._numbers(frame, (687, 84, 774, 123))
-            rate = next((r for r in rates if 40 <= r <= 3500), 100 + team * 18 + 75 * boosted)
-            # 满级器材每次基础属性总和 32，未升级项目为 16。
-            base = 32 if current == self.focus else 16
-            growth = (base + team * 2) * rate / 100
+            team = ui.assistants(view)
+            # 预览中同时有等级分数和四项白底增量，只计完整的加号数字。
+            gains = [
+                int(match[1])
+                for box in self._read(frame, (656, 132, 777, 226))
+                if (match := re.fullmatch(r"[+＋]\s*([1-9]\d{0,2})", box.name.strip()))
+            ]
+            if len(gains) == 4:
+                growth = sum(gains)
+            else:
+                boosted = ui.bond_training(view, current)
+                rates = self._numbers(frame, (687, 84, 774, 123))
+                rate = next((r for r in rates if 40 <= r <= 3500), 100 + team * 18 + 75 * boosted)
+                # 加成倍率已包含协助效果，按满级主项和未升级副项的基础属性总和估算。
+                base = 32 if current == self.focus else 16
+                growth = base * rate / 100
+                if current == self.focus and (rate >= 265 or (boosted and team >= 2)) and not self.bond_boost:
+                    return current
             extra = 34 if self.bond_boost else 5
             self.examined[current] = growth + team * extra + (12 if with_star else 0)
-            if current == self.focus and (rate >= 265 or (boosted and team >= 2)) and not self.bond_boost:
-                return current
         for i in (self.focus, 0, 2, 1, 3):
             if i not in self.examined:
                 return i
@@ -324,7 +352,9 @@ class ChiyoTask(BaseGameTask):
         self.hunts_done = False
         self.bond_boost = False
         self.star_sessions = 0
-        self.star_pending = False
+        self.training_sessions = 0
+        # None 表示没有待结算的修行，False 表示此次修行没有星临者协助。
+        self.star_pending = None
         self.examined = {}
         self.book = None
         self.book_count = None
@@ -386,11 +416,7 @@ class ChiyoTask(BaseGameTask):
             )
             # 距离 SS 尚有差距时，也可用结局分加实战分提前拿到试炼奖励。
             if tab == 1 and not self.checked[1] and ui.mission_claimed(view, 2):
-                target = self._read(frame, (331, 98, 419, 120))
-                progress = self._numbers(frame, (331, 155, 422, 178))
-                self.trial_ready = any(re.search(r"0\s*[/／]\s*1\b", b.name) for b in target) and (
-                    ui.mission_claimed(view, 1) or bool(progress and progress[0] >= 14000)
-                )
+                self.trial_ready = self._can_attempt_trial(frame, view)
             if 0 not in self.checked or 1 not in self.checked:
                 return "missions_tab", ((455 if tab == 0 else 345), 25)
             return "close_missions", (779, 19)
@@ -511,6 +537,20 @@ class ChiyoTask(BaseGameTask):
         if self.stage == "hub":
             self.stage = None
         return None if self.pending_reward else self._navigate(frame, view)
+
+    def _can_attempt_trial(self, frame, view) -> bool:
+        # 试炼档位显示 0/1。两档都未完成时，已领的出征积分会排在第三行及之后。
+        pending = re.compile(r"\s*0\s*[/／]\s*1\s*")
+        if not any(pending.fullmatch(box.name) for box in self._read(frame, (331, 98, 419, 120))):
+            return False
+        if ui.mission_claimed(view, 1):
+            return True
+        for box in self._read(frame, (331, 155, 422, 178)):
+            if pending.fullmatch(box.name):
+                return True
+            if (score := re.match(r"\s*(\d+)", box.name)) and int(score[1]) >= 14000:
+                return True
+        return False
 
     def _center(self, box):
         x, y = box.center()

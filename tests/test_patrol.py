@@ -124,7 +124,9 @@ class PatrolTest(unittest.TestCase):
 
     def test_manual_capture_uses_fresh_frames_and_matches_the_selected_map(self):
         frame = np.zeros((1080, 1920, 3), np.uint8)
-        frame[298:782, 548:1372] = cv2.imread(str(FIXTURES / "map/village.webp"))
+        crop = cv2.imread(str(FIXTURES / "map/village.webp"))
+        assert crop is not None
+        frame[298:782, 548:1372] = crop
         task = object.__new__(SuperQueueTask)
         with (
             patch.object(SuperQueueTask, "executor", Mock()),
@@ -251,7 +253,9 @@ class PatrolTest(unittest.TestCase):
     def test_actual_hud_terrain_and_badge_feed_the_same_discovery(self):
         plan = self.store.create("Forest", 100000, 1000003)
         frame = np.zeros((1080, 1920, 3), np.uint8)
-        frame[35:211, 56:233] = cv2.imread(str(FIXTURES / "map/forest_node_minimap.png"))
+        mini = cv2.imread(str(FIXTURES / "map/forest_node_minimap.png"))
+        assert mini is not None
+        frame[35:211, 56:233] = mini
         badge = hunt_view(cv2.imread(str(FIXTURES / "kibo/shiny_field.jpg")))[268:325, 315:377]
         frame[56:122, 149:215] = cv2.resize(badge, (66, 66))
         task = Mock(tr=str)

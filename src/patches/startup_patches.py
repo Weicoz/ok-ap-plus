@@ -17,6 +17,7 @@ def install_startup_patches():
     from src.patches.null_stream_logging_patch import install_null_stream_logging_patch
     from src.patches.ocr_text_fix_patch import install_ocr_text_fix_patch
     from src.patches.overlay_blur_persist_patch import install_overlay_blur_persist_patch
+    from src.patches.paused_frame_access_patch import install_paused_frame_access_patch
     from src.patches.screenshot_sidecar_patch import install_screenshot_sidecar_patch
     from src.patches.start_controller_connected_patch import install_start_controller_connected_patch
     from src.patches.start_login_page_patch import install_start_login_page_patch
@@ -33,6 +34,7 @@ def install_startup_patches():
     install_null_stream_logging_patch()
     install_ocr_text_fix_patch()
     install_overlay_blur_persist_patch()
+    install_paused_frame_access_patch()
     install_screenshot_sidecar_patch()
     install_start_login_page_patch()
     install_task_config_lock_patch()

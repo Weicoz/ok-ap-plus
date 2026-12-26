@@ -17,7 +17,6 @@ from src.data.lang import SUPPORTED_LOCALES, get_lang_accessor
 from src.data.page import Page, page_home, page_home_restaurant, page_main
 from src.home.buildings import BuildingNavigator
 from src.home.production import (
-    BatchUnconfirmed,
     InsufficientMaterials,
     ProductionPanel,
     RecipeNotFoundError,
@@ -422,7 +421,7 @@ class TestDiningAutoCook(unittest.TestCase):
         nav = Mock()
         panel = Mock()
         panel.has_red_ingredient_count.return_value = False
-        started = StartedBatch(slot=1, quantity=42, started=10.0)
+        started = StartedBatch(quantity=42, inputs=())
         panel.start_batch.return_value = started
         task._open_available_cooking_panel = Mock(return_value=(panel, "detail", 3))
         task._select_bobo_recipe = Mock(return_value="recipe_frame")
@@ -435,8 +434,8 @@ class TestDiningAutoCook(unittest.TestCase):
 
         self.assertEqual(quantity, 42)
         nav.ensure_list.assert_called_once_with()
-        panel.start_batch.assert_called_once_with(dining._BOBO_RECIPE, 42, expected_free=3)
-        task._wait_batch_complete.assert_called_once_with(panel, started, dining._BOBO_RECIPE)
+        panel.start_batch.assert_called_once_with(dining._BOBO_RECIPE, 42, expected_free=3, inputs=())
+        task._wait_batch_complete.assert_called_once_with(panel, started, dining._BOBO_RECIPE, 1)
         nav.close.assert_called_once_with()
         task._collect_from_building_list.assert_called_once_with(nav)
         nav.leave_list.assert_called_once_with()
@@ -493,7 +492,7 @@ class TestDiningAutoCook(unittest.TestCase):
         nav = Mock()
         panel = Mock()
         panel.has_red_ingredient_count.return_value = False
-        panel.start_batch.side_effect = BatchUnconfirmed("slot 1 unconfirmed")
+        panel.start_batch.return_value = StartedBatch(quantity=0, inputs=())
         task._open_available_cooking_panel = Mock(return_value=(panel, "detail", 4))
         task._select_bobo_recipe = Mock(return_value="recipe_frame")
         task._read_max_quantity = Mock(return_value=10)
@@ -531,7 +530,7 @@ class TestDiningAutoCook(unittest.TestCase):
         nav = Mock()
         panel = Mock()
         panel.has_red_ingredient_count.return_value = False
-        panel.start_batch.return_value = StartedBatch(slot=0, quantity=5, started=1.0)
+        panel.start_batch.return_value = StartedBatch(quantity=5, inputs=())
         task._open_available_cooking_panel = Mock(return_value=(panel, "detail", 4))
         task._select_bobo_recipe = Mock(return_value="recipe_frame")
         task._read_max_quantity = Mock(return_value=5)
@@ -691,9 +690,9 @@ class TestDiningAutoCook(unittest.TestCase):
         task._slot_quantity = Mock(return_value=42)
         task.find_one = Mock(side_effect=[None, Box(420, 620, 30, 30)])
         task.loop = Mock(return_value=["frame1", "frame2"])
-        started = StartedBatch(slot=1, quantity=42, started=0.0)
+        started = StartedBatch(quantity=42, inputs=())
 
-        self.assertTrue(task._wait_batch_complete(panel, started, dining._BOBO_RECIPE))
+        self.assertTrue(task._wait_batch_complete(panel, started, dining._BOBO_RECIPE, 1))
         task._slot_quantity.assert_called_once_with(panel, "frame2", 1)
         self.assertEqual(dining._BOBO_RECIPE.seconds, 10)
         task.loop.assert_called_once_with(42 * 10 + dining._QUEUE_WAIT_BUFFER_SECONDS, raise_if_time_out=False)
@@ -705,9 +704,9 @@ class TestDiningAutoCook(unittest.TestCase):
         task._slot_quantity = Mock(return_value=None)
         task.find_one = Mock(return_value=Box(420, 620, 30, 30))
         task.loop = Mock(return_value=["frame1"])
-        started = StartedBatch(slot=0, quantity=5, started=0.0)
+        started = StartedBatch(quantity=5, inputs=())
 
-        self.assertFalse(task._wait_batch_complete(panel, started, dining._BOBO_RECIPE))
+        self.assertFalse(task._wait_batch_complete(panel, started, dining._BOBO_RECIPE, 0))
 
     def test_collect_from_building_list_dismisses_harvest_and_levelup_popups(self):
         task = self.task

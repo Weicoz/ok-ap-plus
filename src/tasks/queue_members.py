@@ -23,20 +23,6 @@ _PANEL_EXIT = ButtonThresholds.for_dark_button(
 )
 
 
-def _panel_close_button(task, frame):
-    """收获、选料和确认框共用白色关闭叉。灰度相关性也会命中被遮罩压暗的下层按钮。"""
-    crosses = task.find_feature(
-        FeatureList.home_claim_cross,
-        box=task.box_of_screen(0.66, 0.008, 0.997, 0.44),
-        frame=frame,
-        use_gray_scale=True,
-        threshold=0.78,
-        target_height=1080,
-    )
-    visible = [box for box in crosses if (box.crop_frame(frame)[:, :, :3].min(axis=2) > 175).mean() >= 0.10]
-    return visible[0] if len(visible) == 1 else None
-
-
 def _panel_exit_button(task, frame):
     """结算、教程等没有关闭叉的界面，只接受唯一且带按钮底色的完整返回或关闭文本。"""
     matches = task.lang.navigation.matchers_for_all_locales("panel_exit")
@@ -85,6 +71,8 @@ def _queue_config(task, scope, options=None):
 
 def task_settings(task, options, account):
     """Determine the login mode before selecting anyone's overrides."""
+    if migrate := getattr(type(task), "migrate_queue_options", None):
+        options = migrate(options)
     if not options.keys() <= task.default_config.keys():
         raise InvalidMember(task.tr("任务参数已变化，请重新配置。"))
     for key, value in options.items():
@@ -176,7 +164,7 @@ class MemberSession:
             return lambda: task.click(0.5, 0.93)
         elif find_levelup_popup(task, frame) or task.find_one(FeatureList.big_month_card_levelup_popup, frame=frame):
             return lambda: task.click(task.safe_box)
-        elif close := _panel_close_button(task, frame):
+        elif close := task.find_panel_close_button(frame):
             return lambda: task.click(close)
         elif (
             panel_close_visible(frame)

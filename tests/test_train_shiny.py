@@ -204,6 +204,26 @@ class TestCropTraining(unittest.TestCase):
 
 
 class TestVerifierComparison(unittest.TestCase):
+    def test_linear_svm_separates_and_validates_inputs(self):
+        from tools.train_shiny_verifier import linear_svm
+
+        rng = np.random.default_rng(7)
+        pos = rng.normal(loc=2.0, scale=0.4, size=(24, 16)).astype(np.float32)
+        neg = rng.normal(loc=-2.0, scale=0.4, size=(24, 16)).astype(np.float32)
+        matrix = np.vstack((pos, neg))
+        labels = np.array([1] * len(pos) + [-1] * len(neg), dtype=np.int32)
+        weights, bias = linear_svm(matrix, labels)
+        self.assertEqual(weights.dtype, np.float32)
+        self.assertEqual(weights.shape, (16,))
+        self.assertIsInstance(bias, float)
+        preds = np.where(matrix @ weights + bias > 0, 1, -1)
+        np.testing.assert_array_equal(preds, labels)
+        weights_again, bias_again = linear_svm(matrix, labels)
+        np.testing.assert_array_equal(weights, weights_again)
+        self.assertEqual(bias, bias_again)
+        with self.assertRaises(ValueError):
+            linear_svm(pos, np.ones(len(pos), dtype=np.int32))
+
     def test_experiment_exports_do_not_learn_from_validation_or_test(self):
         from tools.train_shiny_verifier import fit
 

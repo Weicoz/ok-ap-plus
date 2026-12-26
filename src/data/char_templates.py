@@ -1,4 +1,4 @@
-"""本机头像 PNG 和 UUID → 稳定 Char 名索引。"""
+"""内置透明头像和本机头像 PNG 各自使用独立的稳定 Char 名索引。"""
 
 from __future__ import annotations
 
@@ -15,20 +15,67 @@ import numpy as np
 
 from src.char import normalize_binding_name
 from src.core.user_data import CHAR_DIR, LEGACY_CHAR_DIR
-from src.image.team_portraits import PORTRAIT_SIZE
+from src.image.team_portraits import PORTRAIT_SIZE, builtin_portrait, builtin_portrait_crop
 
 BUILTIN_CHAR_PORTRAITS_DIR = Path("assets/char_portraits")
 
 
-def _decode_portrait(path: Path) -> np.ndarray | None:
+def _decode_portrait(path: Path, *, builtin: bool = False) -> np.ndarray | None:
     try:
         encoded = np.frombuffer(path.read_bytes(), np.uint8)
-        image = cv2.imdecode(encoded, cv2.IMREAD_COLOR) if encoded.size else None
+        mode = cv2.IMREAD_UNCHANGED if builtin else cv2.IMREAD_COLOR
+        image = cv2.imdecode(encoded, mode) if encoded.size else None
     except (FileNotFoundError, cv2.error):
         return None
-    if image is not None and image.shape[:2] != (PORTRAIT_SIZE, PORTRAIT_SIZE):
+    if image is None:
+        return None
+    if builtin:
+        return builtin_portrait(image)
+    if image.shape[:2] != (PORTRAIT_SIZE, PORTRAIT_SIZE):
         image = cv2.resize(image, (PORTRAIT_SIZE, PORTRAIT_SIZE), interpolation=cv2.INTER_AREA)
     return image
+
+
+def load_builtin_char_portrait_index(directory: Path = BUILTIN_CHAR_PORTRAITS_DIR) -> dict[str, Path]:
+    """仅解析内置头像索引，返回每个角色首个默认透明头像的文件路径。"""
+    index_path = directory / "index.json"
+    try:
+        data = json.loads(index_path.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return {}
+    if not isinstance(data, dict):
+        return {}
+    result: dict[str, Path] = {}
+    for filename, name in data.items():
+        if not isinstance(filename, str) or not isinstance(name, str) or not name:
+            continue
+        canonical = normalize_binding_name(name)
+        if canonical not in result:
+            result[canonical] = directory / filename
+    return result
+
+
+def load_builtin_char_portrait(path: Path) -> np.ndarray | None:
+    """按需解码单个内置角色高清透明面部头像。"""
+    try:
+        encoded = np.frombuffer(path.read_bytes(), np.uint8)
+        image = cv2.imdecode(encoded, cv2.IMREAD_UNCHANGED) if encoded.size else None
+    except (FileNotFoundError, OSError, cv2.error):
+        return None
+    if image is None:
+        return None
+    crop = builtin_portrait_crop(image)
+    return crop if crop is not None else image
+
+
+def load_builtin_char_portraits(directory: Path = BUILTIN_CHAR_PORTRAITS_DIR) -> dict[str, np.ndarray]:
+    """加载内置角色高清透明面部头像，每个角色取索引中的首个默认头像。"""
+    result: dict[str, np.ndarray] = {}
+    for canonical, path in load_builtin_char_portrait_index(directory).items():
+        image = load_builtin_char_portrait(path)
+        if image is not None:
+            result[canonical] = image
+    return result
 
 
 def load_builtin_char_templates(directory: Path = BUILTIN_CHAR_PORTRAITS_DIR) -> tuple[CharTemplate, ...]:
@@ -44,7 +91,7 @@ def load_builtin_char_templates(directory: Path = BUILTIN_CHAR_PORTRAITS_DIR) ->
     for filename, name in data.items():
         if not isinstance(filename, str) or not isinstance(name, str) or not name:
             continue
-        image = _decode_portrait(directory / filename)
+        image = _decode_portrait(directory / filename, builtin=True)
         if image is None:
             continue
         result.append(CharTemplate("", normalize_binding_name(name), image))

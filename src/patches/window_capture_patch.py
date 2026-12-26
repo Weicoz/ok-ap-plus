@@ -1,6 +1,7 @@
 """ok-script 3.0.27 的窗口捕获兼容处理。升级框架时复核能力检查和取帧入口。"""
 
 import ctypes
+import time
 from collections.abc import Callable
 from contextlib import ExitStack, suppress
 from ctypes import wintypes
@@ -16,6 +17,10 @@ from ok.util import window
 from src.patches.capture_timestamp_patch import install_capture_timestamp_patch
 
 logger = Logger.get_logger(__name__)
+
+WGC_REFRESH_MAX_ATTEMPTS = 2
+WGC_REFRESH_WINDOW_SEC = 10.0
+WGC_REFRESH_MIN_INTERVAL_SEC = 1.5
 
 _print_window = ctypes.WinDLL("user32", use_last_error=True).PrintWindow
 _print_window.argtypes = (wintypes.HWND, wintypes.HDC, wintypes.UINT)
@@ -88,6 +93,83 @@ def reset_restored_wgc(hwnd):
         if method.get_capture_hwnd() == hwnd:
             with suppress(CaptureBusyException):
                 method.start_or_stop()
+
+
+def _prune_refresh_attempts(times: list[float], now: float, window_sec: float) -> list[float]:
+    return [stamp for stamp in times if now - stamp < window_sec]
+
+
+def _refresh_attempt_allowed(
+    times: list[float],
+    now: float,
+    *,
+    max_attempts: int,
+    window_sec: float,
+    min_interval_sec: float,
+) -> tuple[bool, list[float]]:
+    recent = _prune_refresh_attempts(times, now, window_sec)
+    if len(recent) >= max(0, int(max_attempts)):
+        return False, recent
+    if recent and now - recent[-1] < min_interval_sec:
+        return False, recent
+    return True, recent
+
+
+def refresh_capture_session(
+    hwnd=None,
+    *,
+    method=None,
+    clock=None,
+    max_attempts: int = WGC_REFRESH_MAX_ATTEMPTS,
+    window_sec: float = WGC_REFRESH_WINDOW_SEC,
+    min_interval_sec: float = WGC_REFRESH_MIN_INTERVAL_SEC,
+) -> bool:
+    """持续无新帧时对当前 WGC 会话做有界检活与重建（限频、限窗、不阻塞）。"""
+    from ok import og
+    from ok.device.capture_methods.windows_graphics import WindowsGraphicsCaptureMethod
+    from ok.task.exceptions import CaptureBusyException
+
+    if method is None:
+        method = getattr(getattr(og, "device_manager", None), "capture_method", None)
+    if not isinstance(method, WindowsGraphicsCaptureMethod):
+        return False
+    capture_hwnd = method.get_capture_hwnd()
+    if not capture_hwnd:
+        return False
+    if hwnd is not None and hwnd != capture_hwnd:
+        return False
+    signature = getattr(method, "capture_target_signature", None)
+    if signature and signature[0] != capture_hwnd:
+        # 目标已切换时由上游 start_or_stop 重绑，不能在这里关闭其他窗口的会话。
+        return False
+    now = (clock or time.monotonic)()
+    allowed, times = _refresh_attempt_allowed(
+        list(getattr(method, "_fork_wgc_refresh_times", ()) or ()),
+        now,
+        max_attempts=max_attempts,
+        window_sec=window_sec,
+        min_interval_sec=min_interval_sec,
+    )
+    if not allowed:
+        return False
+    lock = getattr(method, "get_frame_lock", None)
+    if lock is not None and not lock.acquire(blocking=False):
+        return False
+    try:
+        times.append(now)
+        method._fork_wgc_refresh_times = times
+        method.close()
+        if method.get_capture_hwnd() != capture_hwnd:
+            return False
+        with suppress(CaptureBusyException):
+            return bool(method.start_or_stop())
+        return False
+    except Exception as exc:
+        logger.warning(f"WGC session refresh failed: {type(exc).__name__}")
+        return False
+    finally:
+        if lock is not None:
+            lock.release()
 
 
 def install_window_capture_patch():

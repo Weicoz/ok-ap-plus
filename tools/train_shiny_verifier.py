@@ -1,6 +1,7 @@
 """Fit a linear classifier on complete badges and nearby colour lookalikes."""
 
 import argparse
+import math
 from itertools import product
 from pathlib import Path
 
@@ -44,20 +45,79 @@ def training_set(data):
     return samples, labels, views
 
 
-def linear_svm(matrix, labels):
-    if not np.any(labels == 1) or not np.any(labels == -1):
+def _project_box_eq(values: np.ndarray, labels: np.ndarray, c: float) -> np.ndarray:
+    """Project onto {alpha in [0, c]^n : labels @ alpha == 0} via exact 1D bisection."""
+    pos = labels > 0
+    neg = ~pos
+    pos_vals = values[pos]
+    neg_vals = values[neg]
+    lo = float(min(np.min(pos_vals - c), np.min(-neg_vals)))
+    hi = float(max(np.max(pos_vals), np.max(c - neg_vals)))
+    for _ in range(60):
+        mid = 0.5 * (lo + hi)
+        if np.clip(pos_vals - mid, 0.0, c).sum() - np.clip(neg_vals + mid, 0.0, c).sum() > 0.0:
+            lo = mid
+        else:
+            hi = mid
+    lam = 0.5 * (lo + hi)
+    return np.clip(values - lam * labels, 0.0, c)
+
+
+def linear_svm(matrix: np.ndarray, labels: np.ndarray) -> tuple[np.ndarray, float]:
+    """Solve the exact linear C-SVC dual QP (C=0.023, unregularized bias) in pure NumPy."""
+    y = np.asarray(labels, dtype=np.float64)
+    if not np.any(y == 1) or not np.any(y == -1):
         raise ValueError("Each verifier needs both positive and negative training examples")
-    svm = cv2.ml.SVM.create()
-    svm.setType(cv2.ml.SVM_C_SVC)
-    svm.setKernel(cv2.ml.SVM_LINEAR)
-    svm.setC(0.023)
-    svm.setTermCriteria((cv2.TERM_CRITERIA_MAX_ITER | cv2.TERM_CRITERIA_EPS, 2000, 1e-4))
-    svm.train(matrix, cv2.ml.ROW_SAMPLE, labels)
-    # OpenCV's raw decision is positive for the first class (-1).
-    weights = -svm.getSupportVectors()[0]
-    bias = float(svm.getDecisionFunction(0)[0])
-    if not np.array_equal(np.where(matrix @ weights + bias > 0, 1, -1), svm.predict(matrix)[1].ravel()):
-        raise ValueError("Exported classifier disagrees with OpenCV")
+    x = np.ascontiguousarray(matrix, dtype=np.float64)
+    n, d = x.shape
+    c = 0.023
+    eps = 1e-4
+    eps_box = 1e-12 * c
+    alpha = np.zeros(n, dtype=np.float64)
+    w = np.zeros(d, dtype=np.float64)
+    g = -np.ones(n, dtype=np.float64)
+    step = 1.0 / max(float(np.mean(np.einsum("ij,ij->i", x, x))), 1e-12)
+    pos = y > 0
+    neg = ~pos
+
+    # Alternating Barzilai-Borwein projected gradient with exact quadratic line search.
+    for it in range(4000):
+        residual = -y * g
+        up = (pos & (alpha < c - eps_box)) | (neg & (alpha > eps_box))
+        low = (neg & (alpha < c - eps_box)) | (pos & (alpha > eps_box))
+        if np.any(up) and np.any(low) and float(residual[up].max()) - float(residual[low].min()) <= eps:
+            break
+        trial = _project_box_eq(alpha - step * g, y, c)
+        diff = trial - alpha
+        wd = x.T @ (y * diff)
+        denom = float(wd @ wd)
+        if denom <= 1e-30:
+            break
+        t = min(1.0, max(0.0, -float(g @ diff) / denom))
+        if t == 0.0:
+            break
+        alpha += t * diff
+        w += t * wd
+        g = y * (x @ w) - 1.0
+        if it % 2 == 0:
+            step = float(diff @ diff) / denom
+        else:
+            dg = y * (x @ wd)
+            dg_norm2 = float(dg @ dg)
+            step = denom / dg_norm2 if dg_norm2 > 1e-30 else float(diff @ diff) / denom
+        step = min(1e10, max(1e-10, step))
+
+    residual = y - x @ w
+    free = (alpha > 1e-7 * c) & (alpha < c * (1.0 - 1e-7))
+    if np.any(free):
+        bias = float(np.mean(residual[free]))
+    else:
+        up = (pos & (alpha < c - eps_box)) | (neg & (alpha > eps_box))
+        low = (neg & (alpha < c - eps_box)) | (pos & (alpha > eps_box))
+        bias = 0.5 * (float(residual[up].max()) + float(residual[low].min())) if np.any(up) and np.any(low) else 0.0
+    weights = w.astype(np.float32)
+    if not np.all(np.isfinite(weights)) or not math.isfinite(bias):
+        raise ValueError("Linear SVM failed to converge to finite parameters")
     return weights, bias
 
 

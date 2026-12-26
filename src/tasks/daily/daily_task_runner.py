@@ -1,27 +1,10 @@
-"""DailyTask 的编排执行器。
-
-移植自 ok-gf2 的 ``src/tasks/DailyTaskRunner.py``，适配 ok-ap 的结构和约定。
-
-核心功能：
-- 任务清单声明、五态统计（成功/失败/中止/跳过/未处理）
-- 失败标记与截图、异常兜底与汇总
-- 按账号分组的轮次执行
-
-与 ok-gf2 的差异：
-- 使用 ok-ap 的 BaseGameTask 基类
-- 适配 ok-ap 的多账户系统（AccountOverrideMixin）
-- 保留 Azur Promilia 特有的游戏流程
-
-沿用的约定：
-- 每个任务项执行前调用 ``ensure_main(recheck_time=2, time_out=90)``
-- ``ensure_main`` 作为任务项时不做开关判定，恒执行
-- 任务函数返回 ``False`` 记为失败并继续后续任务；抛出异常则中断并向外传播
-"""
+"""日常清单、分账号轮次、结果汇总与外层队列的安全交接。"""
 
 from __future__ import annotations
 
 import contextlib
 import sys
+import time
 from collections.abc import Callable, Iterable
 from pathlib import Path
 
@@ -34,6 +17,9 @@ from src.plus.daily_run_log import (
     DailyRunLedger,
     classify_exception_code,
 )
+from src.tasks.account_session import check_terminal_account
+from src.tasks.daily.daily_queue import DailyQueue
+from src.tasks.home_production import ProductionJob, has_production_work
 
 TaskItem = tuple[str, Callable[[], object]]
 # 可选的第三元素：开关谓词。提供时替代默认的 config.get(key) 判断（例如多开关 OR 逻辑）。
@@ -57,7 +43,7 @@ def _new_task_status(task_items: Iterable[TaskItem | TaskItemWithSwitch]) -> dic
 
 
 class DailyTaskRunner:
-    """按任务清单顺序执行日常任务，并汇总每项的成败与跳过情况。"""
+    """每个账号一轮。独立执行时调度制作，作为队列成员时只交接请求。"""
 
     def __init__(
         self,
@@ -72,7 +58,7 @@ class DailyTaskRunner:
         Args:
             task: DailyTask 实例，执行器通过它调用 log_info / info_set / ensure_main / screenshot。
             task_items: 任务清单，元素为 (任务名, 执行函数) 或 (任务名, 执行函数, 开关谓词)。
-            ensure_main_kwargs: 传给 task.ensure_main 的参数，默认沿用 ``recheck_time=2, time_out=90``。
+            ensure_main_kwargs: 传给 task.ensure_main 的参数，默认超时 90 秒。
             publish_info: 是否把五态写入 UI info。默认关闭，开启后会在面板上多出统计信息。
             run_log_path: 结构化执行台账 JSONL 路径；默认走 OKAP_RUNS_LOG 或 logs/okap_daily_runs.jsonl。
         """
@@ -104,6 +90,8 @@ class DailyTaskRunner:
         # 结构化脱敏执行台账（plus 扩展）：只记录，不参与成败判定与异常传播。
         self._ledger = DailyRunLedger(task, log_path=run_log_path)
         self._current_item_key: str | None = None
+        self._pending_attempts: dict[str, tuple[str | None, int | None]] = {}
+        self._queue: DailyQueue | None = None
 
     def _tr(self, message: str) -> str:
         """翻译失败时退回原文，避免编排器把任务拖崩。"""
@@ -217,6 +205,9 @@ class DailyTaskRunner:
 
     def _reset_task_status(self):
         self.task_status = _new_task_status(self.task_items)
+        self._queue = None
+        self._pending_attempts.clear()
+        self.home_issued: set[int] = set()
 
     def _sync_task_status_info(self):
         if not self.publish_info:
@@ -248,8 +239,8 @@ class DailyTaskRunner:
         for idx in range(repeat_times):
             yield idx, repeat_times
 
-    def execute_task(self, key, func, predicate=None):
-        """执行单个任务项，返回 True 表示可以继续，False 表示该项失败。"""
+    def execute_task(self, key, func, predicate=None) -> ProductionJob | bool | None:
+        """只执行普通成员一次。下单后交回制作工作，直到实际结束再写入汇总。"""
         self._current_item_key = key
         if predicate is not None:
             enabled = bool(predicate())
@@ -264,7 +255,7 @@ class DailyTaskRunner:
             with contextlib.suppress(Exception):
                 self._ledger.record_skipped(task_name=key, account=self._current_account_info())
             self._current_item_key = None
-            return True
+            return None
 
         self.current_task_key = key
         self.failure_screenshot_tasks.discard(key)
@@ -274,40 +265,93 @@ class DailyTaskRunner:
         self.task.ensure_main(**self.ensure_main_kwargs)
         result = func()
 
-        if result is False:
-            task_started_at, task_duration_ms = self._ledger.attempt_timing()
+        if isinstance(result, ProductionJob):
+            check_terminal_account(self.task, result.terminal)
+            if ctx := vars(self.task).get("queue_context"):
+                if not self._is_multi_account() and has_production_work(result.terminal.read()):
+                    ctx.queue.request_production(time.time())
+            else:
+                # 制作由 DailyQueue 在真正结束后经 _finish_task 结清，先留存提交时刻的尝试计时。
+                self._pending_attempts[key] = self._ledger.attempt_timing()
+                self.current_task_key = None
+                self.final_summary["current_task"] = ""
+                return result
+        self._finish_task(key, None if result is not False else self._tr("任务返回 False"))
+        return result is not False
+
+    def _finish_task(self, key, error=None):
+        ledger_matches = self._ledger.active_attempt_key == key
+        started_at, duration_ms = self._ledger.attempt_timing()
+        if key in self._pending_attempts:
+            started_at, duration_ms = self._pending_attempts.pop(key)
+        if error is not None:
             self.task_status["failed"].append(key)
-            failure_message = self._tr("任务返回 False")
-            self.set_task_failure(failure_message, task_name=key, error_code="TASK_RETURNED_FALSE")
+            failure_code = "TASK_RETURNED_FALSE" if error == self._tr("任务返回 False") else "TASK_FAILURE"
+            self.set_task_failure(error, task_name=key, error_code=failure_code)
+            if key not in self.failure_screenshot_tasks:
+                self.task.screenshot(f"DailyTask_FailTask_{key}")
+            self.task.log_info(self._tr("任务 {key} 执行失败").format(key=self._tr(key)), notify=True)
             with contextlib.suppress(Exception):
                 self._ledger.record_task_outcome(
                     status="failed",
                     exit_code=EXIT_FAILED,
-                    error_code=self._ledger.attempt_failure_code or "TASK_RETURNED_FALSE",
-                    error_summary=self._ledger.attempt_failure_summary or failure_message,
-                    started_at=task_started_at,
-                    duration_ms=task_duration_ms,
+                    error_code=(self._ledger.attempt_failure_code if ledger_matches else None) or failure_code,
+                    error_summary=(self._ledger.attempt_failure_summary if ledger_matches else None) or error,
+                    started_at=started_at,
+                    duration_ms=duration_ms,
+                    task_name=None if ledger_matches else key,
                     account=self._current_account_info(),
                 )
-            if key not in self.failure_screenshot_tasks:
-                self.task.screenshot(f"DailyTask_FailTask_{key}")
-            self.task.log_info(self._tr("任务 {key} 执行失败").format(key=self._tr(key)), notify=True)
-            self.current_task_key = None
-            self.final_summary["current_task"] = ""
-            self._current_item_key = None
-            self._ledger.clear_task_attempt()
-            return False
-
-        self.task_status["success"].append(key)
-        self.clear_task_failure(key)
-        with contextlib.suppress(Exception):
-            self._ledger.record_task_outcome(
-                status="success", exit_code=EXIT_SUCCESS, account=self._current_account_info()
-            )
+        else:
+            self.task_status["success"].append(key)
+            self.clear_task_failure(key)
+            with contextlib.suppress(Exception):
+                self._ledger.record_task_outcome(
+                    status="success",
+                    exit_code=EXIT_SUCCESS,
+                    started_at=started_at,
+                    duration_ms=duration_ms,
+                    task_name=None if ledger_matches else key,
+                    account=self._current_account_info(),
+                )
         self.current_task_key = None
         self.final_summary["current_task"] = ""
         self._current_item_key = None
-        self._ledger.clear_task_attempt()
+        if ledger_matches:
+            self._ledger.clear_task_attempt()
+
+    def _run_round(self):
+        ctx = vars(self.task).get("queue_context")
+        if ctx is None:
+            self._queue = DailyQueue(self.task, self.task_items)
+            self._queue.run(self.execute_task, self._finish_task)
+            self._queue = None
+            return True
+
+        # 外层队列拥有生产、让位和重入。多账号切换必须在同一成员内连续执行。
+        if self._is_multi_account():
+            for item in self.task_items:
+                self.execute_task(*item)
+            return True
+        if ctx.checkpoint.get("daily"):
+            self.task_status = {k: list(v) for k, v in ctx.checkpoint["daily"].items()}
+            self.home_issued.update(ctx.checkpoint.get("home_issued", ()))
+            self.failure_details.update(ctx.checkpoint.get("failure_details", {}))
+        for index in range(ctx.checkpoint.get("next", 0), len(self.task_items)):
+            if self.execute_task(*self.task_items[index]) is not None:
+                self.task.ensure_main(**self.ensure_main_kwargs)
+            checkpoint: dict = {"daily": self.task_status, "next": index + 1, "failure_details": self.failure_details}
+            if self.home_issued:
+                checkpoint["home_issued"] = sorted(self.home_issued)
+            if ctx.boundary(checkpoint, final=index + 1 == len(self.task_items)):
+                with contextlib.suppress(Exception):
+                    self._ledger.record_yielded_round(
+                        round_index=self._current_round_index or 0,
+                        repeat_total=self._current_repeat_total,
+                        task_status=self.task_status,
+                        account=self._current_account_info(),
+                    )
+                return False
         return True
 
     def run(self, repeat_times: int = 1):
@@ -331,29 +375,8 @@ class DailyTaskRunner:
                     self._tr("开始第 {idx}/{total} 轮任务执行").format(idx=round_index, total=repeat_total)
                 )
 
-                ctx = vars(self.task).get("queue_context") if not self._is_multi_account() else None
-                if ctx and ctx.checkpoint.get("daily"):
-                    self.task_status = {k: list(v) for k, v in ctx.checkpoint["daily"].items()}
-                for index, item in enumerate(self.task_items):
-                    if ctx and index < ctx.checkpoint.get("next", 0):
-                        continue
-                    key, func = item[0], item[1]
-                    predicate = item[2] if len(item) > 2 else None
-                    self.execute_task(key, func, predicate)
-                    if ctx:
-                        if key not in self.task_status["skipped"]:
-                            self.task.ensure_main(**self.ensure_main_kwargs)
-                        if ctx.boundary(
-                            {"daily": self.task_status, "next": index + 1}, final=index + 1 == len(self.task_items)
-                        ):
-                            with contextlib.suppress(Exception):
-                                self._ledger.record_yielded_round(
-                                    round_index=round_index,
-                                    repeat_total=repeat_total,
-                                    task_status=self.task_status,
-                                    account=self._current_account_info(),
-                                )
-                            return
+                if not self._run_round():
+                    return
 
                 # 单轮时保持改造前的原文案，多轮才加轮次前缀
                 if self.task_status["failed"]:
@@ -428,9 +451,18 @@ class DailyTaskRunner:
         attempt_started_at, attempt_duration_ms = self._ledger.attempt_timing()
         failure_before = self._ledger.attempt_failure_recorded
         self.final_summary["exception"] = reason
-        key = self.current_task_key
-        self.final_summary["current_task"] = key or self.final_summary.get("current_task", "")
-        if key is not None and not any(key in self.task_status[state] for state in ("success", "failed", "aborted")):
+        # 等待或回访时中断，归到对应的下单成员。其他任务异常时保留尚未结清的制作。
+        pending = self._queue.pending if self._queue else []
+        affected = [self.current_task_key] if self.current_task_key else []
+        if stopped or not affected:
+            affected.extend(pending)
+        else:
+            self.task_status["all"].extend(pending)
+        if affected:
+            self.final_summary["current_task"] = affected[0]
+        for key in affected:
+            if any(key in self.task_status[state] for state in ("success", "failed", "aborted")):
+                continue
             self.task_status["aborted" if stopped else "failed"].append(key)
             if not stopped:
                 self.set_task_failure(

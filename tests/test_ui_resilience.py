@@ -34,7 +34,7 @@ from src.plus.ui_overlays import (
     transient_overlay_diagnostics,
 )
 from src.tasks.onetime.home_daily_task import HomeDailyTask
-from src.tasks.onetime.seed_shop_task import SeedShopTask
+from src.home.seed_shop import SeedShop
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -241,6 +241,7 @@ class _OverlayTask:
         self.clicks = []
         self.sleep = Mock()
         self.find_one = Mock(return_value=None)
+        self.find_panel_close_button = Mock(return_value=None)
         self.click = Mock(return_value=True)
 
     def active_time(self):
@@ -268,7 +269,7 @@ class TestTransientOverlay(unittest.TestCase):
         cross = Box(1843, 252, 25, 26, name="home_claim_cross")
         with (
             patch("src.home.harvest.find_levelup_popup", return_value=None),
-            patch("src.tasks.queue_members._panel_close_button", return_value=cross),
+            patch.object(self.task, "find_panel_close_button", return_value=cross),
         ):
             self.assertTrue(dismiss_transient_overlay(self.task, self.frame))
         self.task.click.assert_called_once_with(cross)
@@ -276,7 +277,7 @@ class TestTransientOverlay(unittest.TestCase):
     def test_unknown_or_missing_frame_never_clicks(self):
         with (
             patch("src.home.harvest.find_levelup_popup", return_value=None),
-            patch("src.tasks.queue_members._panel_close_button", return_value=None),
+            patch.object(self.task, "find_panel_close_button", return_value=None),
         ):
             self.assertFalse(dismiss_transient_overlay(self.task, self.frame))
             self.assertFalse(dismiss_transient_overlay(self.task, None))
@@ -376,6 +377,7 @@ class _ElementParticleCapTask:
         self._ocr_error = ocr_error
         self.box_of_screen = Mock(return_value="probe_box")
         self.find_one = Mock(side_effect=self._find_one)
+        self.find_panel_close_button = Mock(return_value=None)
         self.ocr = Mock(side_effect=self._ocr)
         self.click = Mock(side_effect=self._click)
 
@@ -461,7 +463,7 @@ class TestElementParticleCapOverlay(unittest.TestCase):
 
     def test_ordinary_confirm_dialog_without_warning_template_never_clicks(self):
         task = _ElementParticleCapTask(template_match=False)
-        with patch("src.tasks.queue_members._panel_close_button", return_value=None):
+        with patch.object(task, "find_panel_close_button", return_value=None):
             self.assertFalse(dismiss_transient_overlay(task, self.frame))
         task.ocr.assert_not_called()
         task.click.assert_not_called()
@@ -470,7 +472,7 @@ class TestElementParticleCapOverlay(unittest.TestCase):
     def test_ocr_error_fails_closed_without_falling_back_to_close_cross(self):
         task = _ElementParticleCapTask(ocr_error=RuntimeError("ocr down"))
         with (
-            patch("src.tasks.queue_members._panel_close_button") as close_cross,
+            patch.object(task, "find_panel_close_button") as close_cross,
             patch("src.plus.ui_overlays.logger"),
         ):
             self.assertFalse(dismiss_transient_overlay(task, self.frame))
@@ -501,14 +503,14 @@ class TestElementParticleCapOverlay(unittest.TestCase):
                 )
             )
             task._template_match = False
-            with patch("src.tasks.queue_members._panel_close_button", return_value=None):
+            with patch.object(task, "find_panel_close_button", return_value=None):
                 self.assertFalse(dismiss_transient_overlay(task, self.frame))
             task._template_match = True
             task.now += 1.0
             self.assertFalse(dismiss_transient_overlay(task, self.frame))
             self.assertEqual(task.click.call_count, ELEMENT_PARTICLE_CAP_MAX_ATTEMPTS)
             task._template_match = False
-            with patch("src.tasks.queue_members._panel_close_button", return_value=None):
+            with patch.object(task, "find_panel_close_button", return_value=None):
                 for _ in range(ELEMENT_PARTICLE_CAP_MISS_RESET_FRAMES):
                     self.assertFalse(dismiss_transient_overlay(task, self.frame))
             task._template_match = True
@@ -594,10 +596,9 @@ class TestElementParticleCapRealFrames(unittest.TestCase):
         frame = self.frame.copy()
         frame[495:575, 740:1170] = 247
         task = self.make_task(frame)
-        from src.tasks.queue_members import _panel_close_button
 
         # 警告框自带的右上角关闭叉仍会被通用关闭叉算子命中，不能靠涂黑掩盖回退路径。
-        self.assertIsNotNone(_panel_close_button(task, frame))
+        self.assertIsNotNone(task.find_panel_close_button(frame))
         with patch("src.home.harvest.find_levelup_popup", return_value=None):
             self.assertFalse(dismiss_transient_overlay(task, frame))
         task.click.assert_not_called()
@@ -725,8 +726,7 @@ class TestSeedShopSwitchHome(unittest.TestCase):
         executor = Mock(config={}, locale="en_US", pause_start=None)
         executor.method.width, executor.method.height = 1920, 1080
         executor.device_manager.supported_ratio = 16 / 9
-        task = SeedShopTask(executor, Mock())
-        task.config = dict(task.default_config)
+        task = Mock(config={}, locale="en_US", pause_start=None)
         task.tr = lambda message: message
         task.logger = Mock()
         task.box_of_screen = Mock(return_value="confirm_box")
@@ -737,7 +737,7 @@ class TestSeedShopSwitchHome(unittest.TestCase):
         task._map_hud = Mock(return_value=False)
         task._map_text = Mock(return_value=False)
         task.is_loading_screen = Mock(return_value=False)
-        return task
+        return task, SeedShop(task)
 
     def walk_frames(self, task, *frames):
         now = 0.0
@@ -753,7 +753,7 @@ class TestSeedShopSwitchHome(unittest.TestCase):
         task.loop = Mock(side_effect=advance_loop)
 
     def test_rejected_confirmation_click_is_throttled_and_logged(self):
-        task = self.make_task()
+        task, shop = self.make_task()
         task.find_one = Mock(return_value="confirm")
         task._map_text = Mock(side_effect=lambda frame, key, region: key == "enter_home")
         attempts = []
@@ -765,7 +765,7 @@ class TestSeedShopSwitchHome(unittest.TestCase):
         task.click = Mock(side_effect=reject)
         self.walk_frames(task, *(["prompt"] * 12))
         with self.assertRaises(WaitFailedException) as caught:
-            task._switch_home()
+            shop._switch_home()
         self.assertIn("无法确认进出家园的提示", str(caught.exception))
         self.assertEqual(attempts, [0.5, 1.5, 2.5, 3.5, 4.5, 5.5])
         warning = task.logger.warning.call_args.args[0]
@@ -774,10 +774,10 @@ class TestSeedShopSwitchHome(unittest.TestCase):
         self.assertIn("unknown_frames=0", warning)
 
     def test_not_on_main_hud_failure_reports_h_never_sent(self):
-        task = self.make_task()
+        task, shop = self.make_task()
         self.walk_frames(task, *(["unknown"] * 25))
         with self.assertRaises(WaitFailedException) as caught:
-            task._switch_home()
+            shop._switch_home()
         self.assertIn("无法确认进出家园的提示", str(caught.exception))
         task.send_key.assert_not_called()
         task.click.assert_not_called()
@@ -786,12 +786,12 @@ class TestSeedShopSwitchHome(unittest.TestCase):
         self.assertIn("h_presses=0", warning)
 
     def test_rejected_h_press_counted_and_cooldown_not_unknown(self):
-        task = self.make_task()
+        task, shop = self.make_task()
         task._map_hud = Mock(return_value=True)
         task.send_key = Mock(return_value=False)
         self.walk_frames(task, *(["hud"] * 8))
         with self.assertRaises(WaitFailedException):
-            task._switch_home()
+            shop._switch_home()
         self.assertEqual(task.send_key.call_count, 4)
         warning = task.logger.warning.call_args.args[0]
         self.assertIn("h_presses=4", warning)

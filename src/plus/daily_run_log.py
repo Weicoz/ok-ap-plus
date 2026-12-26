@@ -724,12 +724,15 @@ class DailyRunLedger:
         task_name: str | None = None,
         account: Mapping[str, Any] | None = None,
     ) -> None:
-        if self._attempt_task_recorded:
+        # 显式 task_name 用于制作类任务在结束后补记结果；仅当它与当前尝试一致时才占用尝试去重标记。
+        matches_attempt = task_name is None or self._attempt_key is None or self._attempt_key == task_name
+        if matches_attempt and self._attempt_task_recorded:
             return
-        key = self._attempt_key or task_name
+        key = task_name or self._attempt_key
         if not key:
             return
-        self._attempt_task_recorded = True
+        if matches_attempt:
+            self._attempt_task_recorded = True
         default_started_at, default_duration_ms = self.attempt_timing()
         self._write_subtask(
             task_name=key,

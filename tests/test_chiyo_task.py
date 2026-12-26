@@ -85,6 +85,30 @@ class TestChiyoRecognition(unittest.TestCase):
         guide[250:350, 557:602] = 0
         self.assertIsNone(ui.tutorial(guide))
 
+    def test_friends_guide_requires_prompt_edges_and_arrow(self):
+        guide = read("cn_friends_guide")
+        self.assertEqual(ui.friends_guide(guide), (633, 276))
+        for name in ("guide", "cn_lobby", "lobby", "ready", "activity_list", "archive_transition"):
+            with self.subTest(name=name):
+                self.assertIsNone(ui.friends_guide(read(name)))
+        for x, y, w, h in ((480, 150, 110, 40), (603, 0, 7, 450), (656, 0, 7, 450), (612, 254, 42, 44)):
+            with self.subTest(x=x):
+                missing = guide.copy()
+                missing[y : y + h, x : x + w] = 0
+                self.assertIsNone(ui.friends_guide(missing))
+
+    def test_trial_guide_requires_prompt_and_highlighted_scroll(self):
+        guide = read("cn_trial_guide")
+        self.assertEqual(ui.trial_guide(guide), (675, 301))
+        for name in ("trial", "trial_records", "full_archive", "cn_lobby", "guide", "cn_friends_guide"):
+            with self.subTest(name=name):
+                self.assertIsNone(ui.trial_guide(read(name)))
+        for x, y, w, h in ((542, 284, 102, 35), (488, 264, 52, 57), (658, 220, 7, 162), (686, 220, 7, 162)):
+            with self.subTest(x=x):
+                missing = guide.copy()
+                missing[y : y + h, x : x + w] = 0
+                self.assertIsNone(ui.trial_guide(missing))
+
     def test_day(self):
         self.assertEqual(ui.day_action(read("training"), 1), ("training", (666, 215)))
         self.assertEqual(ui.day_action(read("low_sp"), 1), ("perform", (718, 260)))
@@ -140,6 +164,28 @@ class TestChiyoRecognition(unittest.TestCase):
 
 
 class TestChiyoActions(unittest.TestCase):
+    @patch("src.tasks.onetime.chiyo_task.battle_visible", return_value=True)
+    @patch("src.tasks.onetime.chiyo_task.TeamManager.team_state")
+    def test_boss_transition_waits_for_all_trial_portraits(self, team_state, _battle_visible):
+        task = task_with_mocks()
+        task._progress_reset()
+        frame = read("in_battle")
+        team_state.side_effect = [(False, -1, 0), (True, 0, 1), (True, 0, 2), (True, 2, 3)]
+        for _ in range(3):
+            self.assertIsNone(task._step(frame))
+        self.assertEqual(task._step(frame), ("combat", (0, 0)))
+
+    def test_resume_from_ending_guides(self):
+        for in_event in (False, True):
+            with self.subTest(in_event=in_event):
+                task = task_with_mocks()
+                task._progress_reset()
+                task.fighting = task.opening = False
+                task.in_event = in_event
+                task.direction = task.focus = 0
+                self.assertEqual(task._step(read("cn_friends_guide")), ("tutorial", (633, 276)))
+                self.assertEqual(task._step(read("cn_trial_guide")), ("tutorial", (675, 301)))
+
     def test_chinese_activity_entry_and_progress_with_real_ocr(self):
         ocr = ONNXPaddleOcr(logger=logging.getLogger(__name__), use_angle_cls=False, use_npu=False, use_openvino=True)
         for size in ((1280, 720), (1920, 1080)):
@@ -672,6 +718,7 @@ class TestChiyoActions(unittest.TestCase):
         task.focus = task.direction = 2
         task._numbers = Mock(return_value=[820])
         self.assertEqual(task._step(read("no_money"))[0], "close_training")
+        self.assertIsNone(task.star_pending)
         self.assertEqual(task._step(read("training"))[0], "perform")
 
     def test_negative_money_never_pays_for_training(self):
@@ -693,10 +740,7 @@ class TestChiyoActions(unittest.TestCase):
         task.locked = True
         task.trial_attempted = False
         task._stable = Mock(return_value=True)
-        progress = Mock()
-        progress.name = "0/1"
-        task._read = Mock(return_value=[progress])
-        task._numbers = Mock(return_value=[14460])
+        task._read = Mock(side_effect=[[SimpleNamespace(name="0/1")], [SimpleNamespace(name="14460/15000")]])
         missions = read("claimed_rows")
         self.assertEqual(task._lobby(missions, missions)[0], "close_missions")
         self.assertTrue(task.trial_ready)
@@ -704,6 +748,24 @@ class TestChiyoActions(unittest.TestCase):
         self.assertEqual(task._lobby(view, view)[0], "trial")
         task.trial_attempted = True
         self.assertEqual(task._lobby(view, view)[0], "journey")
+
+    def test_trial_progress_distinguishes_pending_tiers_from_expedition_score(self):
+        missions = read("claimed_rows")
+        for first, second, ready in (
+            ("0/1", "0／1", True),
+            ("0/1", "13990/15000", False),
+            ("0/1", "14000/15000", True),
+            ("0/10000", "0/1", False),
+            ("10/1", "0/1", False),
+        ):
+            with self.subTest(first=first, second=second):
+                task = task_with_mocks()
+                task._progress_reset()
+                task.checked = {0: False}
+                task._stable = Mock(return_value=True)
+                task._read = Mock(side_effect=[[SimpleNamespace(name=first)], [SimpleNamespace(name=second)]])
+                self.assertEqual(task._lobby(missions, missions)[0], "close_missions")
+                self.assertEqual(task.trial_ready, ready)
 
     def test_reward_card_before_tutorial(self):
         task = task_with_mocks()
@@ -762,6 +824,101 @@ class TestChiyoActions(unittest.TestCase):
         self.assertIsNone(task._step(frame))
         self.assertEqual(task._step(frame), ("hunt", (564, 400)))
         self.assertIsNone(task.hunt_offer)
+
+    def test_failed_expedition_uses_exit_not_retry(self):
+        failed = read("cn_failed_expedition")
+        self.assertEqual(ui.deployment(failed), ("failed_expedition", (310, 333)))
+        failed[320:345, 420:560] = 0
+        self.assertIsNone(ui.deployment(failed))
+        banner = read("cn_hunt_failed")
+        self.assertEqual(ui.deployment(banner), ("hunt_failed", (400, 215)))
+        banner[192:215, 366:437] = 255
+        self.assertIsNone(ui.deployment(banner))
+
+    @patch("src.tasks.onetime.chiyo_task.Combat")
+    def test_failed_hunt_resets_round_and_rechecks_lobby_after_loading(self, combat):
+        task = task_with_mocks()
+        task.active_time = Mock(return_value=0.0)
+        failed = read("cn_failed_expedition")
+        banner = read("cn_hunt_failed")
+        lobby = read("cn_lobby")
+        blank = np.zeros_like(lobby)
+
+        def frames(**kwargs):
+            task.checked = {0: False, 1: True}
+            task.book = (True,) * 5
+            task.bonuses = {0, 1}
+            task.maxed_bonuses = {0}
+            task.team_done = task.hunts_done = True
+            task.training_sessions, task.star_sessions = 16, 10
+            for time, frame in (
+                (0, failed),
+                (0.1, failed),
+                (0.6, failed),
+                (1.2, failed),
+                (2, None),
+                (33, blank),
+                (35, banner),
+                (36, banner),
+                (37, blank),
+                (38, lobby),
+                (40, lobby),
+            ):
+                task.active_time.return_value = time
+                yield frame
+
+        task.loop = frames
+        task.run()
+        self.assertEqual(
+            task.click_relative.call_args_list,
+            [call(310 / 800, 333 / 450)] * 3 + [call(400 / 800, 215 / 450)] * 2 + [call(79 / 800, 420 / 450)],
+        )
+        self.assertFalse(task.team_done or task.hunts_done or task.trial_attempted)
+        self.assertEqual((task.training_sessions, task.star_sessions), (0, 0))
+        self.assertEqual(task.bonuses, {0})
+        self.assertIsNone(task.book)
+        self.assertEqual(task.checked, {})
+        combat.return_value.combat_once.assert_not_called()
+
+    def test_count_training_once_per_confirmed_result(self):
+        task = task_with_mocks()
+        task._progress_reset()
+        task.focus = task.direction = 2
+        task.in_event = task.fighting = task.opening = False
+        task._numbers = Mock(return_value=[5000])
+        blank = np.zeros((450, 800, 3), np.uint8)
+        for completed, (name, star_count) in enumerate((("solo", 0), ("star", 1)), start=1):
+            training = read(name)
+            for _ in range(3):
+                self.assertEqual(task._step(training)[0], "train")
+            self.assertEqual(task.training_sessions, completed - 1)
+            with patch.object(ui, "day_action", return_value=("stats", (400, 409))):
+                for _ in range(2):
+                    task._step(blank)
+            self.assertEqual((task.training_sessions, task.star_sessions), (completed, star_count))
+
+    def test_incomplete_preview_uses_rate_without_double_counting_assistance(self):
+        task = task_with_mocks()
+        task._progress_reset()
+        task.focus = 2
+        task._read = Mock(return_value=[SimpleNamespace(name=n) for n in ("+4", "+36", "544/600", "+4")])
+        task._numbers = Mock(return_value=[275])
+        view = read("bond")
+        with patch.object(ui, "assistants", return_value=2):
+            task._best_training(view, view, 1, False)
+        self.assertEqual(task.examined[1], 44 + 2 * 5)
+
+    def test_training_compares_preview_even_if_starborn_is_missing(self):
+        task = task_with_mocks()
+        task._progress_reset()
+        task.focus = 2
+        task.book = (True,) * 5
+        task.training_sessions = 12
+        task._read = Mock(return_value=[SimpleNamespace(name=n) for n in ("+42", "+21", "523/600", "＋101", "+42")])
+        task._numbers = Mock(side_effect=AssertionError("unnecessary estimate"))
+        view = read("bond")
+        self.assertEqual(task._training(view, view), ("select", (297, 383)))
+        self.assertEqual(task.examined[2], 206 + 4 * 5 + 12 * ui.starborn_support(view))
 
     def test_bond_bonus_and_alternative_training(self):
         task = task_with_mocks()

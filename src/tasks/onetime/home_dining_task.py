@@ -19,7 +19,6 @@ from src.home.buildings import BuildingNavigator
 from src.home.harvest import find_levelup_popup
 from src.home.production import (
     QUEUE_CAPACITY,
-    BatchUnconfirmed,
     InsufficientMaterials,
     ProductionPanel,
     RecipeNotFoundError,
@@ -352,9 +351,11 @@ class HomeDiningTask(BaseGameTask):
             return number[1]
         return None
 
-    def _wait_batch_complete(self, panel: ProductionPanel, started: StartedBatch, recipe: HomeRecipe) -> bool:
+    def _wait_batch_complete(
+        self, panel: ProductionPanel, started: StartedBatch, recipe: HomeRecipe, slot: int
+    ) -> bool:
         """轮询实际队列完成标志与数量，以 recipe.seconds 为基准设置超时上限。"""
-        index = started.slot
+        index = slot
         y = _QUEUE_SLOT_CENTERS[index]
         claim_area = self.box_of_screen(_QUEUE_CLAIM_BOX[0], y - 0.05, _QUEUE_CLAIM_BOX[2], y + 0.04)
         timeout = started.quantity * recipe.seconds + _QUEUE_WAIT_BUFFER_SECONDS
@@ -469,15 +470,19 @@ class HomeDiningTask(BaseGameTask):
                 return 0
 
             try:
-                started = panel.start_batch(recipe, quantity, expected_free=free)
+                started = panel.start_batch(recipe, quantity, expected_free=free, inputs=())
             except InsufficientMaterials:
                 self.logger.warning("自动做波波饼：金麦原料不足，跳过")
                 return 0
-            except (BatchUnconfirmed, HomeReadError, WaitFailedException) as exc:
+            except (HomeReadError, WaitFailedException) as exc:
                 self.logger.warning(f"自动做波波饼：开工未确认，停止等待与收取：{exc}")
                 return 0
 
-            if not self._wait_batch_complete(panel, started, recipe):
+            if started.quantity <= 0:
+                self.logger.warning("自动做波波饼：开工未确认，停止等待与收取。")
+                return 0
+            slot = QUEUE_CAPACITY - free
+            if not self._wait_batch_complete(panel, started, recipe, slot):
                 self.logger.warning(f"自动做波波饼：等待 {started.quantity} 个波波饼完工超时，跳过一键收取")
                 return 0
 

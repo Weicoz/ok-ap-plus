@@ -144,6 +144,6 @@ uv run --locked python -m unittest discover -s tests
   `attempt_limit`），到达目标页后清空弹窗重试计数与诊断；回归测试覆盖真实截图正例、
   全部现有整图反例、同按钮无警告正文与有正文缺按钮的反例，以及 `claim_home` 弹窗取消与拒绝
   反例。
-- `SeedShopTask._switch_home` 对确认点击统一按 1 秒节流（被拒绝时不再逐帧重点）并在失败
+- `SeedShop._switch_home` 对确认点击统一按 1 秒节流（被拒绝时不再逐帧重点）并在失败
   日志中区分未到主界面/未发送 H/提示未确认；`claim_home` 超时保留原 `TimeoutError` 并补充
   帧统计日志。新增 `tests/test_ui_resilience.py` 覆盖以上路径。

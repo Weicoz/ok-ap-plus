@@ -86,6 +86,14 @@ class _EventRouteTask[T](SuperQueueTask):
 
 
 FIXTURES = Path(__file__).parent / "fixtures"
+
+
+def _imread(path: Path) -> np.ndarray:
+    image = cv2.imread(str(path))
+    assert image is not None, f"missing fixture image: {path}"
+    return image
+
+
 TWO_TYPES = """from src.route import DefaultScheduler
 from src.route.shiny_scheduler import ShinyScheduler
 
@@ -882,7 +890,7 @@ META = {"walk": {"name": "Walk", "scheduler": CustomScheduler}}
         dialog.deleteLater()
         task = tab.route_task
         frame = np.zeros((1080, 1920, 3), np.uint8)
-        frame[35:211, 56:233] = cv2.imread(str(FIXTURES / "map/nightfall_spawn_minimap.png"))
+        frame[35:211, 56:233] = _imread(FIXTURES / "map/nightfall_spawn_minimap.png")
         task._manual_frame = Mock(side_effect=[frame, frame.copy()])
         task.get_player_position = Mock()
 
@@ -970,7 +978,7 @@ META = {"walk": {"name": "Walk", "scheduler": CustomScheduler}}
         task._manual_frame = Mock()
         task.get_player_position = Mock()
         scene = np.zeros((1080, 1920, 3), np.uint8)
-        scene[35:211, 56:233] = cv2.imread(str(FIXTURES / "map/nightfall_spawn_minimap.png"))
+        scene[35:211, 56:233] = _imread(FIXTURES / "map/nightfall_spawn_minimap.png")
         task._manual_frame.side_effect = [scene, np.zeros_like(scene)]
         task.get_player_position.return_value = SimpleNamespace(area_id=self.area.id, x=1200, z=900)
         store = Mock()
@@ -1005,7 +1013,7 @@ META = {"walk": {"name": "Walk", "scheduler": CustomScheduler}}
 class TestMovementObservations(unittest.TestCase):
     def test_minimap_keeps_camera_and_body_separate_after_turning_in_place(self):
         frame = np.zeros((1080, 1920, 3), np.uint8)
-        frame[55:192, 77:214] = cv2.imread(str(FIXTURES / "map/turned_camera_minimap.png"))
+        frame[55:192, 77:214] = _imread(FIXTURES / "map/turned_camera_minimap.png")
         for size in ((1920, 1080), (1280, 720), (2560, 1440)):
             scaled = cv2.resize(frame, size)
             self.assertAlmostEqual(minimap_heading(scaled, camera=True), 85, delta=3)
@@ -1044,7 +1052,7 @@ class TestMovementObservations(unittest.TestCase):
     def test_heading_reads_rotated_player_chevrons_at_different_resolutions(self):
         for fixture, expected in (("forest_node", 232), ("nightfall_spawn", 0)):
             frame = np.zeros((1080, 1920, 3), np.uint8)
-            frame[35:211, 56:233] = cv2.imread(str(FIXTURES / f"map/{fixture}_minimap.png"))
+            frame[35:211, 56:233] = _imread(FIXTURES / f"map/{fixture}_minimap.png")
             for size in ((1920, 1080), (2560, 1440), (1280, 720)):
                 heading = minimap_heading(cv2.resize(frame, size))
                 self.assertIsNotNone(heading)
@@ -1493,7 +1501,7 @@ class TestMovementObservations(unittest.TestCase):
         self.assertFalse(keys.held)
 
     def test_minimap_fixes_world_position_across_resolutions_and_rejects_hidden_map(self):
-        mini = cv2.imread(str(FIXTURES / "map/forest_node_minimap.png"))
+        mini = _imread(FIXTURES / "map/forest_node_minimap.png")
         frame = np.zeros((1080, 1920, 3), np.uint8)
         frame[35:211, 56:233] = mini
         area = map_catalog()[100000]
@@ -1677,7 +1685,7 @@ class TestHuntSequence(unittest.TestCase):
         bar = cv2.imread(str(FIXTURES / "combat/boss_bar.png"))
         assert bar is not None
         frame[82 : 82 + bar.shape[0], 643 : 643 + bar.shape[1]] = bar
-        attack = cv2.imread(str(FIXTURES / "combat/attack_mouse.png"))
+        attack = _imread(FIXTURES / "combat/attack_mouse.png")
         frame[1028:1057, 1437:1466] = attack
         return frame
 
@@ -2071,7 +2079,7 @@ class TestHuntSequence(unittest.TestCase):
         scheduler.combat = combat
         empty = np.zeros((1080, 1920, 3), np.uint8)
         locked = empty.copy()
-        locked[246:334, 720:840] = cv2.imread(str(FIXTURES / "kibo/locked_butterfly.png"))
+        locked[246:334, 720:840] = _imread(FIXTURES / "kibo/locked_butterfly.png")
         # First three angles are empty, the last one finds an enemy on arrival.
         task.next_frame.side_effect = lambda: locked if task._route_turn.call_count == 3 else empty
         combat.acquire_target.return_value = empty
@@ -2136,7 +2144,7 @@ class TestHuntSequence(unittest.TestCase):
         world = np.zeros((1080, 1920, 3), np.uint8)
         task.next_frame.return_value = world
         frame = world.copy()
-        frame[246:334, 720:840] = cv2.imread(str(FIXTURES / "kibo/locked_butterfly.png"))
+        frame[246:334, 720:840] = _imread(FIXTURES / "kibo/locked_butterfly.png")
         scheduler.combat.acquire_target.return_value = frame
         self.assertTrue(scheduler._search_view(world))
         scheduler.combat.acquire_target.assert_called_once_with()
@@ -2150,7 +2158,7 @@ class TestHuntSequence(unittest.TestCase):
     def test_lock_appearing_before_or_after_middle_click_dispatches_combat(self):
         empty = np.zeros((1080, 1920, 3), np.uint8)
         locked = empty.copy()
-        locked[246:334, 720:840] = cv2.imread(str(FIXTURES / "kibo/locked_butterfly.png"))
+        locked[246:334, 720:840] = _imread(FIXTURES / "kibo/locked_butterfly.png")
         for frames, clicks in (([locked], 0), ([empty, locked], 1), ([empty, empty, locked], 2)):
             with self.subTest(clicks=clicks):
                 task = self._hunt_task()
@@ -2304,14 +2312,14 @@ class TestHuntSequence(unittest.TestCase):
     def test_lock_star_on_neutral_kibos_and_after_unlocking(self):
         frame = np.zeros((1080, 1920, 3), np.uint8)
         for name, locked in (("locked_butterfly", True), ("locked_purple_kibo", True), ("unlocked_butterfly", False)):
-            frame[246:334, 720:840] = cv2.imread(str(FIXTURES / f"kibo/{name}.png"))
+            frame[246:334, 720:840] = _imread(FIXTURES / f"kibo/{name}.png")
             for size in ((1920, 1080), (1280, 720), (2560, 1440)):
                 with self.subTest(name=name, size=size):
                     self.assertEqual(has_kibo_target_lock(cv2.resize(frame, size)), locked)
 
     def test_combat_effect_is_not_a_target_lock(self):
         frame = np.zeros((540, 960, 3), np.uint8)
-        frame[98:387, 352:477] = cv2.imread(str(FIXTURES / "kibo/combat_glow.webp"))
+        frame[98:387, 352:477] = _imread(FIXTURES / "kibo/combat_glow.webp")
         self.assertFalse(has_kibo_target_lock(frame))
 
     def test_airborne_lock_at_top_edge_excludes_side_hud(self):
@@ -2333,7 +2341,7 @@ class TestHuntSequence(unittest.TestCase):
         for size in ((1280, 720), (1920, 1080), (2560, 1440)):
             with self.subTest(size=size):
                 frame = np.zeros((1080, 1920, 3), np.uint8)
-                frame[246:334, 720:840] = cv2.imread(str(FIXTURES / "kibo/locked_butterfly.png"))
+                frame[246:334, 720:840] = _imread(FIXTURES / "kibo/locked_butterfly.png")
                 task = Mock(
                     spec=["frame", "active_time"], frame=cv2.resize(frame, size), active_time=Mock(return_value=0.0)
                 )
@@ -2378,7 +2386,7 @@ class TestHuntSequence(unittest.TestCase):
     def test_live_discovery_halo_stops_the_route_without_distance_ocr(self):
         # At 101 m the animated gold ring filled the gap below the badge's base.
         frame = np.zeros((1080, 1920, 3), np.uint8)
-        frame[808:968, 732:884] = cv2.imread(str(FIXTURES / "kibo/shiny_gold_ring.png"))
+        frame[808:968, 732:884] = _imread(FIXTURES / "kibo/shiny_gold_ring.png")
         (uid_box,) = blur_area(1920, 1080)
         uid = np.s_[uid_box.y : uid_box.y + uid_box.height, uid_box.x : uid_box.x + uid_box.width]
         frame[uid] = 255
@@ -2413,7 +2421,7 @@ class TestHuntSequence(unittest.TestCase):
 
     def test_minimap_pause_needs_two_distinct_hits_and_draws_the_current_pin(self):
         frame = np.zeros((1080, 1920, 3), np.uint8)
-        frame[:256, 17:273] = cv2.imread(str(FIXTURES / "kibo/shiny_map_outer_pulse.png"))
+        frame[:256, 17:273] = _imread(FIXTURES / "kibo/shiny_map_outer_pulse.png")
         moved = np.roll(frame, 4, axis=1)
         (pin,) = special_kibo_badges(frame)
         (current,) = special_kibo_badges(moved)
@@ -2466,7 +2474,7 @@ class TestHuntSequence(unittest.TestCase):
 
     def test_flying_mount_wing_is_not_a_shiny_badge(self):
         view = np.zeros((540, 960, 3), np.uint8)
-        view[34:118, 490:575] = cv2.imread(str(FIXTURES / "kibo/flying_wing.png"))
+        view[34:118, 490:575] = _imread(FIXTURES / "kibo/flying_wing.png")
         self.assertEqual(list(special_kibo_markers(view)), [])
         task = Mock(tr=str)
         task._map_hud.return_value = False
@@ -2475,7 +2483,7 @@ class TestHuntSequence(unittest.TestCase):
 
     def test_party_slot_over_companion_does_not_stop_the_hunt(self):
         view = np.zeros((540, 960, 3), np.uint8)
-        view[95:235, 835:953] = cv2.imread(str(FIXTURES / "kibo/party_slots.png"))
+        view[95:235, 835:953] = _imread(FIXTURES / "kibo/party_slots.png")
         task = Mock(tr=str)
         task._map_hud.return_value = True
         task._map_text.return_value = []
@@ -2483,7 +2491,7 @@ class TestHuntSequence(unittest.TestCase):
 
     def test_visible_world_marker_beside_party_badges_still_stops_the_hunt(self):
         view = np.zeros((540, 960, 3), np.uint8)
-        view[95:235, 835:953] = cv2.imread(str(FIXTURES / "kibo/party_slots.png"))
+        view[95:235, 835:953] = _imread(FIXTURES / "kibo/party_slots.png")
         source = hunt_view(cv2.imread(str(FIXTURES / "kibo/shiny_field.jpg")))
         view[141:191, 837:884] = source[274:324, 321:368]
         task = Mock(tr=str)
@@ -2498,14 +2506,14 @@ class TestHuntSequence(unittest.TestCase):
 
     def test_combat_glow_does_not_stop_the_hunt(self):
         view = np.zeros((540, 960, 3), np.uint8)
-        view[98:387, 352:477] = cv2.imread(str(FIXTURES / "kibo/combat_glow.webp"))
+        view[98:387, 352:477] = _imread(FIXTURES / "kibo/combat_glow.webp")
         task = Mock(tr=str)
         task._map_text.return_value = []
         self._check_no_shiny_pause(task, view)
 
     def test_grass_lit_by_rainbow_attack_does_not_stop_the_hunt(self):
         view = np.zeros((540, 960, 3), np.uint8)
-        view[332:400, 77:145] = cv2.imread(str(FIXTURES / "kibo/rainbow_grass.png"))
+        view[332:400, 77:145] = _imread(FIXTURES / "kibo/rainbow_grass.png")
         task = Mock(tr=str)
         task._map_text.return_value = []
         self._check_no_shiny_pause(task, view)
@@ -2526,14 +2534,14 @@ class TestHuntSequence(unittest.TestCase):
 
     def test_character_sleeve_is_not_a_field_marker_even_near_a_distance_label(self):
         view = np.zeros((540, 960, 3), np.uint8)
-        view[282:367, 467:544] = cv2.imread(str(FIXTURES / "kibo/character_sleeve.webp"))
+        view[282:367, 467:544] = _imread(FIXTURES / "kibo/character_sleeve.webp")
         task = Mock(tr=str)
         task._map_text.return_value = [object()]
         self._check_no_shiny_pause(task, view)
 
     def test_quest_distance_over_xiaoyu_during_boss_fight_is_not_a_shiny(self):
         frame = np.zeros((1080, 1920, 3), np.uint8)
-        frame[780:920, 850:1010] = cv2.imread(str(FIXTURES / "kibo/quest_marker.png"))
+        frame[780:920, 850:1010] = _imread(FIXTURES / "kibo/quest_marker.png")
         task = Mock(tr=str)
         task._map_text.return_value = [object()]  # The quest really does say 384 m.
         for size in ((1280, 720), (1920, 1080), (2560, 1440)):
@@ -2543,7 +2551,7 @@ class TestHuntSequence(unittest.TestCase):
 
     def test_companion_wing_against_grass_does_not_trigger_a_shiny_pause(self):
         frame = np.zeros((1080, 1920, 3), np.uint8)
-        frame[444:580, 438:598] = cv2.imread(str(FIXTURES / "kibo/companion_wing.png"))
+        frame[444:580, 438:598] = _imread(FIXTURES / "kibo/companion_wing.png")
         task = Mock(tr=str)
         for size in ((1280, 720), (1920, 1080), (2560, 1440)):
             with self.subTest(size=size):
@@ -2639,7 +2647,7 @@ class TestHuntSequence(unittest.TestCase):
         for name, expected in (("ja_recall", True), ("ja_summon", False)):
             # Keep the original HUD coordinates so clipping the initial キ breaks the test.
             frame = np.zeros((1080, 1920, 3), np.uint8)
-            frame[756:842, 1613:1901] = cv2.imread(str(FIXTURES / f"kibo/{name}.png"))
+            frame[756:842, 1613:1901] = _imread(FIXTURES / f"kibo/{name}.png")
             for size in ((1920, 1080), (2560, 1440)):
                 with self.subTest(name=name, size=size):
                     self.assertIs(scheduler._kibo_prompt(cv2.resize(frame, size)), expected)
@@ -2748,7 +2756,7 @@ class TestHuntSequence(unittest.TestCase):
     def test_lock_during_recall_reaches_combat_on_the_same_frame(self):
         task = self.recall_task()
         locked = np.zeros((1080, 1920, 3), np.uint8)
-        locked[246:334, 720:840] = cv2.imread(str(FIXTURES / "kibo/locked_butterfly.png"))
+        locked[246:334, 720:840] = _imread(FIXTURES / "kibo/locked_butterfly.png")
         task.next_frame.side_effect = [task.frame, locked]
         scheduler = ShinyScheduler(task, None)
         scheduler.combat.combat_once = Mock(side_effect=TaskDisabledException())

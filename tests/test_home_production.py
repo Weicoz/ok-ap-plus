@@ -17,14 +17,13 @@ from src.home.production import (
     QUALITY_SWITCH,
     QUEUE_CAPACITY,
     SCROLL_AFTER_SLEEP,
-    BatchUnconfirmed,
     ProductionPanel,
     RecipeNotFoundError,
 )
 from src.home.reading import HomeReadError
 from src.image.home_recipes import recipe_tab_pos
 from src.image.stability import RegionSettle, changed_pixel_ratio, stability_sample
-from src.tasks.onetime.home_order_task import HomeOrderTask
+from src.tasks.onetime.home_daily_task import HomeDailyTask
 from tests.test_home_fixtures import fixture_frame, screen_executor
 
 ORNAMENT = "spirit_horn_ornament"
@@ -35,7 +34,7 @@ class ProductionPanelTests(unittest.TestCase):
         executor = Mock(config=config, locale="zh_CN", pause_start=None, text_fix={}, ocr_po_translation=None)
         executor.method.width, executor.method.height = 1920, 1080
         executor.device_manager.supported_ratio = 16 / 9
-        self.task = HomeOrderTask(executor, Mock(tr=str))
+        self.task = HomeDailyTask(executor, Mock(tr=str))
         self.task.config = {}
         self.task.lang = get_lang_accessor("zh_CN")
         self.task.tr = lambda message: message
@@ -44,7 +43,30 @@ class ProductionPanelTests(unittest.TestCase):
         self.worker = self.building(HomeBuilding.WORKSHOP)
 
     def building(self, kind):
-        return ProductionPanel(BuildingNavigator(self.task), kind)
+        panel = ProductionPanel(BuildingNavigator(self.task), kind)
+        panel._preview_seconds = Mock(return_value=None)
+        return panel
+
+    def test_full_queue_waits_for_delayed_baskets_and_resets_on_unknown_frames(self):
+        panel = self.worker
+        panel.on_building = Mock(side_effect=lambda f: f != "unknown")
+        panel.count_idle_slots = Mock(return_value=0)
+        self.task.loop = Mock(return_value=iter(["first", "unknown", "second", "empty", "ready"]))
+        self.task.sleep = Mock()
+        self.task.active_time = Mock(side_effect=[0, 2, 2.1, 2.3])
+        self.task.find_feature = Mock(side_effect=[[], [Box(420, 540, 45, 40)]])
+        self.assertEqual(panel.read_queue("full"), ("ready", 0))
+        self.assertEqual([c.kwargs["frame"] for c in self.task.find_feature.call_args_list], ["empty", "ready"])
+
+    def test_full_queue_without_a_basket_finishes_probing(self):
+        panel = self.worker
+        panel.on_building = Mock(return_value=True)
+        panel.count_idle_slots = Mock(return_value=0)
+        self.task.loop = Mock(return_value=iter(["first", "second", "still full"]))
+        self.task.sleep = Mock()
+        self.task.active_time = Mock(side_effect=[0, 0.1, 1.3])
+        self.task.find_feature = Mock(return_value=[])
+        self.assertEqual(panel.read_queue("full"), ("still full", 0))
 
     def test_quality_switch_refreshes_without_changing_quantity(self):
         panel = self.building(HomeBuilding.COOKING_POT)
@@ -54,15 +76,20 @@ class ProductionPanelTests(unittest.TestCase):
         panel._quantity = Mock(side_effect=AssertionError("Refreshing quality should leave the quantity alone"))
         high = [("优先高品质食材", 0.685, 0.510)]
         low = [("低品質食材を優先", 0.686, 0.510)]
+        jp_high = [("高品質食材優先", 0.685, 0.510)]
+        jp_low = [("低品質食材優先", 0.686, 0.510)]
         for target, frames, clicks in (
             ("high", [[low], [low, high]], [call(0.686, 0.510, after_sleep=0.30)]),
+            ("high", [[jp_low], [jp_low, jp_high]], [call(0.686, 0.510, after_sleep=0.30)]),
             (
                 "high",
                 [[high], [high, low], [low, high]],
                 [call(0.685, 0.510, after_sleep=0.30), call(0.686, 0.510, after_sleep=0.30)],
             ),
             ("low", [[high], [high, low]], [call(0.685, 0.510, after_sleep=0.30)]),
+            ("low", [[jp_high], [jp_high, jp_low]], [call(0.685, 0.510, after_sleep=0.30)]),
             ("low", [[low]], []),
+            ("low", [[jp_low]], []),
         ):
             with self.subTest(target=target, initial=frames[0]):
                 self.task.click.reset_mock()
@@ -453,11 +480,10 @@ class ProductionPanelTests(unittest.TestCase):
         panel.has_red_ingredient_count = Mock(return_value=False)
         panel.count_idle_slots = Mock(return_value=3)
         panel._quantity_preview = Mock(return_value=(object(), 2))
-        with self.assertRaises(BatchUnconfirmed):
-            panel.start_batch(HOME_RECIPES[ORNAMENT], 2)
+        self.assertEqual(panel.start_batch(HOME_RECIPES[ORNAMENT], 2, inputs=((1, 1),)).quantity, 0)
         self.assertEqual(self.task.click.call_args_list.count(call(0.820, 0.839)), 1)
 
-    def test_lost_start_reuses_one_pending_record_and_stops_on_first_queue_change(self):
+    def test_lost_start_retries_and_stops_on_first_queue_change(self):
         panel = self.worker
         self.task.loop = Mock(return_value=[3, 3, 3, 3, 2, 3, 3, 2, 2])
         self.task.active_time = Mock(side_effect=range(0, 90, 3))
@@ -469,9 +495,7 @@ class ProductionPanelTests(unittest.TestCase):
         panel.has_red_ingredient_count = Mock(return_value=False)
         panel._quantity = Mock(return_value=1)
         panel.count_idle_slots = Mock(side_effect=lambda frame: frame)
-        pending = Mock()
-        batch = panel.start_batch(HOME_RECIPES[ORNAMENT], 1, before_start=pending)
-        pending.assert_called_once_with(1)
+        batch = panel.start_batch(HOME_RECIPES[ORNAMENT], 1, inputs=((1, 1),))
         self.assertEqual(batch.quantity, 1)
         self.assertEqual(self.task.click.call_count, 3)
 
@@ -482,12 +506,15 @@ class ProductionPanelTests(unittest.TestCase):
         panel.count_idle_slots = Mock(side_effect=[3, 3, 2, 2])
         panel._text = Mock(side_effect=AssertionError("Slot totals are not receipts"))
         panel._quantity_preview = Mock(return_value=(preview, 1))
+        panel._preview_seconds.return_value = 2
         self.task.loop = Mock(return_value=[unchanged, transitioning, stable])
         self.task.sleep = Mock()
         self.task.click = Mock()
-        started = panel.start_batch(HOME_RECIPES["tomato_sauce"], 1)
+        started = panel.start_batch(HOME_RECIPES["tomato_sauce"], 1, inputs=((1, 1),))
         self.assertEqual(started.quantity, 1)
-        self.assertEqual(started.slot, 1)
+        self.assertEqual(started.inputs, ((1, 1),))
+        self.assertEqual(started.preview_seconds, 2)
+        panel._preview_seconds.assert_called_once_with(preview, 3)
         panel._text.assert_not_called()
 
     def test_cancellation_during_confirmation_is_not_a_read_failure(self):
@@ -504,7 +531,7 @@ class ProductionPanelTests(unittest.TestCase):
 
         self.task.loop = Mock(return_value=cancel())
         with self.assertRaises(TaskDisabledException):
-            panel.start_batch(HOME_RECIPES[ORNAMENT], 1)
+            panel.start_batch(HOME_RECIPES[ORNAMENT], 1, inputs=((1, 1),))
         self.assertEqual(self.task.click.call_args_list.count(call(0.820, 0.839)), 1)
 
     def test_workbench_and_workshop_only_search_the_recipe_tab(self):
@@ -599,8 +626,8 @@ class ProductionPanelTests(unittest.TestCase):
         panel.on_recipe = Mock(return_value=True)
         panel.has_red_ingredient_count = Mock(return_value=False)
         panel.count_idle_slots = Mock(side_effect=[HomeReadError("Could not read an occupied queue slot"), 2, 1, 1])
-        result = panel.start_batch(HOME_RECIPES[ORNAMENT], 3, selection_ok=lambda f: f is retry)
-        self.assertEqual((result.quantity, result.slot), (3, 2))
+        result = panel.start_batch(HOME_RECIPES[ORNAMENT], 3, inputs=((1, 1),), selection_ok=lambda f: f is retry)
+        self.assertEqual(result.quantity, 3)
         self.task.loop.assert_called_once()
         self.assertEqual(panel.count_idle_slots.call_args_list[:2], [call(preview), call(retry)])
         self.task.click.assert_called_once_with(0.820, 0.839)
@@ -620,7 +647,7 @@ class ProductionPanelTests(unittest.TestCase):
         panel.on_building = Mock(return_value=True)
 
         with self.assertRaisesRegex(HomeReadError, "same production quantity"):
-            panel.start_batch(HOME_RECIPES[ORNAMENT], 3)
+            panel.start_batch(HOME_RECIPES[ORNAMENT], 3, inputs=((1, 1),))
         panel.count_idle_slots.assert_called_once_with(preview)
         self.task.click.assert_not_called()
 
@@ -687,8 +714,7 @@ class ProductionPanelTests(unittest.TestCase):
                 panel._quantity_preview = Mock(return_value=(3, 8))
                 panel.on_building = Mock(return_value=True)
                 panel.count_idle_slots = Mock(side_effect=lambda frame: frame)
-                with self.assertRaises(BatchUnconfirmed):
-                    panel.start_batch(HOME_RECIPES[ORNAMENT], 8)
+                self.assertEqual(panel.start_batch(HOME_RECIPES[ORNAMENT], 8, inputs=((1, 1),)).quantity, 0)
                 self.task.click.assert_called_once_with(0.820, 0.839)
 
 
@@ -697,11 +723,42 @@ class ProductionScreenTest(unittest.TestCase):
         executor = screen_executor()
         # ty: ignore[invalid-argument-type]  ok-script 3.0.27 运行时接收拆分模板配置。
         executor.feature_set = FeatureSet(debug=False, coco_json=None, **config["template_matching"])
-        self.task = HomeOrderTask(executor, Mock())
+        self.task = HomeDailyTask(executor, Mock())
         self.task.lang = get_lang_accessor("zh_CN")
 
     def building(self, kind):
         return ProductionPanel(BuildingNavigator(self.task), kind)
+
+    def test_accelerated_preview_must_agree_with_recipe_and_quantity(self):
+        panel = self.building(HomeBuilding.MILL)
+        frame = cv2.imread("ok_templates/home_recipes_mill_default_0.png")
+        self.assertEqual(panel._preview_seconds(frame, 3), 2)
+        self.assertIsNone(panel._preview_seconds(frame, 6))
+        cooking = cv2.imread("ok_templates/home_recipes_cooking_shop_default_0.png")
+        self.assertEqual(self.building(HomeBuilding.COOKING_SHOP)._preview_seconds(cooking, 80), 72)
+
+    def test_preview_uses_upper_bound_and_rejects_incomplete_or_inconsistent_labels(self):
+        panel = self.building(HomeBuilding.SMELTERY)
+        frame = np.zeros((1080, 1920, 3), np.uint8)
+        for faster, base, seconds, expected in (
+            ("1小时7分钟", "1小时25分钟", 213 * 24, 4079),
+            ("16分鐘40秒", "25分鐘0秒", 1500, 1000),
+            ("12m24s", "18m36s", 1116, 744),
+            ("15分45秒", "21分0秒", 1260, 945),
+            ("3분15초", "4분0초", 240, 195),
+            ("", "3秒", 3, None),
+            ("0秒", "3秒", 3, None),
+            ("1分钟", "4分钟0秒", 240, None),
+            ("60秒", "4分钟0秒", 240, None),
+            ("2秒", "3秒", 1500, None),
+            ("4秒", "3秒", 3, None),
+            ("1小时7分钟", "1小时25分钟", 5160, None),
+        ):
+            with (
+                self.subTest(faster=faster, base=base),
+                patch("src.home.production.recognize", return_value=[faster, base]),
+            ):
+                self.assertEqual(panel._preview_seconds(frame, seconds), expected)
 
     def test_management_retries_lost_click_only_while_home_is_visible(self):
         nav = BuildingNavigator(self.task)

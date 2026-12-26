@@ -31,14 +31,13 @@ class Release:
 
 # 固定已经验证过的 PC 资源版本，避免一次导出跨越更新。--version 可验证新版本。
 RELEASES = {
-    # 国服本次纹理号待确认。3403586 中项目引用的 619 个资源与日服 3510739 逐项校验一致。
-    "cn": Release("https://prod-patch-all-p3-cn.manjuu.com/project-3/chs/windows", "00", "35102511", "3403586", "chs"),
-    "jp": Release("https://pjs-static.azurpromilia.jp/project-3/jp/windows", "0release", "35107086", "3510739", "jp"),
+    "cn": Release("https://prod-patch-all-p3-cn.manjuu.com/project-3/chs/windows", "00", "36013498", "35950337", "chs"),
+    "jp": Release("https://pjs-static.azurpromilia.jp/project-3/jp/windows", "0release", "36073714", "36073714", "jp"),
     "tw": Release(
         "https://l1-prod-patch-all-p3-cht.jimi-global.com/project-3/cht/windows",
         "0release",
-        "3384957",
-        "3384957",
+        "36053139",
+        "36053139",
         "cht",
     ),
 }

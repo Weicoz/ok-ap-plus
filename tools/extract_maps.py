@@ -597,7 +597,7 @@ def extract_maps(
             "teleports": teleports,
         }
         json_path = map_dir / "map.json"
-        json_path.write_text(json.dumps(meta, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+        json_path.write_text(json.dumps(meta, ensure_ascii=False, indent=2) + "\n", encoding="utf-8", newline="\n")
 
         if verify_overlay_dir is not None:
             render_verification_overlay(image, original, teleports, verify_overlay_dir / f"verify_{cand.area_id}.png")

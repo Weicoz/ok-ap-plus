@@ -4,7 +4,7 @@
 - 家园升级弹窗（复用 ``src.home.harvest.find_levelup_popup`` 模板检测，点击空白安全区）；
 - 元素微粒存储上限已满警告框（警告正文模板命中后，再用单次 OCR 确认 ``取消`` 与 ``确认``
   两个按钮唯一且同行并位于正文下方，仅点击 ``取消``）；
-- 家园收获结果页右上角关闭叉（复用 ``src.tasks.queue_members._panel_close_button``，
+- 家园收获结果页右上角关闭叉（复用 ``BaseGameTask.find_panel_close_button``，
   含灰度亮度门槛与收获结果页固定位置校验，遮罩下压暗的底层关闭叉及警告框自带关闭叉不点）。
 
 元素微粒上限弹窗的安全语义：
@@ -360,9 +360,8 @@ def _detect_overlay(task: Any, frame: Any) -> tuple[str, Any] | object | None:
         return cap
 
     try:
-        from src.tasks.queue_members import _panel_close_button
-
-        cross = _panel_close_button(task, frame)
+        find_close = getattr(task, "find_panel_close_button", None)
+        cross = find_close(frame) if callable(find_close) else None
     except Exception as exc:
         if isinstance(exc, _CONTROL_EXCEPTIONS):
             raise

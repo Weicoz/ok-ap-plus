@@ -25,6 +25,7 @@ from src.home.orders.board import BoardScan, OrderBoard
 from src.home.planner import plan, preview_request
 from src.home.production import ProductionPanel
 from src.home.reading import HomeReadError
+from src.home.scheduler import select_orders
 from src.home.workshop import Workshop
 from src.image.home_inventory import (
     PARTICLE_PILL,
@@ -36,7 +37,7 @@ from src.image.home_inventory import (
     particle_slots,
 )
 from src.image.home_items import reference_frame
-from src.image.home_order_board import board_row
+from src.image.home_order_board import Card, board_row
 from src.image.home_recipes import (
     find_recipe_cards,
     ingredient_grade,
@@ -45,7 +46,7 @@ from src.image.home_recipes import (
     material_slot_selected,
     product_grade,
 )
-from src.tasks.onetime.home_order_task import HomeOrderTask, select_orders
+from src.tasks.onetime.home_daily_task import HomeDailyTask
 from tests.test_home_fixtures import fixture_frame, screen_executor
 
 
@@ -95,7 +96,7 @@ class OrderPlanningTests(unittest.TestCase):
 
 class BoardAndInventoryTests(unittest.TestCase):
     def test_ingredient_rows_and_chance_are_independent_of_the_output_stars(self):
-        task = HomeOrderTask(screen_executor(), Mock())
+        task = HomeDailyTask(screen_executor(), Mock())
         task.lang = get_lang_accessor("zh_CN")
         panel = ProductionPanel(BuildingNavigator(task), HomeBuilding.COOKING_POT)
         for name, grades, product, exact in (
@@ -401,6 +402,23 @@ class BoardAndInventoryTests(unittest.TestCase):
         ):
             list(board._orders(frame, board_row(frame)))
 
+    def test_tilted_second_row_card_identifies_detailed_souvenir_and_rejects_mismatch(self):
+        frame = fixture_frame("ja_second_row.webp", 618, 430)
+        cards = board_row(frame)
+        self.assertEqual([(c.tier, c.ready) for c in cards], [(3, False), (2, False), (1, True), (1, True)])
+        for height in (720, 1080, 1440):
+            with self.subTest(height=height):
+                scaled = cv2.resize(
+                    frame,
+                    (height * 16 // 9, height),
+                    interpolation=cv2.INTER_AREA if height < 1080 else cv2.INTER_LINEAR,
+                )
+                self.assertEqual(cards[0].identify(scaled, 23), 1200005)
+                self.assertEqual(cards[1].identify(scaled, 280), 351000)
+        self.assertIsNone(cards[0].identify(frame, 35))
+        self.assertIsNone(cards[0].identify(frame, 28))
+        self.assertIsNone(Card(10, 10, 3, False).identify(frame, 23))
+
 
 class ScheduleTests(unittest.TestCase):
     def test_dropped_ingredient_click_retries_only_on_the_open_picker(self):
@@ -445,7 +463,14 @@ class ScheduleTests(unittest.TestCase):
         high = next(k for k, v in FOOD_PRIORITIES.items() if v == "high" and 9001401 in output_ids(k))
         for cabbage, wip, slot, grade in ((2, False, 3, 4), (4, False, 1, 2), (4, True, 1, 2)):
             with self.subTest(cabbage=cabbage, wip=wip):
-                stock = {1400503: 4, 1400404: 4, 1400402: 8, 1400303: 4, 400605: cabbage, 400604: 4}
+                stock = {
+                    1400503: 4,
+                    1400404: 8 if cabbage == 2 else 4,
+                    1400402: 8,
+                    1400303: 4,
+                    400605: cabbage,
+                    400604: 4,
+                }
                 batches = []
                 if wip:
                     # The mill finishes more high-grade sauce after the plan is made.
@@ -728,13 +753,13 @@ class ScheduleTests(unittest.TestCase):
             PARTICLE_DISMISS_POS[0] / 1920, PARTICLE_DISMISS_POS[1] / 1080
         )
 
-    def test_registered_as_independent_one_time_task(self):
-        self.assertIn(["src.tasks.onetime.home_order_task", "HomeOrderTask"], config["onetime_tasks"])
+    def test_orders_are_part_of_home_daily(self):
+        self.assertNotIn(["src.tasks.onetime.home_order_task", "HomeOrderTask"], config["onetime_tasks"])
 
 
 class JapaneseOrderScreenTests(unittest.TestCase):
     def setUp(self):
-        self.task = HomeOrderTask(screen_executor(), Mock())
+        self.task = HomeDailyTask(screen_executor(), Mock())
         self.task.lang = get_lang_accessor("en_US")
 
     def test_board_counter_and_four_insufficient_orders(self):
@@ -771,10 +796,17 @@ class JapaneseOrderScreenTests(unittest.TestCase):
             [Order(1200007, 35), Order(1200016, 21), Order(1200025, 28)],
         )
 
-    def test_real_inventory_quantity_ocr_and_default_switches(self):
+    def test_tilted_japanese_second_row_reads_quantity_and_identifies_orders(self):
+        frame = fixture_frame("ja_second_row.webp", 618, 430)
+        board = OrderBoard(self.task)
         self.assertEqual(
-            self.task.default_config, {"提交普通订单": False, "使用元素石炉转换": False, "自动开始制作并提交": True}
+            list(board._orders(frame, board_row(frame))),
+            [Order(1200005, 23), Order(351000, 280)],
         )
+
+    def test_real_inventory_quantity_ocr_and_default_switches(self):
+        for key in ("提交普通订单", "使用元素石炉转换", "家园订单"):
+            self.assertIs(self.task.default_config[key], False)
         bag = HomeInventory(self.task)
         frame = fixture_frame("inventory.jpg", 167, 160)
         self.task.loop = Mock(return_value=[None])

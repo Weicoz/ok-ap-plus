@@ -136,17 +136,8 @@ def _prepare_host_start(task, exit_after):
         task.exit_after_task = exit_after
         return None
 
-    # ok-script 3.0.27 的计划任务用 -t 模块路径.类名。旧路线快捷方式的数字序号可能指向同一宿主。
-    target = getattr(og.ok, "args", {}).get("task")
     load_plan = getattr(task, "load_scheduled_plan", None)
-    if (
-        not task.enabled
-        and not task.running
-        and task.support_schedule_task
-        and callable(load_plan)
-        and isinstance(target, str)
-        and target.rsplit(".", 1)[-1] == type(task).__name__
-    ):
+    if not task.enabled and not task.running and task.support_schedule_task and callable(load_plan):
         task.pending_plan = load_plan()
         task.trial = False
         return task.pending_plan

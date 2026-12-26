@@ -20,13 +20,55 @@
     "ja_JP": "音声検出を使用する",
     "ko_KR": "소리 감지 사용"
   },
+  "任意": {
+    "zh_TW": "任意",
+    "en_US": "Any",
+    "ja_JP": "任意",
+    "ko_KR": "아무나"
+  },
+  "任意角色": {
+    "zh_TW": "任意角色",
+    "en_US": "Any character",
+    "ja_JP": "任意のキャラクター",
+    "ko_KR": "임의 캐릭터"
+  },
+  "使用内置头像": {
+    "zh_TW": "使用內建頭像",
+    "en_US": "Using built-in portrait",
+    "ja_JP": "内蔵アイコンを使用",
+    "ko_KR": "내장 초상화 사용"
+  },
+  "兜底": {
+    "zh_TW": "備援",
+    "en_US": "Fallback",
+    "ja_JP": "既定",
+    "ko_KR": "기본"
+  },
   "入战判定时血条色带需要横贯的比例百分比。数值越高，越能排除零散红色像素；55 为原设定。": {
     "zh_TW": "判定進入戰鬥時，血條色帶須橫跨的寬度百分比。數值越高，越能排除零散的紅色像素。原始設定為 55。",
     "ja_JP": "戦闘開始と判定するために必要なHPバーの横幅の割合（%）です。値を上げると、点在する赤いピクセルによる誤検出を減らせます。初期値は55です。"
   },
+  "入战时从上到下依次匹配当前队伍，应用首个匹配的方案并跳过后续方案；均不匹配时由内置调度器兜底。修改后从下一场战斗生效。": {
+    "zh_TW": "進入戰鬥時由上而下依序比對目前隊伍，套用第一個符合的方案並跳過後續方案；皆不符合時由內建排程器備援。修改後從下一場戰鬥生效。",
+    "en_US": "Matches the current team from top to bottom when entering combat, applies the first matching plan and skips the rest, and falls back to the built-in scheduler if none match. Changes apply to the next fight.",
+    "ja_JP": "戦闘開始時に現在の編成を上から順に照合し、最初に一致したプランを適用して以降をスキップします。一致しない場合は内蔵スケジューラを使用します。変更は次の戦闘から反映されます。",
+    "ko_KR": "전투 진입 시 위에서부터 현재 팀을 차례대로 비교하여 처음 일치하는 계획을 적용하고 이후는 건너뜁니다. 모두 일치하지 않으면 내장 스케줄러로 대체됩니다. 변경 사항은 다음 전투부터 적용됩니다."
+  },
   "关闭后不再通过战斗倒计时数字进入战斗，可减少倒计时残留画面导致的误触发。": {
     "zh_TW": "關閉後，不再依據戰鬥倒數數字判定進入戰鬥，可減少倒數畫面殘留造成的誤判。",
     "ja_JP": "オフにすると、戦闘のカウントダウンの数字では戦闘開始を判定しません。数字が画面に残ったときの誤検出を減らせます。"
+  },
+  "内置兜底": {
+    "zh_TW": "內建備援",
+    "en_US": "Built-in",
+    "ja_JP": "内蔵既定",
+    "ko_KR": "내장 기본"
+  },
+  "内置兜底调度器": {
+    "zh_TW": "內建備援排程器",
+    "en_US": "Built-in fallback scheduler",
+    "ja_JP": "内蔵フォールバックスケジューラ",
+    "ko_KR": "내장 기본 스케줄러"
   },
   "切换战斗方案失败。{error}": {
     "zh_TW": "切換戰鬥方案失敗。{error}",
@@ -39,6 +81,12 @@
     "en_US": "Could not load the combat plan. {error}",
     "ja_JP": "戦闘プランを読み込めませんでした。{error}",
     "ko_KR": "전투 계획을 불러올 수 없습니다. {error}"
+  },
+  "可添加的战斗方案": {
+    "zh_TW": "可新增的戰鬥方案",
+    "en_US": "Available combat plans",
+    "ja_JP": "追加可能な戦闘プラン",
+    "ko_KR": "추가 가능한 전투 계획"
   },
   "启用倒计时检测": {
     "zh_TW": "啟用倒數偵測",
@@ -90,6 +138,12 @@
     "ja_JP": "プランフォルダーを開けません。",
     "ko_KR": "계획 폴더를 열 수 없습니다."
   },
+  "暂无可添加的自定义方案": {
+    "zh_TW": "暫無可新增的自訂方案",
+    "en_US": "No custom plans available to add",
+    "ja_JP": "追加できるカスタムプランがありません",
+    "ko_KR": "추가할 수 있는 사용자 정의 계획이 없습니다"
+  },
   "查看所选方案和入战时会执行其 meta.py，请只选择可信方案。": {
     "zh_TW": "檢視所選方案和進入戰鬥時會執行其 meta.py，請只選擇可信的方案。",
     "en_US": "Viewing the selected plan or entering combat runs its meta.py file. Only select plans you trust.",
@@ -114,11 +168,35 @@
     "ja_JP": "黄の攻撃サインを検知すると自動でパリィキーを押します。",
     "ko_KR": "노란 섬광 공격 신호가 감지되면 자동으로 패리 키를 누릅니다."
   },
+  "此方案不限固定角色，入战时按方案自定义条件匹配队伍。": {
+    "zh_TW": "此方案不限固定角色，進入戰鬥時依方案自訂條件比對隊伍。",
+    "en_US": "This plan has no fixed character requirements and matches the team using its custom condition.",
+    "ja_JP": "このプランは固定キャラクターの指定がなく、戦闘開始時に独自の条件で編成を照合します。",
+    "ko_KR": "이 계획은 고정 캐릭터 제한이 없으며 전투 진입 시 사용자 지정 조건으로 팀을 비교합니다."
+  },
   "此方案不限角色。": {
     "zh_TW": "此方案不限角色。",
     "en_US": "This plan works with any team.",
     "ja_JP": "このプランはどのキャラクターでも使用できます。",
     "ko_KR": "모든 캐릭터를 사용할 수 있습니다."
+  },
+  "添加、查看列表中的方案及入战时会执行其 meta.py，请只添加可信方案。": {
+    "zh_TW": "新增、檢視清單中的方案及進入戰鬥時會執行其 meta.py，請只新增可信的方案。",
+    "en_US": "Adding or viewing a plan in the list, or entering combat, runs its meta.py file. Only add plans you trust.",
+    "ja_JP": "リストへの追加・表示時および戦闘開始時に meta.py が実行されます。信頼できるプランのみ追加してください。",
+    "ko_KR": "목록에 계획을 추가·확인하거나 전투에 진입할 때 meta.py가 실행됩니다. 신뢰할 수 있는 계획만 추가하세요."
+  },
+  "添加战斗方案失败。{error}": {
+    "zh_TW": "新增戰鬥方案失敗。{error}",
+    "en_US": "Could not add the combat plan. {error}",
+    "ja_JP": "戦闘プランを追加できませんでした。{error}",
+    "ko_KR": "전투 계획을 추가할 수 없습니다. {error}"
+  },
+  "添加方案": {
+    "zh_TW": "新增方案",
+    "en_US": "Add plan",
+    "ja_JP": "プランを追加",
+    "ko_KR": "계획 추가"
   },
   "游戏改键时填写对应键名。鼠标键用 mouse_left、mouse_right 或 mouse_middle。": {
     "zh_TW": "遊戲改鍵時填寫對應鍵名。滑鼠鍵用 mouse_left、mouse_right 或 mouse_middle。",

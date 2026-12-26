@@ -67,6 +67,7 @@ def _number(value, minimum=0, maximum=2147483647):
 
 def _check(text, value):
     check = QCheckBox(text)
+    check.setCursor(Qt.CursorShape.PointingHandCursor)
     check.setChecked(value)
     return check
 
@@ -674,6 +675,8 @@ class SuperQueueTab(CustomTab):
 
     def _name(self, m):
         if m == PRODUCTION:
+            if self.preview and not self.preview.plan.production:
+                return self.tr("定时收菜出售")
             return self.tr("随队制作")
         if m.kind not in self._names:
             self._names[m.kind] = self.choices(m.kind)
@@ -699,7 +702,7 @@ class SuperQueueTab(CustomTab):
             plan = state.plan if state else self.plan
             history = state.history if state else {}
         members = {m.id: m for m in plan.members}
-        if plan.production:
+        if plan.production or PRODUCTION.id in history:
             members[PRODUCTION.id] = PRODUCTION
         rows = []
         if page == "events":
@@ -743,7 +746,9 @@ class SuperQueueTab(CustomTab):
                         uid,
                         [
                             self._name(m),
-                            self.kinds.get(m.kind, self.tr("制作")),
+                            self.tr("定时收菜出售")
+                            if m == PRODUCTION and not plan.production
+                            else self.kinds.get(m.kind, self.tr("制作")),
                             mode,
                             _stamp(due) if m.enabled else "—",
                             status,

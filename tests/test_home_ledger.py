@@ -15,6 +15,7 @@ from src.home.terminal import (
     _settle,
     allocate_batches,
     available_stock,
+    batch_remaining,
 )
 
 
@@ -77,6 +78,7 @@ class LedgerTests(unittest.TestCase):
             state = self.scan({350000: count}, at)
             self.assertEqual(state["requests"][0]["remaining"], owed)
         self.assertEqual([b["item"] for b in state["batches"]], [1200001])
+        self.assertEqual(batch_remaining(state["batches"][0]), 1)
         self.assertFalse(self.scan({1200001: 5}, 101)["batches"])
 
     def test_owner_restart_virtual_and_stale_writes(self):
@@ -99,14 +101,37 @@ class LedgerTests(unittest.TestCase):
         self.assertFalse(t.read()["requests"])
         self.assertEqual(available_stock(t.read())[350000], 0)
 
+    def test_refresh_virtual_request_resets_lines_without_refunding_confirmed_inputs(self):
+        self.scan({350000: 8})
+        recipe = VirtualRecipe(((350000, 4), (350000, 4)), "test")
+        rid = self.t.add_request(recipe, 1, owner="home.orders")
+        rev = self.t.confirm_consumption(rid, rid, {0: (350000, 4)})
+        before = self.path.read_bytes()
+        with self.assertRaises(ValueError):
+            self.t.replace_virtual_request(rev, "home.orders", VirtualRecipe((), "test"))
+        self.assertEqual(self.path.read_bytes(), before)
+        updated = self.t.replace_virtual_request(rev, "home.orders", VirtualRecipe(((350000, 4),), "test"))
+        snapshot = self.t.read()
+        (row,) = snapshot["requests"]
+        self.assertEqual(updated, rev + 1)
+        self.assertEqual(row["id"], updated)
+        self.assertNotIn("consumed_slots", row)
+        self.assertEqual(available_stock(snapshot)[350000], 4)
+        regular = self.t.add_request(350000, 1, owner="other")
+        with self.assertRaises(ValueError):
+            self.t.replace_virtual_request(regular, "other", None)
+        self.assertEqual([r["id"] for r in self.t.read()["requests"]], [updated, regular])
+
     def test_forge_budget_split_scan_reboot_and_late_requests(self):
         self.scan({50045: 3, 50028: 1, 702: 400})
         self.t.add_request(50045, 2)
         self.t.add_request(50028, 1)
         self.start(50045, 2, {702: 400})
+        self.assertEqual(batch_remaining(self.t.read()["batches"][0]), 2)
         self.t.add_request(50028, 1)
         state = self.scan({50045: 4}, 105)
         self.assertEqual(state["batches"][0]["received"], 1)
+        self.assertEqual(batch_remaining(state["batches"][0]), 1)
         self.t = HomeTerminal("A")
         state = self.scan({50028: 3, 50045: 4}, 106)
         self.assertFalse(state["batches"])

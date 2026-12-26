@@ -1,5 +1,5 @@
 {
-  "cn": "35102511",
+  "cn": "36013498",
   "examples": {
     "chiyo": {
       "event": [
@@ -148,7 +148,26 @@
         "丰壤星律罗盘"
       ]
     },
+    "home_sales": {
+      "title": [
+        "货品出售"
+      ],
+      "confirm_sale": [
+        "是否确认出售选中的货品？"
+      ],
+      "confirm_materials": [
+        "确定售卖基础素材么，加工后产品会获得更多收益"
+      ],
+      "confirm_button": [
+        "确认"
+      ]
+    },
     "home_production": {
+      "batch_duration": [
+        "1小时7分钟",
+        "16分钟40秒",
+        "2秒"
+      ],
       "start_hatching": [
         "开始孵化"
       ],
@@ -179,6 +198,48 @@
       ],
       "remaining_label": [
         "剩余奇波"
+      ]
+    },
+    "kibo_hut": {
+      "all_huts": [
+        "所有小屋"
+      ],
+      "hut_controls": [
+        "移动奇波",
+        "整理小屋",
+        "放生",
+        "奇波小屋"
+      ],
+      "filter_heading": [
+        "筛选范围",
+        "特殊奇波类型"
+      ],
+      "shiny": [
+        "异色"
+      ],
+      "star_color": [
+        "星彩"
+      ],
+      "flash": [
+        "闪光"
+      ],
+      "confirm": [
+        "确认"
+      ],
+      "filtering": [
+        "奇波筛选中"
+      ],
+      "evolve_title": [
+        "奇波成长"
+      ],
+      "evolve_confirm_body": [
+        "奇波成长不可逆转，确认要继续吗？"
+      ],
+      "click_continue": [
+        "点击继续"
+      ],
+      "click_end": [
+        "点击结束"
       ]
     },
     "login": {
@@ -429,48 +490,6 @@
     "skip_dialog": {
       "skip_story_prompt": [
         "普罗米利亚之上，旅途还将继续，是否确认跳过本段剧情？"
-      ]
-    },
-    "kibo_hut": {
-      "all_huts": [
-        "所有小屋"
-      ],
-      "hut_controls": [
-        "移动奇波",
-        "整理小屋",
-        "放生",
-        "奇波小屋"
-      ],
-      "filter_heading": [
-        "筛选范围",
-        "特殊奇波类型"
-      ],
-      "shiny": [
-        "异色"
-      ],
-      "star_color": [
-        "星彩"
-      ],
-      "flash": [
-        "闪光"
-      ],
-      "confirm": [
-        "确认"
-      ],
-      "filtering": [
-        "奇波筛选中"
-      ],
-      "evolve_title": [
-        "奇波成长"
-      ],
-      "evolve_confirm_body": [
-        "奇波成长不可逆转，确认要继续吗？"
-      ],
-      "click_continue": [
-        "点击继续"
-      ],
-      "click_end": [
-        "点击结束"
       ]
     }
   },

@@ -12,6 +12,7 @@ from itertools import pairwise
 from random import Random
 
 from .limits import TimeLimit
+from .list_schedule import _blocks, list_schedule
 from .model import Interval, Mode, Problem, Solution
 from .profiles import delays
 from .solver import _bounds
@@ -25,8 +26,19 @@ def _moves(problem: Problem, jobs: dict[int, Interval], locked: set[int]) -> Ite
         if line:
             previous[i] = line[-1]
         line.append(i)
+    consumers: dict[int, list[int]] = defaultdict(list)
+    producers_at: dict[tuple[int, int], int] = {}
+    for r_idx, r in enumerate(problem.reservoirs):
+        for p, delta in r.ends.items():
+            if delta > 0 and p in jobs:
+                producers_at.setdefault((r_idx, jobs[p].end), p)
+        for c, delta in r.starts.items():
+            if delta < 0 and c in jobs:
+                consumers[c].append(r_idx)
     current = max(jobs, key=lambda i: jobs[i].end)
-    while True:
+    visited = set()
+    while current not in visited:
+        visited.add(current)
         job = jobs[current]
         t = problem.tasks[current]
         if current not in locked:
@@ -40,6 +52,12 @@ def _moves(problem: Problem, jobs: dict[int, Interval], locked: set[int]) -> Ite
             return
         parent = next((p for p in t.predecessors if jobs[p].end == job.start), None)
         if parent is None:
+            for r_idx in consumers.get(current, ()):
+                cand = producers_at.get((r_idx, job.start))
+                if cand is not None and cand not in visited:
+                    parent = cand
+                    break
+        if parent is None:
             parent = previous.get(current)
             if parent is None or jobs[parent].end != job.start:
                 return
@@ -48,7 +66,17 @@ def _moves(problem: Problem, jobs: dict[int, Interval], locked: set[int]) -> Ite
         current = parent
 
 
-def _insert(problem: Problem, jobs: dict[int, Interval], locked: set[int], i: int, mode: Mode, pos: int):
+def _insert(
+    problem: Problem,
+    jobs: dict[int, Interval],
+    locked: set[int],
+    i: int,
+    mode: Mode,
+    pos: int,
+    *,
+    replay=None,
+    symmetry=None,
+):
     lines = defaultdict(list)
     for k in sorted(jobs, key=lambda k: jobs[k].start):
         lines[jobs[k].machine].append(k)
@@ -57,6 +85,38 @@ def _insert(problem: Problem, jobs: dict[int, Interval], locked: set[int], i: in
     old.pop(old_pos)
     target = lines[mode.machine]
     target.insert(pos, i)
+    if replay is not None:
+        assert symmetry is not None
+        if any(symmetry[k] == symmetry[i] and (k < i) != (j < pos) for j, k in enumerate(target) if k != i):
+            return None
+        # Plain precedence bounds start consumers before their inputs arrive.
+        # Replay the proposed machine chains against actual delivery events.
+        tasks = list(problem.tasks)
+        for line in lines.values():
+            previous = ()
+            for k in line:
+                job = jobs[k]
+                assigned = mode if k == i else Mode(job.machine, job.end - job.start)
+                preds = tasks[k].predecessors
+                if previous and previous[0] not in preds:
+                    preds = preds + previous
+                tasks[k] = replace(tasks[k], optional=False, modes=(assigned,), predecessors=preds)
+                previous = (k,)
+        trial = list_schedule(replace(problem, tasks=tuple(tasks)), active=jobs, limit=replay)
+        if trial.makespan is None:
+            return None
+        result = {k: trial.intervals[k] for k in jobs}
+    else:
+        result = _earliest(problem, jobs, locked, i, mode, lines)
+        if result is None:
+            return None
+    if jobs[i].machine != mode.machine:
+        return result, (i, mode.machine), (i, jobs[i].machine)
+    key = (min(i, target[pos + 1]), max(i, target[pos + 1])) if old_pos != pos else (i, i)
+    return result, key, key
+
+
+def _earliest(problem, jobs, locked, i, mode, lines):
     local = {k: index for index, k in enumerate(jobs)}
     edges = tuple((local[a], local[b]) for line in lines.values() for a, b in pairwise(line))
     tasks = []
@@ -82,18 +142,27 @@ def _insert(problem: Problem, jobs: dict[int, Interval], locked: set[int], i: in
     }
     if delays(problem, result) is not None:
         return None
-    if jobs[i].machine != mode.machine:
-        return result, (i, mode.machine), (i, jobs[i].machine)
-    key = (min(i, target[pos + 1]), max(i, target[pos + 1])) if old_pos != pos else (i, i)
-    return result, key, key
+    return result
 
 
 def tabu(
-    problem: Problem, initial: Solution, locked: set[int], rng: Random, limit: TimeLimit, rounds: int, budget: int
+    problem: Problem,
+    initial: Solution,
+    locked: set[int],
+    rng: Random,
+    limit: TimeLimit,
+    rounds: int,
+    budget: int,
+    *,
+    dispatch=False,
 ):
     jobs = {i: j for i, j in enumerate(initial.intervals) if j is not None}
     if not jobs:
         return initial
+    symmetry = None
+    if dispatch:
+        _, _, classes = _blocks(problem)
+        symmetry = {i: group[0] for group in classes.values() for i in group}
     best = initial
     expiry = {}
     nodes = 0
@@ -107,7 +176,7 @@ def tabu(
             if nodes >= budget or limit.reached():
                 break
             nodes += 1
-            move = _insert(problem, jobs, locked, i, mode, pos)
+            move = _insert(problem, jobs, locked, i, mode, pos, replay=limit if dispatch else None, symmetry=symmetry)
             if move is None:
                 continue
             candidate, key, reverse = move

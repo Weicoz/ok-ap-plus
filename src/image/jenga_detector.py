@@ -521,7 +521,7 @@ class JengaDetector:
                 and np.mean(abs(self._piece_template(detail, piece)) > 5) >= 0.55
             ):
                 return 0.46
-            return 0.50
+            return 0.495
 
         def receiving_faces(pieces):
             return [

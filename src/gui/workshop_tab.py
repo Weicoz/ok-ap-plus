@@ -99,7 +99,7 @@ class InstalledDialog(WorkshopDialog):
     def _uninstall(self):
         message = f"{self.row['name']}   {self.row['version']}\n"
         if self.row["type"] == "combat":
-            message += self.tr("将删除本地文件。若正在使用此战斗方案，将恢复内置方案。")
+            message += self.tr("将删除本地文件。若已加入战斗方案列表，将从列表中移除。")
         else:
             message += self.tr("将删除本地文件。")
         if self.row["modified"]:

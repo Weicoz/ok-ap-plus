@@ -4,8 +4,8 @@
 10 块。做出的板被其他配方消耗后，已完成数量不变。
 
 家园订单将选中的卡片组成一份
-[虚拟配方 `VirtualRecipe`](#虚拟配方和普通配方用同一个下单接口)，直接调用
-`add_request(recipe, 1)` 下单。首次进入时，调度器先同步库存，再为材料齐备的
+[虚拟配方 `VirtualRecipe`](#虚拟配方和普通配方用同一个下单接口)，调用
+`replace_virtual_request` 更新本账号的看板请求。首次进入时，调度器先同步库存，再为材料齐备的
 虚拟配方按 `consumer` 名称查找消耗函数。确认全部原料已消耗后，记为产出 1 件，订单完成。
 
 每个账号共用一本账。终端保存制作请求、库存快照和制作批次。调度器每次根据账本重
@@ -110,7 +110,7 @@ ID。示例中第 1 次保存是更新库存，第 2、4 次是添加请求，�
 ### 虚拟配方和普通配方用同一个下单接口
 
 普通物品和装备下单时传整数 ID。家园订单把卡片需求和消耗函数的注册名放入
-`VirtualRecipe`，直接把它作为 `add_request` 的第一个参数。
+`VirtualRecipe`，按本次盘点的账本版本替换上一次看板请求。
 
 ```python
 from src.home.terminal import VirtualRecipe
@@ -119,7 +119,12 @@ recipe = VirtualRecipe(
     ingredients=((350000, 4), (350000, 3), (1200001, 1)),
     consumer="home.submit_orders",
 )
-request_id = terminal.add_request(recipe, 1, owner="home.orders", kiln=kiln)
+request_id = terminal.replace_virtual_request(
+    snapshot["revision"],
+    "home.orders",
+    recipe,
+    kiln=kiln,
+)
 ```
 
 每次消耗这些原料，产出 1 个虚拟物品。这里需要两份软木板，分别为 4 块和 3 块，
@@ -307,9 +312,54 @@ Consume = Callable[[BaseGameTask, Inputs, Confirm], None]
 失败或未扫到对应物品时也保留原记录。详见
 [账本算法和算例](home_terminal_ledger_design.md)。
 
+### 全量配平与排程
+
+`plan()` 首次使用时读取 `assets/data/home_planner_meta.json` 和
+`assets/data/home_planner.npz`（仅持久化 7 个运行时数组：料理组合、磨坊原料、
+依赖闭包、关键路径深度与瓶颈权重），校验源文件、元数据、数组和运行时配方表。
+缓存缺失或失效时，按需从当前配方展开依赖、磨坊原料和料理组合。
+更新配方或订单数据后，运行 `uv run --locked python tools/home/build_planner_data.py`
+重新生成这两个文件。运行时只读缓存。
+
+1. 按共享材料合并需求：无分支的同轨单变体 DAG 走确定性闭式快路径，其余情况统一通过
+   `scipy.optimize.milp`（HiGHS 整数规划，`mip_rel_gap=0` 并在求解后做纯整数约束复核）
+   按字典序配平各配方的整数生产次数：先最小化总缺口（高变体家族优先尝试零缺口直解），
+   再在凹目录顺序偏置下最小化总生产次数。装备互斥掉落池以线性覆盖与互斥约束保证
+   “仅当所有候选池均被更早组锁定时才跳过”。双轨（受限/放开元素窑）需求严格隔离，
+   放开轨道的产物不回流给受限需求，受限缺口也不泄漏到放开轨道。
+   `lightweight=True` 在配平后返回。
+2. 预览（`executing=False`）允许按配平缺口补料。执行（`executing=True`）只使用现货
+   和按时到达的在制品：若存在缺料，先调用 `solve_executable_mix()` 在真实
+   `现货 + 在制品` 上做零缺口两步 MILP（先最大化可完成的目标总次数，再固定目标次数并
+   最小化上游生产次数；任何提前退出的可行解都会先做自顶向下收缩并复核整数约束，
+   消除多余中间品，复核不通过则安全降级）。`Plan.missing` 仍保留全量配平缺口，
+   `Plan.status` 仅在全量配平、可执行配比与排程三阶段均证最优时为 `optimal`，
+   任一阶段未证最优即降级标注为 `feasible`。当某单变体中间品存在较晚在制品时，
+   小规模精确排程仍允许按需生成本地替代块以提前完工。
+3. 排程模型最多 12 个任务块时走精确搜索。超过 12 个时固定配平（或零缺口可执行配比）结果，
+   按材料到达和机器释放事件生成全量初解，同一时刻先入库再开工。
+   剩余预算用于大邻域搜索（LNS）和禁忌搜索（Tabu）。精修超时保留已有可行解。
+   `Plan.makespan` 是最后一批结束时刻距规划起点的秒数，空计划为 0。
+4. `PlanningOptions` 默认规划预算为 150 ms，精确排程节点上限为 3000，
+   锻造追加试算上限为 50 ms。多请求全量规划未成功且预算允许时，才可能重试最多前三条。
+   `Plan.degraded` 标示前缀或就绪批次兜底。
+5. 可制作上限查询 `craftable_bound()` / `max_craftable()` 在必要的前置基线核对后，
+   直接调用单次 MILP（`solve_max_craftable()`）最大化新增产量，按 HiGHS 状态与保守对偶界
+   给出精确的 `(quantity, proven, upper)`，不再做多次二分试探。
+
+看板 `select_orders()` 单独计时（500 ms 总预算），统一走同一套 MILP 模型（不按卡片数切启发式）：
+先验证已有请求的最小缺料基线，再在不增加既有缺料总数的前提下（允许保留已验证基线中的独立缺料），
+最大化整卡选中数 $K$，再按 16 卡分块字典序 MILP 严格锁定看板顺序最前的 $K$ 张组合，
+最后最小化总生产次数。允许用可制作的物品交单；总预算耗尽仍未判定时
+抛出 `OrderSelectionTimeout` 以保护旧订单，家园每日捕获后保留旧订单并继续独立制作与出售步骤。
+
+运行 `uv run --locked python -m unittest tests.test_home_planner_scale` 可复测。
+计时包含配平、排程和读取总完工时间，初解测试单独跳过精修。测试在内存中构造账本，
+计时结束后独立回放库存和机器占用。
+
 ### run_once() 执行一次调度
 
-`run_once(task, terminal, *, scanned=None, include_equipment=True)`
+`run_once(task, terminal, *, scanned=None, include_equipment=True, options=DEFAULT_OPTIONS)`
 每次新建 `ProductionSession`。状态由 `task.loop` 驱动，只在内存
 中推进。首次进入时先同步并核验库存，再交付当前材料齐备的虚拟配方。
 
@@ -318,14 +368,20 @@ Consume = Callable[[BaseGameTask, Inputs, Confirm], None]
 2. `CONSUME_READY` 检查虚拟配方。能消耗时退出建筑并调用已注册函数，按确认结果回
    到同步或报告阻塞。
 3. `PROBE_BUILDINGS` 用 `production_steps` 确定普通建筑，
-   `BuildingSession.probe_all` 按实例读取空槽。
-4. `PLAN` 调用 `plan(executing=True)`。先展开装备所需中间物，再去掉锻造工序。求
-   解预算不足或不可行时尝试请求前缀、单步降级。
+   `BuildingSession.probe_all` 按实例读取空槽。若材料已配平但排程超时，保留等待
+   到料的下游工序，以便按原料到货时间回访。
+4. `PLAN` 调用 `plan(executing=True)`。先展开装备所需中间物，再去掉锻造工序。
+   当原料分批到货、现货只够做首批的一部分时，按现货可做的数量拆批，
+   由排程器核对各批的用料和开工时间。若材料已配平但排程超时，
+   沿用配平数量，按现货、配方单批上限和实测空槽分批开工。
+   每批预留对应耗材，尚未入包的产物不能供下一批使用。未能配平时尝试请求前缀，
+   仍无法排程时最多派发一批现货能支持的数量。
 5. `DISPATCH` 优先复用当前面板，逐批复核实际库存、空槽、账号和修订号。按实际结果
    确认开工，数量或版本变化时重新同步。
-6. `WAIT` 只按真实批次到期和外部满槽退避时间唤醒。在最早唤醒时间前调用锻造空隙
+6. `WAIT` 在有料可做且候选建筑都满槽时核对领取篮子。发现成品则统一收取并重新盘点，
+   每次回访最多因篮子触发一次。之后按开工预览、账本到期和外部满槽退避时间唤醒。在最早唤醒时间前调用锻造空隙
    执行器。无普通待办时也可锻造。退出建筑后返回 `("waiting", wake_at)`，无法推进
-   且无后续唤醒时尝试单步开工，仍无法推进则返回 `("blocked", (reason, message))`。
+   且无后续唤醒时尝试开工一批，仍无法推进则返回 `("blocked", (reason, message))`。
 
 调度器按终端实例缓存批次对应的建筑实例和满槽退避次数，换号时清空。
 每次调用都会清空锁定配方。面板位置、当前计划和状态游标不持久化。
@@ -433,7 +489,10 @@ sequenceDiagram
 - **估算时间。** 优先用能可靠读取的完成时间。没有可靠倒计时时，先按同一建筑串
   行、不同建筑并行估算。
   `eta_at = max(确认开工时刻, 该建筑排在前面的最后完成时刻) + 实际次数 × 配方秒数`。
-  `wake_at` 取能凑齐一次开工或整单交付所需材料、满槽建筑释放自有槽位、外部占槽退避到期、
+  普通制作同时核对开工预览中的加速时间和基础时间。基础时间与配方及实际次数一致时，
+  另按同一建筑的队列顺序累加加速时间，小时级时长取显示分钟的最后一秒。该时间只用于本轮提前收取一次，
+  不改账本的 `eta_at`。识别失败或重启后使用原估算。
+  `wake_at` 取提前收取、能凑齐一次开工或整单交付所需材料、满槽建筑释放自有槽位、外部占槽退避到期、
   锻造到期和普通批次全部到期中的最早时刻。自有槽位和外部占槽并存时同时考虑两者。
   手动制作等待期间可通过 `due_for_collection` 检查其他到期批次并提前收取。
   旧批次缺少实例号时，仅在同类建筑唯一时归入该实例，不持久化屏幕位置。
@@ -604,7 +663,7 @@ sequenceDiagram
 | [家园终端页面](home_terminal_callers.md#2-家园终端页面) | 读取、预览、下单、取消，更新背包和制作按钮只启动对应任务 |
 | [手动制作](home_terminal_callers.md#4-手动制作怎样持续执行) | 调用 `run_once()`，开工后继续调度，等待期间允许用户停止，无法制作时显示原因 |
 | [更新背包库存、自动补货](home_terminal_callers.md#3-更新背包和自动补货) | 调用 `refresh_inventory()`，按规则下固定数量。独立运行时可选择继续制作 |
-| [家园订单](home_terminal_callers.md#5-家园订单怎样提交虚拟配方和提供消耗函数) | 将选中的卡片组成 `VirtualRecipe`，调用 `add_request(recipe, 1, owner="home.orders", kiln=kiln)`。提供看板操作函数，材料到齐后由调度器调用 |
+| [家园订单](home_terminal_callers.md#5-家园订单怎样提交虚拟配方和提供消耗函数) | 将选中的卡片组成 `VirtualRecipe`，调用 `replace_virtual_request` 更新订单。提供看板操作函数，材料到齐后由调度器调用 |
 | [超级队列](home_terminal_callers.md#6-超级队列的两个入口) | 终端下单成员只加请求。随队制作成员调用 `run_once()`，等待时可让其他成员运行 |
 | [一键日常、家园每日、账号管理](home_terminal_callers.md#7-账号和日常任务) | 在正确的账号下复用各子任务。只收取未扫描时不更新制作进度 |
 

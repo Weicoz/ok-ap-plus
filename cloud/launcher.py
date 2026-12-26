@@ -91,6 +91,8 @@ class WindowChoiceApp(OK):
     def __init__(self, config, *, cloud_profile=None, cloud_browser=None):
         self.cloud_profile = cloud_profile
         self.cloud_browser = cloud_browser
+        self._fail_on_headless_task_error = False
+        self._headless_task_failed = False
         super().__init__(config)
 
     def get_onetime_task(self, task):
@@ -102,6 +104,24 @@ class WindowChoiceApp(OK):
         }:
             raise ValueError("Legacy task removed. Open Super Queue and import its plan.")
         return super().get_onetime_task(task)
+
+    def run_task(self, task=1, exit_after=False):
+        try:
+            return super().run_task(task, exit_after=exit_after)
+        except Exception:
+            if getattr(self, "_fail_on_headless_task_error", False):
+                self._headless_task_failed = True
+            raise
+
+    def start(self):
+        self._fail_on_headless_task_error = True
+        self._headless_task_failed = False
+        try:
+            super().start()
+        finally:
+            self._fail_on_headless_task_error = False
+        if self._headless_task_failed:
+            raise SystemExit(1)
 
     def init_device_manager(self):
         if self.device_manager is None:

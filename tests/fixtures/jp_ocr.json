@@ -1,6 +1,6 @@
 {
-  "cn": "35102511",
-  "jp": "35107086",
+  "cn": "36013498",
+  "jp": "36073714",
   "examples": {
     "chiyo": {
       "event": [
@@ -149,7 +149,26 @@
         "豊穣の星律コンパス"
       ]
     },
+    "home_sales": {
+      "title": [
+        "商品の売却"
+      ],
+      "confirm_sale": [
+        "選択した商品を売却しますか？"
+      ],
+      "confirm_materials": [
+        "基本素材を売却しますか？加工後の製品はより高い利益を得られます。"
+      ],
+      "confirm_button": [
+        "確認"
+      ]
+    },
     "home_production": {
+      "batch_duration": [
+        "1時間7分",
+        "16分40秒",
+        "2秒"
+      ],
       "start_hatching": [
         "孵化開始"
       ],
@@ -168,10 +187,10 @@
         "ランクアップ確率：無"
       ],
       "prefer_low_quality": [
-        "低品質食材を優先"
+        "低品質食材優先"
       ],
       "prefer_high_quality": [
-        "高品質食材を優先"
+        "高品質食材優先"
       ]
     },
     "kibo_pair": {
@@ -180,6 +199,48 @@
       ],
       "remaining_label": [
         "残りキボ"
+      ]
+    },
+    "kibo_hut": {
+      "all_huts": [
+        "すべての小屋"
+      ],
+      "hut_controls": [
+        "キボ移動",
+        "小屋の整理",
+        "お別れ",
+        "キボ小屋"
+      ],
+      "filter_heading": [
+        "絞り込み範囲",
+        "レアなキボの種類"
+      ],
+      "shiny": [
+        "異彩"
+      ],
+      "star_color": [
+        "星彩"
+      ],
+      "flash": [
+        "輝く"
+      ],
+      "confirm": [
+        "確認"
+      ],
+      "filtering": [
+        "キボ絞り込み中"
+      ],
+      "evolve_title": [
+        "キボ成長"
+      ],
+      "evolve_confirm_body": [
+        "キボを成長させると後戻りできません。続けますか？"
+      ],
+      "click_continue": [
+        "タップして続行"
+      ],
+      "click_end": [
+        "タップして終了"
       ]
     },
     "login": {
@@ -430,48 +491,6 @@
     "skip_dialog": {
       "skip_story_prompt": [
         "ストーリーをスキップしますか？"
-      ]
-    },
-    "kibo_hut": {
-      "all_huts": [
-        "すべての小屋"
-      ],
-      "hut_controls": [
-        "キボ移動",
-        "小屋の整理",
-        "お別れ",
-        "キボ小屋"
-      ],
-      "filter_heading": [
-        "絞り込み範囲",
-        "レアなキボの種類"
-      ],
-      "shiny": [
-        "異彩"
-      ],
-      "star_color": [
-        "星彩"
-      ],
-      "flash": [
-        "輝く"
-      ],
-      "confirm": [
-        "確認"
-      ],
-      "filtering": [
-        "キボ絞り込み中"
-      ],
-      "evolve_title": [
-        "キボ成長"
-      ],
-      "evolve_confirm_body": [
-        "キボを成長させると後戻りできません。続けますか？"
-      ],
-      "click_continue": [
-        "タップして続行"
-      ],
-      "click_end": [
-        "タップして終了"
       ]
     }
   },

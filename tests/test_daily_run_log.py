@@ -393,7 +393,13 @@ class _RunnerTask(SimpleNamespace):
             screenshot=Mock(),
             current_user="",
             current_account_id="",
+            executor=SimpleNamespace(check_enabled=Mock()),
         )
+
+    def loop(self, *args, **kwargs):
+        # 上游 DailyQueue 依赖任务循环逐成员推进；单轮跑完即 return，生成器随之关闭。
+        while True:
+            yield None
 
 
 class TestDailyRunnerLedger(unittest.TestCase):
@@ -627,7 +633,10 @@ class TestDailyRunnerLedger(unittest.TestCase):
         status_file = artifact_dir / "status.json"
         status_content = f'{{"run_id": "{run_id}", "state": "running"}}\n'
         status_file.write_text(status_content, encoding="utf-8")
-        self.task.executor = SimpleNamespace(current_task=SimpleNamespace(artifact_directory=str(artifact_dir)))
+        self.task.executor = SimpleNamespace(
+            current_task=SimpleNamespace(artifact_directory=str(artifact_dir)),
+            check_enabled=Mock(),
+        )
         runner = DailyTaskRunner(self.task, self.plan)
         runner.run()
 

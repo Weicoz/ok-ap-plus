@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import sys
 import unittest
 from contextlib import nullcontext
@@ -935,44 +936,86 @@ class TestMetadataDictionary(unittest.TestCase):
         with self.assertRaisesRegex(NotImplementedError, "DefaultScheduler"):
             combat.combat_once()
 
-    def test_selected_plan_is_loaded_at_entry_and_stays_importable_until_fight_ends(self):
+    def test_selected_plans_are_loaded_in_priority_order_and_skip_remaining(self):
         directory = Path(self.enterContext(TemporaryDirectory())) / "combat"
         self.enterContext(patch.object(registry, "COMBAT_DIR", directory))
         self.assertEqual(registry.plan_labels(), {"": META["name"]})
-        with registry.load_plan(registry.selected_plan()) as meta:
+        self.assertEqual(registry.selected_plans(), ())
+        with registry.load_plan("") as meta:
             self.assertIs(meta, META)
         self.assertFalse(directory.exists())
+
+        def write_plan(key: str, char_import: str, char_expr: str, *, extra: str = "") -> Path:
+            folder = directory / key
+            folder.mkdir(parents=True, exist_ok=True)
+            (folder / "helper.py").write_text(f"tag = {key!r}", encoding="utf-8")
+            (folder / "meta.py").write_text(
+                dedent(f"""\
+                from pathlib import Path
+                from src.combat import BaseScheduler
+                {char_import}
+                Path(__file__).with_suffix(".ran").write_text("ran", encoding="utf-8")
+                class Rotation(BaseScheduler):
+                    def run(self):
+                        from .helper import tag
+                        self.combat.task.events.append((tag, __name__))
+                META = {{"name": {key!r}, "scheduler": Rotation, "chars": ({char_expr}, None, None){extra}}}
+            """),
+                encoding="utf-8",
+            )
+            return folder
+
+        first_dir = write_plan("first", "from src.char.starborn import Starborn", "Starborn")
+        second_dir = write_plan("second", "from src.char.tushan_xiaoyu import TushanXiaoyu", "TushanXiaoyu")
+        spy_dir = write_plan("spy", "from src.char.abby import Abby", "Abby")
+
         task = GameTask()
         task.events = []
         combat = Combat(task, team_manager=TeamManager())
         combat.team_manager.team_state = lambda frame: task.hud
-        combat.team_manager.observe = Mock(return_value=(TeamSlot(char_name="Starborn"), TeamSlot(), TeamSlot()))
-        for key in ("first", "second"):
-            folder = directory / key
-            folder.mkdir(parents=True)
-            (folder / "helper.py").write_text(f"tag = {key!r}", encoding="utf-8")
-            (folder / "meta.py").write_text(
-                dedent("""\
-                from src.combat import BaseScheduler
-                from src.char.starborn import Starborn
-                class Opening(Starborn):
-                    pass
-                class Rotation(BaseScheduler):
-                    def run(self):
-                        from .helper import tag
-                        self.combat.require_char(Opening)
-                        self.combat.task.events.append((tag, __name__))
-                META = {"name": "Same label", "scheduler": Rotation, "chars": (Opening, None, None)}
-            """),
-                encoding="utf-8",
-            )
-            registry.select_plan(key)
-            self.assertTrue(combat.combat_once())
-        self.assertEqual([tag for tag, _ in task.events], ["first", "second"])
+        combat.team_manager.observe = Mock(
+            return_value=(TeamSlot(char_name="Starborn"), TeamSlot(char_name="TushanXiaoyu"), TeamSlot())
+        )
+
+        # First plan matches -> second and spy must not even be imported.
+        registry.select_plans(["first", "second", "spy"])
+        self.assertTrue(combat.combat_once())
+        self.assertEqual(combat.plan_key, "first")
+        self.assertEqual([tag for tag, _ in task.events], ["first"])
+        self.assertTrue((first_dir / "meta.ran").exists())
+        self.assertFalse((second_dir / "meta.ran").exists())
+        self.assertFalse((spy_dir / "meta.ran").exists())
         for _, package in task.events:
             self.assertNotIn(package, sys.modules)
             self.assertNotIn(package + ".helper", sys.modules)
-        (directory / "second" / "meta.py").unlink()
+
+        # Swap priority -> second matches first and first is not executed.
+        for folder in (first_dir, second_dir, spy_dir):
+            (folder / "meta.ran").unlink(missing_ok=True)
+        task.events.clear()
+        registry.select_plans(["second", "first", "spy"])
+        self.assertTrue(combat.combat_once())
+        self.assertEqual(combat.plan_key, "second")
+        self.assertEqual([tag for tag, _ in task.events], ["second"])
+        self.assertTrue((second_dir / "meta.ran").exists())
+        self.assertFalse((first_dir / "meta.ran").exists())
+        self.assertFalse((spy_dir / "meta.ran").exists())
+
+        # Team only matches second -> first is loaded, rejected, cleaned up, second wins, spy skipped.
+        for folder in (first_dir, second_dir, spy_dir):
+            (folder / "meta.ran").unlink(missing_ok=True)
+        task.events.clear()
+        combat.team_manager.observe = Mock(return_value=(TeamSlot(char_name="TushanXiaoyu"), TeamSlot(), TeamSlot()))
+        registry.select_plans(["first", "second", "spy"])
+        self.assertTrue(combat.combat_once())
+        self.assertEqual(combat.plan_key, "second")
+        self.assertEqual([tag for tag, _ in task.events], ["second"])
+        self.assertTrue((first_dir / "meta.ran").exists())
+        self.assertTrue((second_dir / "meta.ran").exists())
+        self.assertFalse((spy_dir / "meta.ran").exists())
+
+        # Deleting a listed plan fails loudly when reached during entry.
+        (second_dir / "meta.py").unlink()
         task.battle_visible = False
         self.assertFalse(combat.combat_once(raise_if_not_found=False))
         task.battle_visible = True
@@ -988,19 +1031,102 @@ class TestMetadataDictionary(unittest.TestCase):
         factory = Mock(return_value=None)
         match = Mock(return_value=False)
         selected = {"scheduler": factory, "chars": (Starborn, None, None), "matches_team": match}
-        with patch("src.combat.combat.load_plan", side_effect=lambda _: nullcontext(selected)):
+        with (
+            patch("src.combat.combat.selected_plans", return_value=("only",)),
+            patch("src.combat.combat.load_plan", side_effect=lambda _: nullcontext(selected)),
+        ):
             self.assertTrue(combat.load_chars())
             match.assert_not_called()
+            self.assertEqual(combat.plan_key, "")
             self.assertIs(type(combat._create_scheduler()), DefaultScheduler)
 
             selected["chars"] = (TushanXiaoyu, None, None)
             self.assertTrue(combat.load_chars())
             match.assert_called_once_with(("TushanXiaoyu", "BaseChar"))
+            self.assertEqual(combat.plan_key, "")
             scheduler = combat._create_scheduler()
 
         self.assertEqual(observe.call_count, 2)
         factory.assert_not_called()
         self.assertIs(type(scheduler), DefaultScheduler)
+
+    def test_matches_team_false_continues_to_next_priority_plan(self):
+        combat = make_combat(meta=None)
+        combat.team_manager.observe = Mock(return_value=(TeamSlot(char_name="TushanXiaoyu"), TeamSlot()))
+        combat.task.hud = (True, 0, 2)
+        first_match = Mock(return_value=False)
+        second_match = Mock(return_value=True)
+        spy_factory = Mock(side_effect=DefaultScheduler)
+
+        class SecondScheduler(DefaultScheduler):
+            pass
+
+        plans = {
+            "missing_char": {"scheduler": spy_factory, "chars": (Starborn, None, None), "matches_team": first_match},
+            "rejected_match": {
+                "scheduler": spy_factory,
+                "chars": (TushanXiaoyu, None, None),
+                "matches_team": first_match,
+            },
+            "winner": {"scheduler": SecondScheduler, "chars": (TushanXiaoyu, None, None), "matches_team": second_match},
+            "unreached": {"scheduler": spy_factory, "chars": (None, None, None)},
+        }
+        loaded: list[str] = []
+
+        def fake_load(key: str):
+            loaded.append(key)
+            return nullcontext(plans[key])
+
+        with (
+            patch("src.combat.combat.selected_plans", return_value=tuple(plans)),
+            patch("src.combat.combat.load_plan", side_effect=fake_load),
+        ):
+            self.assertTrue(combat.load_chars())
+            scheduler = combat._create_scheduler()
+
+        self.assertEqual(loaded, ["missing_char", "rejected_match", "winner"])
+        first_match.assert_called_once_with(("TushanXiaoyu", "BaseChar"))
+        second_match.assert_called_once_with(("TushanXiaoyu", "BaseChar"))
+        self.assertEqual(combat.plan_key, "winner")
+        self.assertIs(type(scheduler), SecondScheduler)
+        spy_factory.assert_not_called()
+
+    def test_registry_priority_list_validation_and_legacy_compatibility(self):
+        directory = Path(self.enterContext(TemporaryDirectory())) / "combat"
+        self.enterContext(patch.object(registry, "COMBAT_DIR", directory))
+        self.assertEqual(registry.selected_plans(), ())
+
+        selection = directory / "selected.json"
+        directory.mkdir(parents=True)
+        for legacy_value, expected in (("", ()), ("default", ()), ("alpha", ("alpha",))):
+            selection.write_text(json.dumps({"plan": legacy_value}), encoding="utf-8")
+            self.assertEqual(registry.selected_plans(), expected)
+
+        # A real folder named "default" is still preserved.
+        (directory / "default").mkdir()
+        selection.write_text(json.dumps({"plan": "default"}), encoding="utf-8")
+        self.assertEqual(registry.selected_plans(), ("default",))
+
+        # Validation rejects duplicates (case-insensitive), empty strings, traversal, and missing files.
+        (directory / "Alpha").mkdir()
+        (directory / "Alpha" / "meta.py").write_text("META = {}\n", encoding="utf-8")
+        (directory / "beta").mkdir()
+        (directory / "beta" / "meta.py").write_text("META = {}\n", encoding="utf-8")
+        for invalid in ([""], ["../escape"], ["Alpha", "alpha"]):
+            with self.subTest(invalid=invalid), self.assertRaises(ValueError):
+                registry.select_plans(invalid)
+        with self.assertRaises(FileNotFoundError):
+            registry.select_plans(["missing"])
+
+        self.assertEqual(registry.select_plans(["Alpha", "beta"]), ("Alpha", "beta"))
+        self.assertEqual(json.loads(selection.read_text(encoding="utf-8")), {"plans": ["Alpha", "beta"]})
+        self.assertTrue(registry.remove_selected_plan("alpha"))
+        self.assertEqual(registry.selected_plans(), ("beta",))
+        self.assertFalse(registry.remove_selected_plan("nonexistent"))
+
+        # Deduplicate legacy/manual edits when reading while keeping first occurrence.
+        selection.write_text(json.dumps({"plans": ["beta", "Alpha", "BETA"]}), encoding="utf-8")
+        self.assertEqual(registry.selected_plans(), ("beta", "Alpha"))
 
     def test_fallback_to_default_plan_rejects_all_default_effective_team(self):
         class CustomA(BaseChar):
@@ -1011,9 +1137,11 @@ class TestMetadataDictionary(unittest.TestCase):
 
         combat = make_combat(meta=None)
         combat.team_manager._read_slots = Mock(return_value=(TeamSlot(char_name="CustomA"), TeamSlot(), TeamSlot()))
+        combat.team_manager.observe = Mock(return_value=(TeamSlot(), TeamSlot(), TeamSlot()))
         combat.task.hud = (True, 0, 3)
         selected = {"scheduler": DefaultScheduler, "chars": (CustomA, CustomB, None)}
         with (
+            patch("src.combat.combat.selected_plans", return_value=("custom",)),
             patch("src.combat.combat.load_plan", side_effect=lambda _: nullcontext(selected)),
             self.assertRaises(CombatTeamError),
         ):

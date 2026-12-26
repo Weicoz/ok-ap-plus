@@ -1,6 +1,7 @@
 # Copyright 2010-2025 Google LLC
 # Licensed under the Apache License, Version 2.0 (see LICENSE).
-# Adapted from ortools/sat/disjunctive.cc (DisjunctiveWithTwoItems::Propagate)
+# Adapted from ortools/sat/disjunctive.cc (DisjunctiveWithTwoItems::Propagate,
+# DisjunctiveOverloadChecker::Propagate, DisjunctiveDetectablePrecedences::Propagate)
 # and scheduling_helpers.cc (TaskIsBeforeOrIsOverlapping). Fixed-duration Python
 # specialization with independent branch-and-bound search, no SAT reason tracking.
 """Flexible job shop: choose exactly one mode per task and minimize makespan."""
@@ -50,14 +51,88 @@ def _bounds(
         min(horizon, t.deadline if t.deadline is not None else horizon) - m.duration
         for t, m in zip(tasks, modes, strict=True)
     ]
-    for i in order:
-        for p in parents[i]:
-            starts[i] = max(starts[i], starts[p] + modes[p].duration)
-        if starts[i] > latest[i]:
-            return None
-    for i in reversed(order):
-        for p in parents[i]:
-            latest[p] = min(latest[p], latest[i] - modes[p].duration)
+    by_machine: dict[str, list[int]] = defaultdict(list)
+    for i, m in enumerate(modes):
+        by_machine[m.machine].append(i)
+    unary = [group for group in by_machine.values() if len(group) > 1]
+
+    def propagate_precedences() -> bool:
+        for i in order:
+            for p in parents[i]:
+                starts[i] = max(starts[i], starts[p] + modes[p].duration)
+            if starts[i] > latest[i]:
+                return False
+        for i in reversed(order):
+            for p in parents[i]:
+                latest[p] = min(latest[p], latest[i] - modes[p].duration)
+            if starts[i] > latest[i]:
+                return False
+        return True
+
+    if not propagate_precedences():
+        return None
+    if unary:
+        for _ in range(max(4, len(tasks))):
+            changed = False
+            for group in unary:
+                # DisjunctiveOverloadChecker::PropagateSubwindow + TaskSet::ComputeEndMin
+                # (ortools/sat/disjunctive.cc): add tasks by increasing end_max and check
+                # exact minimum completion time over every end_max prefix.
+                by_end_max = sorted(group, key=lambda i: latest[i] + modes[i].duration)
+                active: list[int] = []
+                for task_idx in by_end_max:
+                    start_t = starts[task_idx]
+                    pos = len(active)
+                    active.append(task_idx)
+                    while pos > 0 and starts[active[pos - 1]] > start_t:
+                        active[pos] = active[pos - 1]
+                        pos -= 1
+                    active[pos] = task_idx
+                    end_min = -1
+                    for a_idx in active:
+                        s_a = starts[a_idx]
+                        d_a = modes[a_idx].duration
+                        end_min = s_a + d_a if s_a >= end_min else end_min + d_a
+                    if end_min > latest[task_idx] + modes[task_idx].duration:
+                        return None
+                ordered = active
+                # DisjunctiveDetectablePrecedences: if i cannot precede j, then j must precede i.
+                for a_pos in range(len(ordered)):
+                    i = ordered[a_pos]
+                    dur_i = modes[i].duration
+                    for b_pos in range(a_pos + 1, len(ordered)):
+                        j = ordered[b_pos]
+                        dur_j = modes[j].duration
+                        i_before_j = starts[i] + dur_i <= latest[j]
+                        j_before_i = starts[j] + dur_j <= latest[i]
+                        if not i_before_j and not j_before_i:
+                            return None
+                        if not i_before_j:
+                            new_start = starts[j] + dur_j
+                            if new_start > starts[i]:
+                                starts[i] = new_start
+                                changed = True
+                            new_latest = latest[i] - dur_j
+                            if new_latest < latest[j]:
+                                latest[j] = new_latest
+                                changed = True
+                        elif not j_before_i:
+                            new_start = starts[i] + dur_i
+                            if new_start > starts[j]:
+                                starts[j] = new_start
+                                changed = True
+                            new_latest = latest[j] - dur_i
+                            if new_latest < latest[i]:
+                                latest[i] = new_latest
+                                changed = True
+                        if starts[i] > latest[i] or starts[j] > latest[j]:
+                            return None
+            if not changed:
+                break
+            if not propagate_precedences():
+                return None
+    if any(starts[p] + modes[p].duration > starts[i] for i in order for p in parents[i]):
+        return None
     return starts, latest
 
 

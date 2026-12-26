@@ -14,6 +14,10 @@ from src.image.home_hatch import Egg, has_card_cost, scroll_position, visible_eg
 from src.interaction.cloud_game import cloud_scroll_budget
 
 
+class _EggPreviewTimeout(WaitFailedException):
+    """仅用于未提交孵化操作的选蛋预览超时。"""
+
+
 class HatchIncubator(HatchCollector):
     MAX_EGG_SCROLLS = 18
 
@@ -157,6 +161,19 @@ class HatchIncubator(HatchCollector):
         raise WaitFailedException(self.task.tr("无法确认孵化桩的空位。"))
 
     def _select_next(self, frame, free: int) -> Egg | None:
+        # 领完最后一颗时，左侧空位可能先于蛋架稳定。只在尚未提交时重新读一次列表。
+        prefix = self._occupied_prefix
+        try:
+            return self._scan_eggs(frame, free)
+        except _EggPreviewTimeout:
+            self.task.logger.warning("自动孵蛋：选蛋预览超时，重新核对空位和蛋架一次")
+            fresh, current_free = self._queue()
+            if current_free != free:
+                raise
+            self._occupied_prefix = prefix
+            return self._scan_eggs(fresh, free)
+
+    def _scan_eggs(self, frame, free: int) -> Egg | None:
         if (position := scroll_position(frame)) is not None and position > 3:
             frame = self._scroll_eggs(position, free, top=True)
         for page in range(self.MAX_EGG_SCROLLS + 1):
@@ -215,7 +232,8 @@ class HatchIncubator(HatchCollector):
             elif self._ready(frame, egg):
                 return True
             task.sleep(0.12)
-        raise WaitFailedException(task.tr("未能确认选中的奇波蛋可以孵化。"))
+        task.logger.warning(f"自动孵蛋：预览超时，目标格 ({egg.x}, {egg.y})，特殊标志 {egg.special}，空位 {free}")
+        raise _EggPreviewTimeout(task.tr("未能确认选中的奇波蛋可以孵化。"))
 
     def _card_dialog(self, frame) -> tuple[Box | None, str | None] | None:
         """没有弹窗返回 None。弹窗可见时分别返回本帧允许的操作和已核对的消耗正文。"""

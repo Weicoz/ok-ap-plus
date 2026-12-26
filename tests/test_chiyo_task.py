@@ -1077,3 +1077,35 @@ class TestChiyoActions(unittest.TestCase):
         self.assertFalse(task.pending_reward)
         lobby = read("lobby")
         self.assertEqual(task._lobby(lobby, lobby)[0], "done")
+
+    def test_confirm_actions_delegate_to_handle_confirm(self):
+        task = task_with_mocks()
+        task.is_loading_screen = Mock(return_value=False)
+        task.ensure_main = Mock()
+        task.handle_confirm = Mock(return_value=True)
+        task.click_relative = Mock()
+        frame_skip = read("scene")
+        frame_quest = read("restart")
+        frame_done = read("lobby")
+        now = [0.0]
+
+        def active_time():
+            return now[0]
+
+        def loop(**kwargs):
+            for frame in (frame_skip, frame_quest, frame_done):
+                now[0] += 1.0
+                yield frame
+
+        task.active_time = Mock(side_effect=active_time)
+        task.loop = Mock(side_effect=loop)
+        task._step = Mock(
+            side_effect=[
+                ("skip", (521, 276)),
+                ("go_to_quest", (521, 276)),
+                ("done", (0, 0)),
+            ]
+        )
+        task.run()
+        self.assertEqual(task.handle_confirm.call_args_list, [call(frame_skip), call(frame_quest)])
+        task.click_relative.assert_not_called()

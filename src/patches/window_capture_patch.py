@@ -1,21 +1,27 @@
 """ok-script 3.0.27 的窗口捕获兼容处理。升级框架时复核能力检查和取帧入口。"""
 
 import ctypes
+import time
 from collections.abc import Callable
 from contextlib import ExitStack, suppress
 from ctypes import wintypes
+from functools import wraps
 from typing import Protocol, cast
 
 import numpy as np
+import pywintypes
+import win32con
 import win32gui
 from ok import Logger
 from ok.device.capture_methods import bitblt, bitblt_utils, update
+from ok.device.capture_methods.windows_graphics import WindowsGraphicsCaptureMethod
 from ok.task.exceptions import CaptureBusyException
 from ok.util import window
 
 from src.patches.capture_timestamp_patch import install_capture_timestamp_patch
 
 logger = Logger.get_logger(__name__)
+_installed = False
 
 _print_window = ctypes.WinDLL("user32", use_last_error=True).PrintWindow
 _print_window.argtypes = (wintypes.HWND, wintypes.HDC, wintypes.UINT)
@@ -31,6 +37,61 @@ class _BitmapHandle(Protocol):
 
 class _CaptureModule(Protocol):
     capture_by_bitblt: Callable[..., np.ndarray | None]
+
+
+class _WgcMethod(Protocol):
+    _start_or_stop: Callable[..., bool]
+
+
+class _BitBltMethod(Protocol):
+    do_get_frame: Callable[..., np.ndarray | None]
+
+
+def _restore_window(hwnd: int) -> bool:
+    """ShowWindow 返回的是先前可见性。以原窗口实际退出最小化为准。"""
+    try:
+        win32gui.ShowWindow(hwnd, win32con.SW_SHOWNOACTIVATE)
+        deadline = time.monotonic() + 0.5
+        while win32gui.IsIconic(hwnd):
+            if time.monotonic() >= deadline:
+                return False
+            time.sleep(0.02)
+        return bool(win32gui.IsWindow(hwnd))
+    except (OSError, pywintypes.error):
+        return False
+
+
+def mark_window_restored(window, hwnd):
+    """子会话也可能由保活线程还原。只记录还原事件，WGC 的生命周期留给取帧线程。"""
+    window._capture_restore = (hwnd, object())
+
+
+def local_capture_hwnd(window, *, prepare=False) -> int:
+    """取帧前允许还原，取帧后只校验，防止接受最小化期间的画面。"""
+    hwnd = getattr(window, "hwnd", 0)
+    top = getattr(window, "top_hwnd", 0) or hwnd
+    try:
+        if not hwnd or not win32gui.IsWindow(hwnd) or (top != hwnd and not win32gui.IsWindow(top)):
+            return 0
+        minimized = win32gui.IsIconic(hwnd)
+        if not minimized and (top == hwnd or not win32gui.IsIconic(top)):
+            return hwnd
+        if not prepare:
+            return 0
+        if minimized and not _restore_window(hwnd):
+            return 0
+        if top != hwnd and win32gui.IsIconic(top) and not _restore_window(top):
+            return 0
+        mark_window_restored(window, hwnd)
+        # 重新计算客户区和裁剪框。子会话 Agent 的窗口尺寸是实时属性。
+        refresh = getattr(window, "do_update_window_size", None)
+        if refresh is not None:
+            refresh()
+        if (getattr(window, "top_hwnd", 0) or hwnd) != top or local_capture_hwnd(window) != hwnd:
+            return 0
+        return hwnd
+    except (OSError, pywintypes.error):
+        return 0
 
 
 def _bordered_wgc_available() -> bool:
@@ -49,7 +110,10 @@ def _bordered_wgc_available() -> bool:
 def _capture_render_full(context, hwnd, width, height, x, y, render_full_content):
     # 框架传入窗口坐标系内的裁剪框。主窗口和合成子窗口均直接绘制到独立位图，
     # 避免 PrintWindow 失败后从窗口 DC 读到遮挡它的其他应用。
-    if not hwnd or width <= 0 or height <= 0 or x < 0 or y < 0 or win32gui.IsIconic(hwnd):
+    if not hwnd or width <= 0 or height <= 0 or x < 0 or y < 0:
+        return None
+    # 附属窗口由框架单独合成，不经过主窗口的 do_get_frame。
+    if win32gui.IsIconic(hwnd) and not _restore_window(hwnd):
         return None
     pixels = np.empty((y + height, x + width, 4), dtype=np.uint8)
     with ExitStack() as cleanup:
@@ -72,9 +136,8 @@ def _capture_render_full(context, hwnd, width, height, x, y, render_full_content
 
 
 def reset_restored_wgc(hwnd):
-    """最小化后旧帧池可能不再回调。仅重建输入操作刚恢复的窗口的 WGC 会话。"""
+    """输入还原窗口时没有后续取帧保证，立即重建对应的 WGC 会话。"""
     from ok import og
-    from ok.device.capture_methods.windows_graphics import WindowsGraphicsCaptureMethod
 
     method = getattr(og.device_manager, "capture_method", None)
     if not isinstance(method, WindowsGraphicsCaptureMethod):
@@ -90,8 +153,46 @@ def reset_restored_wgc(hwnd):
                 method.start_or_stop()
 
 
+def _install_capture_preparation():
+    global _installed
+    if _installed:
+        return
+    start_wgc = WindowsGraphicsCaptureMethod._start_or_stop
+    read_bitmap = bitblt.BitBltCaptureMethod.do_get_frame
+
+    @wraps(start_wgc)
+    def start_or_stop(self, capture_cursor=False):
+        # 3.0.27 首次建池、探测、整帧、区域和 GPU 查询均在取帧锁内经过这里。
+        target = self.hwnd_window
+        if not self.exit_event.is_set() and getattr(target, "hwnd", 0):
+            hwnd = local_capture_hwnd(target, prepare=True)
+            if not hwnd:
+                return False
+            restored = getattr(target, "_capture_restore", None)
+            if restored is not None and restored is not getattr(self, "_capture_restore", None):
+                self._capture_restore = restored
+                signature = self.capture_target_signature
+                if signature and signature[0] == hwnd == restored[0]:
+                    self.close()
+        return start_wgc(self, capture_cursor)
+
+    @wraps(read_bitmap)
+    def do_get_frame(self):
+        # 必须在框架计算裁剪框之前刷新尺寸。
+        hwnd = local_capture_hwnd(self.hwnd_window, prepare=True)
+        if not hwnd:
+            return None
+        frame = read_bitmap(self)
+        return frame if local_capture_hwnd(self.hwnd_window) == hwnd else None
+
+    cast(_WgcMethod, WindowsGraphicsCaptureMethod)._start_or_stop = start_or_stop
+    cast(_BitBltMethod, bitblt.BitBltCaptureMethod).do_get_frame = do_get_frame
+    _installed = True
+
+
 def install_window_capture_patch():
     install_capture_timestamp_patch()
+    _install_capture_preparation()
     # OK 初始化时会先过滤截图选项，必须在构造 OK 之前安装。设备连接还会再检查一次。
     if window.WGC_MIN_BUILD <= window.WINDOWS_BUILD_NUMBER < window.WGC_NO_BORDER_MIN_BUILD:
         import ok

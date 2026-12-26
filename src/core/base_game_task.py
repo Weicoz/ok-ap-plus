@@ -2,10 +2,12 @@ import threading
 import time
 from collections.abc import Callable, Generator, Mapping, Sequence
 from contextlib import contextmanager, suppress
+from functools import partial
 from typing import Literal, TypedDict, overload
 
+import cv2
 import numpy as np
-from ok import BaseTask, CannotFindException, TaskDisabledException, TriggerTask, WaitFailedException
+from ok import BaseTask, Box, CannotFindException, Logger, TaskDisabledException, TriggerTask, WaitFailedException
 
 from src.account.override_mixin import AccountOverrideMixin
 from src.config import config as app_config
@@ -45,7 +47,19 @@ SKIP_STORY_BUTTON = ButtonThresholds.for_button(
     min_backdrop_ratio=0.70,
 )
 
+# 通用确认弹窗（「提示 / 确认」）按钮与「本次登录不再提示」选择框区域。
+# 标准弹窗的确认勾选图标集中在 (0.579~0.580, 0.605~0.617)；选择框随多语言文案长度与换行左右/上下浮动。
+CONFIRM_DIALOG_BUTTON_BOX = (0.55, 0.58, 0.65, 0.66)
+CONFIRM_DIALOG_REMEMBER_BOX = (0.28, 0.494, 0.55, 0.56)
+CONFIRM_REMEMBER_MIN_THRESHOLD = 0.55
+CONFIRM_REMEMBER_CHECKED_THRESHOLD = 0.65
+CONFIRM_REMEMBER_UNCHECKED_THRESHOLD = 0.78
+CONFIRM_REMEMBER_SCORE_MARGIN = 0.10
+
+type ConfirmDialogAction = Literal["checkbox", "confirm", "ambiguous"]
 type TaskConfigValue = bool | int | float | str | list[str] | list[dict[str, int]] | None
+
+logger = Logger.get_logger(__name__)
 
 
 class ConfigTypeSpec(TypedDict, total=False):
@@ -81,6 +95,7 @@ class BaseGameTask(AccountOverrideMixin, RuntimeMixin, UIMixin, MapMixin, Framew
     support_multi_account = False
     ensure_main_on_start: bool = True
     start_ensure_main_timeout: float = 90.0
+    suspend_trigger_tasks: bool = False
     default_config: dict[str, TaskConfigValue]
     config_type: dict[str, ConfigTypeSpec]
 
@@ -459,24 +474,102 @@ class BaseGameTask(AccountOverrideMixin, RuntimeMixin, UIMixin, MapMixin, Framew
             return True
         return False
 
-    def handle_confirm(self, frame):
-        """处理游戏内的特定确认弹窗（如断线重连、系统提示等）。"""
-        if result := (
-            self.find_one(
-                feature=[
-                    FeatureList.confirm_button,
-                    FeatureList.confirm_button_2,
-                    FeatureList.confirm_button_3,
-                ],
-                frame=frame,
-                vertical_variance=0.01,
-                horizontal_variance=0.02,
+    def find_confirm_button(self, frame) -> Box | None:
+        """查找当前帧中的确认弹窗按钮，兼容标准弹窗与大尺寸/旧版提示框（不使用 OCR）。"""
+        if frame is None:
+            return None
+        executor = getattr(self, "executor", None)
+        if executor is not None and getattr(executor, "feature_set", None) is None and "find_one" not in vars(self):
+            return None
+        band = self.box_of_screen(*CONFIRM_DIALOG_BUTTON_BOX)
+        return (
+            self.find_one(FeatureList.confirm_button_2, box=band, frame=frame)
+            or self.find_one(FeatureList.confirm_button_3, box=band, frame=frame)
+            or self.find_one(FeatureList.confirm_button, frame=frame, horizontal_variance=0.02, vertical_variance=0.02)
+            or self.find_one(
+                FeatureList.confirm_button_2, frame=frame, horizontal_variance=0.02, vertical_variance=0.02
             )
+            or None
+        )
+
+    def _find_confirm_remember_icon(self, frame, band: Box, feature: FeatureList) -> Box | None:
+        best = self.find_one(feature, box=band, frame=frame, threshold=CONFIRM_REMEMBER_MIN_THRESHOLD) or None
+        # 1080p 及以下勾选图标仅约 18px，相邻像素均值可补偿半像素偏移和高频噪声。
+        if valid_frame(frame) and frame.shape[0] <= 1080:
+            for kernel in ((2, 1), (1, 2), (2, 2)):
+                match = self.find_one(
+                    feature,
+                    box=band,
+                    frame=frame,
+                    threshold=CONFIRM_REMEMBER_MIN_THRESHOLD,
+                    frame_processor=partial(cv2.blur, ksize=kernel),
+                )
+                if match and (not best or getattr(match, "confidence", 0.0) > getattr(best, "confidence", 0.0)):
+                    best = match
+        return best
+
+    def _resolve_confirm_target(self, frame) -> tuple[ConfirmDialogAction, Box | None] | None:
+        """解析当前帧确认弹窗的目标控件（纯模板匹配，不使用 OCR）。
+
+        - 无确认弹窗：返回 None；
+        - 存在未勾选的选择框：返回 ("checkbox", checkbox_box)；
+        - 无选择框或选择框已勾选：返回 ("confirm", confirm_box)；
+        - 选择框状态不明确（过渡帧/模糊）：返回 ("ambiguous", None)。
+        """
+        confirm = self.find_confirm_button(frame)
+        if not confirm:
+            return None
+        band = self.box_of_screen(*CONFIRM_DIALOG_REMEMBER_BOX)
+        checked = self._find_confirm_remember_icon(frame, band, FeatureList.dialog_remember_check)
+        unchecked = self._find_confirm_remember_icon(frame, band, FeatureList.dialog_remember_uncheck)
+        checked_score = float(getattr(checked, "confidence", 0.0)) if checked is not None else 0.0
+        unchecked_score = float(getattr(unchecked, "confidence", 0.0)) if unchecked is not None else 0.0
+        if (
+            unchecked is not None
+            and unchecked_score >= CONFIRM_REMEMBER_UNCHECKED_THRESHOLD
+            and unchecked_score - checked_score >= CONFIRM_REMEMBER_SCORE_MARGIN
         ):
-            self.log_info("检测到特定弹窗，尝试点击确认")
-            self.click(result)
-            return True
-        return False
+            return "checkbox", unchecked
+        if (
+            checked is not None
+            and checked_score >= CONFIRM_REMEMBER_CHECKED_THRESHOLD
+            and checked_score - unchecked_score >= CONFIRM_REMEMBER_SCORE_MARGIN
+        ):
+            return "confirm", confirm
+        if (
+            checked_score >= CONFIRM_REMEMBER_CHECKED_THRESHOLD
+            or unchecked_score >= CONFIRM_REMEMBER_UNCHECKED_THRESHOLD
+        ):
+            return "ambiguous", None
+        return "confirm", confirm
+
+    def confirm_dialog_action(self, frame) -> ConfirmDialogAction | None:
+        """识别当前帧是否存在确认弹窗，返回下一步动作类型或 None（不使用 OCR）。"""
+        resolved = self._resolve_confirm_target(frame)
+        return None if resolved is None else resolved[0]
+
+    def handle_confirm(self, frame, *, after_sleep: float = 0) -> bool:
+        """处理游戏内的确认弹窗（纯模板匹配，不使用 OCR）。
+
+        - 若存在未勾选的选择框（如「本次登录不再提示」），点击选择框并返回 True；
+        - 若不存在选择框或选择框已勾选，点击确认按钮并返回 True；
+        - 若无确认弹窗、选择框状态不明确或点击被输入后端拒绝，返回 False。
+        """
+        resolved = self._resolve_confirm_target(frame)
+        if resolved is None:
+            return False
+        kind, target = resolved
+        if target is None:
+            return False
+        message = (
+            "检测到确认弹窗未勾选不再提示，尝试点击选择框" if kind == "checkbox" else "检测到特定弹窗，尝试点击确认"
+        )
+        if getattr(self, "logger", None) is not None and getattr(self, "info", None) is not None:
+            self.log_info(message)
+        else:
+            logger.info(message)
+        result = self.click(target, after_sleep=after_sleep) if after_sleep > 0 else self.click(target)
+        return result is not False
 
     def handle_claim_popup(self, frame=None) -> bool:
         """识别领奖标题下方的三枚菱形，点击底部空白处关闭弹窗。"""
@@ -581,20 +674,7 @@ class BaseGameTask(AccountOverrideMixin, RuntimeMixin, UIMixin, MapMixin, Framew
     def find_confirm(self):
         """查找对话框中的确认按钮，返回匹配的特征或 None。"""
         frame = self.next_frame()
-        return (
-            self.find_skip_story_button(frame=frame)
-            or self.find_one(
-                feature=[FeatureList.confirm_button, FeatureList.confirm_button_2],
-                vertical_variance=0.01,
-                horizontal_variance=0.02,
-                frame=frame,
-            )
-            or self.find_one(
-                feature=[FeatureList.confirm_button_2],
-                box=self.box_of_screen(0.5755, 0.5935, 0.5979, 0.6352),
-                frame=frame,
-            )
-        )
+        return self.find_skip_story_button(frame=frame) or self.find_confirm_button(frame)
 
     def detect_with_scroll(
         self,

@@ -12,7 +12,7 @@ from src.core.base_game_task import BaseGameTask
 from src.data.feature_list import FeatureList
 from src.data.home_buildings import HomeBuilding
 from src.data.home_orders import CRAFTS_BY_BUILDING
-from src.data.page import page_home
+from src.data.page import page_home, page_main, page_menu
 from src.home.reading import HomeReadError
 from src.image.home_buildings import (
     BUILDING_GRID,
@@ -38,6 +38,12 @@ class BuildingIndex:
 class BuildingNavigator:
     MAX_SCROLLS: Final = 5
     NOTICE_GRACE_SECONDS: Final = 90
+    QUEUE_THRESHOLD: Final = 0.94
+    # 队列折角只出现在两处固定位置：普通生产/孵化桩（允许纵向上下滑入）与锻造铺倾斜队列。
+    # 用大框叠加低阈值会在主界面 3D 场景、邮件、背包和弹窗边缘误匹配，导致误按 Esc 离开当前页。
+    STANDARD_QUEUE_BOX: Final = (0.232, 0.650, 0.266, 0.810)
+    FORGE_QUEUE_BOX: Final = (0.172, 0.748, 0.207, 0.812)
+    _NON_DETAIL_PAGES: Final = (page_home, page_main, page_menu)
     SCROLL_AFTER_SLEEP: Final = 0.0
     SCROLL_SETTLE_SECONDS: Final = 0.18
     SCROLL_MIN_WAIT: Final = 0.36
@@ -49,22 +55,35 @@ class BuildingNavigator:
     def __init__(self, task: BaseGameTask):
         self.task = task
 
-    def queue_visible(self, frame) -> bool:
-        """用队列折角确认当前帧仍是建筑详情页。"""
-        return (
-            frame is not None
-            and self.task.find_one(
+    def find_queue_corner(self, frame, building: HomeBuilding | None = None) -> Box | None:
+        """定位生产队列右上折角。指定建筑时只查对应布局，避免跨布局扩大搜索区。"""
+        if frame is None:
+            return None
+        if building is None:
+            boxes = (self.STANDARD_QUEUE_BOX, self.FORGE_QUEUE_BOX)
+        elif building.equipment_layout:
+            boxes = (self.FORGE_QUEUE_BOX,)
+        else:
+            boxes = (self.STANDARD_QUEUE_BOX,)
+        for bounds in boxes:
+            if corner := self.task.find_one(
                 FeatureList.home_production_queue,
-                box=self.task.box_of_screen(0.175, 0.65, 0.26, 0.81),
-                threshold=0.8,
+                box=self.task.box_of_screen(*bounds),
+                threshold=self.QUEUE_THRESHOLD,
                 frame=frame,
-            )
-            is not None
-        )
+            ):
+                if building is None and (self.list_visible(frame) or self._on_non_detail_page(frame)):
+                    return None
+                return corner
+        return None
+
+    def queue_visible(self, frame, building: HomeBuilding | None = None) -> bool:
+        """用队列折角确认当前帧仍是建筑详情页。"""
+        return self.find_queue_corner(frame, building) is not None
 
     def on_building(self, frame, building: HomeBuilding) -> bool:
         # 列表滚动时也会经过同一坐标，队列和建筑必须在同一帧内出现。
-        return self.queue_visible(frame) and matches_building_detail(frame, building)
+        return self.queue_visible(frame, building) and matches_building_detail(frame, building)
 
     def open(self, building: HomeBuilding, target: Box) -> None:
         """目录位置可能来自之前的遍历。每次都在同一格重新找建筑。"""
@@ -106,18 +125,27 @@ class BuildingNavigator:
         """Read one ready list frame, even when the target is absent."""
         return find_building_cards(self.list_frame() if frame is None else frame, building)
 
-    def _detail_visible(self, frame):
-        return frame is not None and (
+    def _on_non_detail_page(self, frame) -> bool:
+        return any(self.task._ui_page_appear_in_frame(page, frame) for page in self._NON_DETAIL_PAGES)
+
+    def detail_visible(self, frame) -> bool:
+        """确认当前帧为建筑详情页，排除建筑管理列表及主界面/菜单/家园主页等已知页面。"""
+        if frame is None or self.list_visible(frame):
+            return False
+        return (
             self.queue_visible(frame)
             or matches_building_detail(frame, HomeBuilding.FORGE)
             or any(matches_building_detail(frame, b) for b in CRAFTS_BY_BUILDING)
         )
 
+    def _detail_visible(self, frame) -> bool:
+        return self.detail_visible(frame)
+
     def close(self) -> None:
         for frame in self.task.loop(5, raise_if_time_out=False):
             if self.list_ready(frame):
                 return
-            if self._detail_visible(frame):
+            if self.detail_visible(frame):
                 self.task.send_key("esc", after_sleep=0.6)
         raise WaitFailedException("Building Management did not appear")
 
@@ -138,7 +166,10 @@ class BuildingNavigator:
             raise WaitFailedException("Missing frame while opening Building Management")
         if self.list_ready(frame):
             return
-        if self._detail_visible(frame):
+        if self.list_visible(frame):
+            self.list_frame()
+            return
+        if self.detail_visible(frame):
             self.close()
             return
         if not self.task.ui_ensure(page_home):

@@ -1,7 +1,7 @@
 """奇波管理「奇波进化」模式回归测试。
 
 覆盖：数字牌遍历 + 详情进化图标判定（取代已弃用的网格红点检测，因红点会漏扫
-且火系奇波红色会误检）、动画检测（颜色无关）、确认弹窗 OCR、二次确认、逐屏
+且火系奇波红色会误检）、动画检测（颜色无关）、确认弹窗（无 OCR）、二次确认、逐屏
 点「点击继续/点击结束」、翻页停止，以及工作模式分发。
 红点检测函数保留仅为历史参考，主流程已不再使用。
 """
@@ -480,93 +480,45 @@ class TestClickSlotSelected(unittest.TestCase):
 
 
 class TestConfirmDialog(unittest.TestCase):
-    """用 ok-script 实际裁剪、坐标换算和匹配，只代替底层识别引擎。"""
+    """验证奇波进化确认弹窗复用 BaseGameTask.handle_confirm（无 OCR）。"""
 
     def setUp(self):
         self.task = _ready()
-        self.task.executor.config = {"ocr": {"default": {"lib": "onnxocr"}}}
-        self.task.executor.method.width = 1920
-        self.task.executor.method.height = 1080
-        self.task.executor.ocr_po_translation = None
-        self.task.executor.text_fix = {}
-        self.task.executor.blocked_by_pause.return_value = False
-        del self.task.ocr
-        self.frame = np.full((1080, 1920, 3), 190, np.uint8)
-        self.engine = self.task.executor.ocr_lib.return_value.ocr
-        self.engine.side_effect = self.ocr
-        self.words = [(580, 432, "奇波成长"), (960, 497, "奇波成长不可逆转，确认要继续吗？"), (1257, 660, "确认")]
-
-    def ocr(self, crop):
-        return [
-            [
-                ([(x - 30, y - 10), (x + 30, y - 10), (x + 30, y + 10), (x - 30, y + 10)], (s, 0.99))
-                for x, y, s in self.words
-                if x + 30 <= crop.shape[1] and y + 10 <= crop.shape[0]
-            ]
-        ]
-
-    def test_all_three_servers_click_the_button_inside_ocr_region(self):
-        for server in ("cn", "jp", "tw"):
-            with self.subTest(server=server):
-                samples = json.loads((Path(__file__).parent / "fixtures" / f"{server}_ocr.json").read_bytes())[
-                    "examples"
-                ]["kibo_hut"]
-                self.words = [
-                    (x, y, samples[k][0])
-                    for (x, y, _), k in zip(self.words, ("evolve_title", "evolve_confirm_body", "confirm"), strict=True)
-                ]
-                found = self.task._evo_button(self.frame)
-                self.assertIsNotNone(found)
-                self.assertEqual(found.name, samples["confirm"][0])
-                self.assertGreaterEqual(self.engine.call_args.args[0].shape[0], 670)
-
-    def test_rejects_name_bar_title(self):
-        self.words[0] = (1300, 146, "奇波成长")
-        self.assertIsNone(self.task._evo_button(self.frame))
-
-    def test_generic_confirm_body_rejected(self):
-        self.words[1] = (960, 497, "确认要继续其他操作吗")
-        self.assertIsNone(self.task._evo_button(self.frame))
-
-    def test_title_body_and_button_are_independently_required(self):
-        words = self.words
-        for missing in range(3):
-            self.words = words[:missing] + words[missing + 1 :]
-            self.assertIsNone(self.task._evo_button(self.frame))
-
-    def test_rejects_unrelated_button_position(self):
-        self.words[2] = (430, 660, "确认")
-        self.assertIsNone(self.task._evo_button(self.frame))
 
     def test_rejected_click_retries_on_verified_dialog(self):
-        self.dialog_flow([False, True, True], [False, True], True)
-        self.assertEqual(self.task.click.call_count, 2)
+        self.dialog_flow([None, "confirm", "confirm"], [False, True], True)
+        self.assertEqual(self.task.handle_confirm.call_count, 2)
 
     def test_confirmation_not_repeated_after_acceptance(self):
-        self.dialog_flow([False, True, True], [True], True)
-        self.task.click.assert_called_once()
+        self.dialog_flow([None, "confirm", "confirm"], [True], True)
+        self.task.handle_confirm.assert_called_once()
+
+    def test_checks_remember_box_before_confirming(self):
+        self.dialog_flow([None, "checkbox", "ambiguous", "confirm"], [True, True], True)
+        self.assertEqual(self.task.handle_confirm.call_count, 2)
+        self.task.ocr.assert_not_called()
 
     def test_existing_dialog_never_confirmed(self):
-        self.dialog_flow([True], [], False)
+        self.dialog_flow(["confirm"], [], False)
         self.task.click_relative.assert_not_called()
-        self.task.click.assert_not_called()
+        self.task.handle_confirm.assert_not_called()
 
     def test_rejected_icon_cannot_authorize_dialog(self):
         self.task.click_relative.return_value = False
-        self.dialog_flow([False, True], [], False)
-        self.task.click.assert_not_called()
+        self.dialog_flow([None, "confirm"], [], False)
+        self.task.handle_confirm.assert_not_called()
 
     def test_lost_icon_click_retried(self):
-        self.dialog_flow([False, False, False, True], [True], True)
+        self.dialog_flow([None, None, None, "confirm"], [True], True)
         self.assertGreater(self.task.click_relative.call_count, 1)
 
     def test_all_clicks_rejected_returns_false(self):
-        self.dialog_flow([False, True, True], [False, False], False)
+        self.dialog_flow([None, "confirm", "confirm"], [False, False], False)
 
     def test_same_name_lost_selection_cannot_confirm(self):
         self.task._selected.side_effect = [True, False]
-        self.dialog_flow([False, True], [], False)
-        self.task.click.assert_not_called()
+        self.dialog_flow([None, "confirm"], [], False)
+        self.task.handle_confirm.assert_not_called()
 
     def test_dimmed_original_slot_still_requires_badge_and_highlight(self):
         self.task.executor.method.width = 800
@@ -577,27 +529,26 @@ class TestConfirmDialog(unittest.TestCase):
         screen[84:96, 52:97] = 35
         screen[87:93, 63:69] = 240
         dim = screen // 2
+        self.task.handle_confirm = mock.Mock(return_value=True)
         for hidden in (False, True):
             with self.subTest(hidden=hidden):
                 popup = dim.copy()
                 if hidden:
                     popup[40:96, 40:97] = 70
-                self.task._evo_button = mock.Mock(side_effect=[None, Box(500, 280, 48, 12, name="确认")])
+                self.task.confirm_dialog_action = mock.Mock(side_effect=[None, "confirm"])
                 _frames(self.task, [screen, popup])
                 self.assertEqual(self.task._evo_confirm_dialog(SLOT, "水灵仔"), not hidden)
-        self.task.click.assert_called_once()
+        self.task.handle_confirm.assert_called_once()
 
     def test_changed_object_cannot_confirm(self):
         self.task._read_detail_name.side_effect = ["水灵仔", "火灵仔"]
-        self.dialog_flow([False, True], [], False)
-        self.task.click.assert_not_called()
+        self.dialog_flow([None, "confirm"], [], False)
+        self.task.handle_confirm.assert_not_called()
 
-    def dialog_flow(self, visible, receipts, expected):
-        self.task.click.side_effect = receipts
-        self.task._evo_button = mock.Mock(
-            side_effect=[Box(1200, 650, 80, 20, name="确认") if v else None for v in visible]
-        )
-        _frames(self.task, [_evo_icon_frame(True)] * len(visible), 0.8)
+    def dialog_flow(self, actions, receipts, expected):
+        self.task.confirm_dialog_action = mock.Mock(side_effect=actions)
+        self.task.handle_confirm = mock.Mock(side_effect=receipts)
+        _frames(self.task, [_evo_icon_frame(True)] * len(actions), 0.8)
         self.assertEqual(self.task._evo_confirm_dialog(SLOT, "水灵仔"), expected)
 
 

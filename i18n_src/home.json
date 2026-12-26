@@ -263,6 +263,12 @@
     "ja_JP": "製作進捗",
     "ko_KR": "제작 진행도"
   },
+  "刷新材料不足订单": {
+    "zh_TW": "重新整理材料不足的訂單",
+    "en_US": "Refresh orders with missing materials",
+    "ja_JP": "素材が足りない注文を更新する",
+    "ko_KR": "재료가 부족한 주문 갱신"
+  },
   "剩余": {
     "zh_TW": "剩餘",
     "en_US": "Remaining",
@@ -653,6 +659,12 @@
     "ja_JP": "施設のキューを読み取れません",
     "ko_KR": "건물 대기열을 읽을 수 없음"
   },
+  "普通订单缺料时反复刷新，材料齐备就提交。刷新次数用完后跳过缺料订单。": {
+    "zh_TW": "普通訂單缺料時反覆重新整理，材料齊備就提交。次數用完後跳過缺料訂單。",
+    "en_US": "Refresh normal orders until you have all the materials, then submit them. When you run out of refreshes, skip orders with missing materials.",
+    "ja_JP": "普通の注文で素材が足りない場合は、素材が揃うまで更新して納品します。更新回数を使い切ったら、素材が足りない注文はスキップします。",
+    "ko_KR": "일반 주문의 재료가 부족하면 재료가 충분할 때까지 갱신한 후 납품합니다. 갱신 횟수를 모두 사용하면 재료가 부족한 주문은 건너뜁니다."
+  },
   "更新库存后执行终端待办。家园终端和超级队列调用时自动关闭。": {
     "zh_TW": "更新庫存後執行終端待辦。從家園終端或超級隊列執行時自動關閉。",
     "en_US": "Process pending crafting requests after updating inventory. This option is disabled when launched from the Home Terminal or Super Queue.",
@@ -892,6 +904,12 @@
     "en_US": "Quantity to produce",
     "ja_JP": "生産数",
     "ko_KR": "생산 수량"
+  },
+  "生产规划超时或未完成": {
+    "zh_TW": "生產規劃逾時或未完成",
+    "en_US": "Production planning timed out or did not finish",
+    "ja_JP": "生産計画がタイムアウトまたは未完了です",
+    "ko_KR": "생산 계획 시간이 초과되었거나 완료되지 않았습니다"
   },
   "生产计划": {
     "zh_TW": "生產計劃",

@@ -25,14 +25,11 @@ from ok.core.notifications import alert_info
 from ok.device.capture import BaseWindowsCaptureMethod
 from ok.feature.Box import relative_box
 
+from src.core.game_lifecycle import lifecycle_for
 from src.core.game_window import ManualCaptureError, capture_window
 from src.data.feature_list import FeatureList
 from src.data.lang import get_lang_accessor
-from src.interaction.child_session import (
-    device_uses_child_session,
-    is_child_session_window,
-    track_child_session_launch,
-)
+from src.interaction.child_session import is_child_session_window
 from src.interaction.cloud_game import CloudCapture
 
 logger = Logger.get_logger(__name__)
@@ -53,7 +50,7 @@ def _get_login_page():
     return page_login
 
 
-def _get_cloud_ready_pages():
+def _get_ready_pages():
     from src.data.page import page_claim_popup, page_login, page_main, page_small_month_card
 
     return (page_login, page_main, page_small_month_card, page_claim_popup)
@@ -133,7 +130,7 @@ def _find_resource_update_confirm(frame, executor):
 
 
 def _startup_capture(device):
-    """仅在子会话内恢复最小化的游戏。"""
+    """首帧检查和登录轮询共用截图前的窗口还原与校验。"""
     method = getattr(device, "capture_method", None)
     window = getattr(method, "hwnd_window", None)
     if is_child_session_window(window):
@@ -150,7 +147,7 @@ def _wait_until_login_page(self, first_capture=None, *, wait_for_login=True, all
     """更新耗时不占用设备启动或任务导航的超时，直到登录页出现、取消或退出。"""
     if wait_for_login:
         logger.info("waiting for page_login after launching game")
-    ready_pages = _get_cloud_ready_pages() if allow_main else (_get_login_page(),)
+    ready_pages = _get_ready_pages() if allow_main else (_get_login_page(),)
     cloud_capture = (
         first_capture[0] if first_capture is not None and isinstance(first_capture[0], CloudCapture) else None
     )
@@ -213,8 +210,12 @@ def _wait_until_login_page(self, first_capture=None, *, wait_for_login=True, all
                 elif wait_for_login and any(
                     _is_page_login_visible(frame, executor.feature_set, page=page) for page in ready_pages
                 ):
-                    logger.info("page_login detected" if not allow_main else "cloud game ready page detected")
-                    return True
+                    # 匹配期间可能取消或更换截图来源，旧画面不能证明当前设备已就绪。
+                    if self.exit_event.is_set() or self._cancelled():
+                        return False
+                    if og.device_manager is device_manager and device_manager.capture_method is method:
+                        logger.info("page_login detected" if not allow_main else "game ready page detected")
+                        return True
         except Exception as exc:
             now = time.monotonic()
             if last_error_log is None or now - last_error_log >= self.LOGIN_PAGE_ERROR_LOG_INTERVAL:
@@ -230,7 +231,16 @@ def _wait_until_login_page(self, first_capture=None, *, wait_for_login=True, all
 
 
 def _require_upstream_contract(StartController) -> None:
-    required = ("start_device", "_wait_until_device_ready", "check_device_error", "check_resolution", "_cancelled")
+    required = (
+        "start_device",
+        "_wait_until_device_ready",
+        "_wait_until_started_window_stable",
+        "_launch_arguments",
+        "resize_to_requested_size",
+        "check_device_error",
+        "check_resolution",
+        "_cancelled",
+    )
     missing = [name for name in required if not hasattr(StartController, name)]
     if missing:
         raise RuntimeError(f"start_login_page_patch missing StartController attrs: {missing}")
@@ -269,6 +279,10 @@ def install_start_login_page_patch():
         previous = getattr(self, "_wait_login_page_after_ready", False)
         previous_allow_main = getattr(self, "_wait_allow_main", False)
         self._last_start_entered_cloud = False
+        self._last_start_launched = False
+        if device and device.get("device") == "windows":
+            ready, self._last_start_launched = lifecycle_for(dm).start(self, initial_refresh_done=initial_refresh_done)
+            return ready
         method = getattr(dm, "capture_method", None)
         if device and device.get("device") == "browser":
             if self._cancelled() or self.exit_event.is_set():
@@ -338,28 +352,7 @@ def install_start_login_page_patch():
                 self._wait_login_page_after_ready = previous
                 self._wait_allow_main = previous_allow_main
 
-        if device_uses_child_session(dm, device):
-            self._wait_login_page_after_ready = False
-            self._wait_allow_main = False
-
-            def mark_launched():
-                self._wait_login_page_after_ready = True
-
-            try:
-                with track_child_session_launch(dm, mark_launched):
-                    return original_start_device(self, initial_refresh_done=initial_refresh_done)
-            finally:
-                self._wait_login_page_after_ready = previous
-                self._wait_allow_main = previous_allow_main
-
-        launched_by_script = bool(device and not device.get("connected"))
-        self._wait_login_page_after_ready = launched_by_script
-        self._wait_allow_main = False
-        try:
-            return original_start_device(self, initial_refresh_done=initial_refresh_done)
-        finally:
-            self._wait_login_page_after_ready = previous
-            self._wait_allow_main = previous_allow_main
+        return original_start_device(self, initial_refresh_done=initial_refresh_done)
 
     @wraps(original_wait_until_device_ready)
     def wait_until_device_ready(self, refresh_first=True):
@@ -391,14 +384,19 @@ def install_start_login_page_patch():
     @wraps(original_check_device_error)
     def check_device_error(self):
         method = getattr(og.device_manager, "capture_method", None)
-        if isinstance(method, BaseWindowsCaptureMethod):
-            # 框架会尝试用 SetWindowPos 居中无效窗口，可能在检查首帧时激活游戏。
-            if method.connected() and not method.hwnd_window.pos_valid:
-                return self.tr("Window is minimized or out of screen, and don't use full-screen exclusive mode!")
-        elif not getattr(self, "_wait_login_page_after_ready", False):
+        if not isinstance(method, BaseWindowsCaptureMethod) and not getattr(
+            self, "_wait_login_page_after_ready", False
+        ):
             return original_check_device_error(self)
         try:
-            with _startup_capture(og.device_manager):
+            with _startup_capture(og.device_manager) as method:
+                # 还原并刷新尺寸后再判定屏幕边界，避免框架居中并激活无效窗口。
+                if (
+                    isinstance(method, BaseWindowsCaptureMethod)
+                    and method.connected()
+                    and not method.hwnd_window.pos_valid
+                ):
+                    return self.tr("Window is minimized or out of screen, and don't use full-screen exclusive mode!")
                 return original_check_device_error(self)
         except ManualCaptureError:
             return self.tr("Capture failed, please check game window")

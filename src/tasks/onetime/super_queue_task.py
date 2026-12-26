@@ -5,16 +5,20 @@ import time
 from copy import deepcopy
 from dataclasses import replace
 
+from ok import TaskDisabledException
+
 from src.account.context import AccountScope
 from src.account.store import account_key
 from src.core.game_lifecycle import wait_with_game_closed
 from src.core.game_window import capture_manual_frame
 from src.core.local_meta import local_package
 from src.core.subroute_settings import runnable_subroutes, subroute_settings
-from src.data.page import Page
+from src.core.trigger_suspension import suspend_trigger_tasks
+from src.data.page import Page, page_home
 from src.home.forge import ForgeTargetingOccupiedError
 from src.home.market import SaleWindow
 from src.home.terminal import HomeTerminal
+from src.home.travel import switch_home
 from src.image.bond_level_up import bond_level_up_visible
 from src.image.map_location import locate_player
 from src.patrol import Patrol, PatrolPoint, PatrolScheduler
@@ -36,6 +40,7 @@ class SuperQueueTask(BaseRouteTask):
 
     ensure_main_on_start = False
     owns_game = True
+    suspend_trigger_tasks = True
     scroll_cursor_delay = 0.06
     once_sleep_time = 0.45
 
@@ -85,8 +90,9 @@ class SuperQueueTask(BaseRouteTask):
         return super().next_frame()
 
     def _inspect_frame(self, frame):
-        # 归位时尚未开始移动，空帧交给页面循环跳过。路线运行时仍须立即中止。
-        if frame is None and (self._preparing_member or (self.queue_context and self.queue_context.recovering)):
+        # 归位和随队制作时没有路线移动，空帧交给页面循环跳过。
+        ctx = self.queue_context
+        if frame is None and (self._preparing_member or (ctx and (ctx.recovering or ctx.member == PRODUCTION))):
             return
         super()._inspect_frame(frame)
 
@@ -231,29 +237,30 @@ class SuperQueueTask(BaseRouteTask):
         plan, self.pending_plan = self.pending_plan, None
         key, self.single_route_key = self.single_route_key, None
         failure = None
-        try:
-            if key:
-                return self._single(key)
-            if plan is None:
-                raise ValueError(self.tr("请从超级队列或家园终端启动。"))
-            self._retry_storage(lambda: self._load(plan))
-            self._dispatch()
-        except BaseException as exc:
-            failure = exc
-            raise
-        finally:
+        with suspend_trigger_tasks(self.executor):
             try:
-                if self._queue is not None:
-                    self._finish_queue(failure)
+                if key:
+                    return self._single(key)
+                if plan is None:
+                    raise ValueError(self.tr("请从超级队列或家园终端启动。"))
+                self._retry_storage(lambda: self._load(plan))
+                self._dispatch()
+            except BaseException as exc:
+                failure = exc
+                raise
             finally:
-                self._queue = None
-                self._home_terminal = None
-                self.sale_window = None
-                self.close_game_after = None
-                self._timing = None
-                self._tasks.clear()
-                self.single_kind = ""
-                self.trial = False
+                try:
+                    if self._queue is not None:
+                        self._finish_queue(failure)
+                finally:
+                    self._queue = None
+                    self._home_terminal = None
+                    self.sale_window = None
+                    self.close_game_after = None
+                    self._timing = None
+                    self._tasks.clear()
+                    self.single_kind = ""
+                    self.trial = False
 
     def _finish_queue(self, failure):
         state = self.queue.state
@@ -408,11 +415,33 @@ class SuperQueueTask(BaseRouteTask):
             self.run_route(plan)
         else:
             self.run_patrol(plan.directory)
-        return ctx.result or Done()
+        return ctx.result or Done(detail=" ".join(ctx.blocked_segments.values()))
 
     def _produce(self, ctx):
         check_terminal_account(self, self.home_terminal)
         self._prepare_member()
+        if not ctx.queue.state.plan.production:
+            return self._advance_production(ctx)
+
+        entered = self._open_production_terminal()
+        result = self._advance_production(ctx)
+        if ctx.pending_review:
+            raise ReviewRequired(ctx.pending_review)
+        if entered:
+            self._prepare_member()
+            switch_home(self, target="world")
+            # 让位给日常或跳过时，短回访期限可能已在返程加载中到期。
+            if isinstance(result, Defer):
+                result = replace(result, due=max(result.due, time.time() + 1))
+        return result
+
+    def _open_production_terminal(self) -> bool:
+        entered = switch_home(self, target="home") == "home"
+        if not self.ui_goto(page_home, interval=1.5):
+            raise TaskDisabledException()
+        return entered
+
+    def _advance_production(self, ctx):
         job = ProductionJob(self.home_terminal, sale_window=self.sale_window)
         wake_at = 0
         for _ in self.loop(time_out=math.inf, yield_frame=False):

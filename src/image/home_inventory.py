@@ -13,7 +13,7 @@ from cv2.typing import MatLike
 from src.data.home_buildings import ITEM_DIR
 from src.data.home_forging import EQUIPMENT_TARGETS
 from src.data.home_orders import BACKPACK_ITEMS, PARTICLE_IDS
-from src.image.home_items import color_error, item_score, item_template, item_texture, reference_frame
+from src.image.home_items import color_error, item_grade, item_score, item_template, item_texture, reference_frame
 
 # All food subtypes share the first (all food) tab.
 TABS = {31: (526, 258), 32: (702, 258), 33: (879, 258), 34: (1054, 258), 203: (526, 363)}
@@ -126,14 +126,6 @@ def _gallery(tab):
     return tuple(groups.values()), np.stack([_vector(item_texture(path)) for path in groups])
 
 
-def _grade(frame, x, y):
-    strip = frame[y + 80 : y + 91, x - 28 : x + 28].astype(np.int16)
-    blue, green, red = cv2.split(strip)
-    stars = (blue - red > 14) & (blue > green - 3) & (red < 215)
-    columns = np.flatnonzero(stars.sum(axis=0) >= 2)
-    return round((columns[-1] - columns[0] + 1) / 8.5) if columns.size else 0
-
-
 def _rows(frame):
     # The last scroll is clamped. Locate the top edge of the first card in
     # each complete row independently of both item art and rarity colour.
@@ -228,7 +220,7 @@ def grid(frame, tab):
             rarity = np.linalg.norm(RARITY_BGR - bar, axis=1).argmin()
             group = [key for key in group if BACKPACK_ITEMS[key].rarity == rarity]
         if any(BACKPACK_ITEMS[key].grade for key in group):
-            grade = _grade(frame, x, y)
+            grade = item_grade(frame, x, y + 89, 8.5)
             group = [key for key in group if BACKPACK_ITEMS[key].grade == grade]
         if group:
             cells.append(Cell(x, y, tuple(group)))

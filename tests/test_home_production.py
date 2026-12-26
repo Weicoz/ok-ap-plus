@@ -880,3 +880,65 @@ class ProductionScreenTest(unittest.TestCase):
         self.task.click.assert_called_once_with(*recipe_tab_pos(4, 2), after_sleep=0.45)
         self.task.click_box.assert_called_once()
         self.task.scroll_relative.assert_not_called()
+
+    def test_queue_and_detail_reject_non_detail_pages_and_obscured_building_list(self):
+        nav = BuildingNavigator(self.task)
+        for path in (
+            "tests/fixtures/jenga/high_sunlit_monkey.png",
+            "ok_templates/screenshot_20260925_123443.png",
+            "ok_templates/seed_shop_list.png",
+            "ok_templates/0.png",
+        ):
+            with self.subTest(path=path):
+                frame = cv2.imread(path)
+                assert frame is not None
+                self.assertFalse(nav.queue_visible(frame))
+                self.assertFalse(nav.detail_visible(frame))
+
+        main = cv2.imread("ok_templates/screenshot_20260918_224930.png")
+        detail = cv2.imread("ok_templates/home_recipes_cooking_shop_all_recipes_0.png")
+        assert main is not None and detail is not None
+        spoofed_main = main.copy()
+        spoofed_main[702:768, 450:506] = detail[702:768, 450:506]
+        self.assertFalse(nav.detail_visible(spoofed_main))
+        self.task.next_frame = Mock(return_value=spoofed_main)
+        self.task.ui_ensure = Mock(return_value=True)
+        grid = cv2.imread("ok_templates/home_buildings_idle.png")
+        assert grid is not None
+        self.task.loop = Mock(return_value=iter([grid]))
+        self.task.send_key = Mock()
+        nav.ensure_list()
+        self.task.send_key.assert_not_called()
+        self.task.ui_ensure.assert_called_once()
+
+        # Cell (0, 0) on the building list overlaps the detail sprite region; obscured grid must wait, not press Esc.
+        tanning_grid = cv2.imread("ok_templates/screenshot_20261213_010652.png")
+        assert tanning_grid is not None
+        obscured_grid = tanning_grid.copy()
+        obscured_grid[220:780, 820:860] = 0
+        self.assertTrue(nav.list_visible(obscured_grid))
+        self.assertFalse(nav.list_ready(obscured_grid))
+        self.assertFalse(nav.detail_visible(obscured_grid))
+        self.task.next_frame = Mock(return_value=obscured_grid)
+        self.task.loop = Mock(return_value=iter([obscured_grid, tanning_grid]))
+        self.task.ui_ensure = Mock(return_value=True)
+        self.task.send_key = Mock()
+        nav.ensure_list()
+        self.task.send_key.assert_not_called()
+        self.task.ui_ensure.assert_not_called()
+
+    def test_queue_visible_isolates_standard_and_forge_layouts(self):
+        nav = BuildingNavigator(self.task)
+        cooking = cv2.imread("ok_templates/home_recipes_cooking_shop_all_recipes_0.png")
+        assert cooking is not None
+        self.assertTrue(nav.queue_visible(cooking))
+        self.assertTrue(nav.queue_visible(cooking, HomeBuilding.COOKING_SHOP))
+        self.assertFalse(nav.queue_visible(cooking, HomeBuilding.FORGE))
+
+        crop = cv2.imread("tests/fixtures/home_forge/queue_two_finished.webp")
+        assert crop is not None
+        forge = np.zeros((1080, 1920, 3), np.uint8)
+        forge[620 : 620 + crop.shape[0], 64 : 64 + crop.shape[1]] = crop
+        self.assertTrue(nav.queue_visible(forge))
+        self.assertTrue(nav.queue_visible(forge, HomeBuilding.FORGE))
+        self.assertFalse(nav.queue_visible(forge, HomeBuilding.WORKSHOP))

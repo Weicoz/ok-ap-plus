@@ -79,8 +79,11 @@ def _cart(task, image, items, amount) -> bool:
     numbers = view.cart_numbers(image, tuple(items))
     if numbers is None:
         return False
+    income = view.cart_total(image)
+    if income is None:
+        return False
     # 右栏总价和逐格数量同时成立，不能仅凭“放入”按钮消失判定成功。
-    total, *counts = recognize(task, [image[180:234, 1531:1782], *numbers])
+    total, *counts = recognize(task, [income, *numbers])
     return total == str(amount) and counts == [str(n) for n in items.values()]
 
 
@@ -92,20 +95,6 @@ def _weekly(task, image):
         # 最后一单可能显示实际出售额，也可能只显示到上限。
         if limit == WEEKLY_LIMIT and used < limit + MAX_UNIT_PRICE:
             return used, limit
-    return None
-
-
-def _confirmation(task, image) -> str | None:
-    """仅识别出售专用的确认框，不能点击其他对话框的通用确认。"""
-    if image[456:496, 540:1350].mean() < 190:
-        return None
-    text, button = recognize(task, [image[491:539, 525:1395], image[638:687, 1164:1346]])
-    labels = task.lang.home_sales.matchers_for_all_locales
-    if not any(re.fullmatch(pattern, button) for pattern in labels("confirm_button")):
-        return None
-    for key in ("confirm_sale", "confirm_materials"):
-        if any(re.search(pattern, text) for pattern in labels(key)):
-            return key
     return None
 
 
@@ -467,11 +456,11 @@ class HomeSales:
                     if now >= next_input:
                         task.handle_claim_popup(frame)
                         next_input = task.active_time() + 0.6
-                elif not settling and _confirmation(task, image):
+                elif not settling and (action := task.confirm_dialog_action(frame)) is not None:
                     confirming = True
-                    if now >= next_input:
-                        task.click(1253 / 1920, 663 / 1080)
-                        next_input = task.active_time() + 1
+                    if action != "ambiguous" and now >= next_input:
+                        task.handle_confirm(frame)
+                        next_input = task.active_time() + (0.5 if action == "checkbox" else 1)
                 continue
 
             weekly = _weekly(task, image)

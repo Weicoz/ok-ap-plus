@@ -13,6 +13,7 @@ from src.data.page import page_claim_popup, page_main
 from src.home.farm_hut import FarmHut
 from src.home.inventory import HomeInventory
 from src.home.reading import recognize
+from src.home.travel import switch_home
 from src.image import seed_shop as shop
 from src.image.raid_notice import raid_notice_visible
 from src.image.stability import hamming_distance, perceptual_hash
@@ -80,39 +81,11 @@ class SeedShop:
             self._purchase(requested)
 
     def _switch_home(self, *, entering_only=False):
-        """仅在主界面按 H。确认后旧 HUD 可能持续数秒，必须见到加载页才允许移动。"""
-        entering = None
-        retry_at = 0.0
-        start = self.task.active_time()
-        for frame in self.task.loop(time_out=40, raise_if_time_out=False):
-            if entering is None and self.task.active_time() - start > 10:
-                break
-            if frame is None:
-                continue
-            if self.task.is_loading_screen(frame):
-                if entering is not None:
-                    self.task._arrival_hud()
-                    return entering
-                continue
-            now = self.task.active_time()
-            confirm = self.task.find_one(
-                F.confirm_button_2, box=self.task.box_of_screen(0.565, 0.58, 0.61, 0.65), frame=frame
-            )
-            if confirm:
-                prompt = (0.27, 0.43, 0.73, 0.56)
-                direction = bool(self.task._map_text(frame, "enter_home", prompt))
-                if not direction and (entering_only or not self.task._map_text(frame, "leave_home", prompt)):
-                    continue
-                if entering is None or (direction == entering and now >= retry_at):
-                    if self.task.click(confirm) is not False:
-                        entering = direction
-                    retry_at = now + 1
-            elif entering is None and now >= retry_at and self.task._map_hud(frame):
-                self.task.send_key("h", down_time=0.09)
-                retry_at = now + 1
-        if entering is None:
+        arrived = switch_home(self.task, target="home" if entering_only else None)
+        if arrived is None:
+            # 小铺步行路线要求刚传送到出生点。
             raise WaitFailedException(self.task.tr("无法确认进出家园的提示。"))
-        raise WaitFailedException(self.task.tr("进出家园后未检测到加载画面，已停止移动。"))
+        return arrived == "home"
 
     def _open_shop(self):
         for attempt in range(3):

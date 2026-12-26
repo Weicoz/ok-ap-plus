@@ -50,6 +50,7 @@ from ok import Handler, Logger, TriggerTask
 from pynput import keyboard
 
 from src.core.base_game_task import BaseGameTask
+from src.core.trigger_suspension import is_triggers_suspended
 from src.data.feature_list import FeatureList
 from src.icons import Icons
 from src.image.glow_target_detector import (
@@ -58,6 +59,7 @@ from src.image.glow_target_detector import (
     GLOW_COLOR_LABELS,
     GlowTargetDetector,
 )
+from src.interaction.child_session import is_child_session_window
 from src.tasks.trigger.star_link_state import set_star_link_visible
 
 logger = Logger.get_logger(__name__)
@@ -134,9 +136,19 @@ class _StarLinkEInput:
         if self._closed or self.task._destroyed or self.task.executor.exit_event.is_set():
             return
         try:
+            executor = self.task.executor
+            # 宿主机的物理 E/R 不能操作远端窗口，避免为按键监听发起跨会话取帧。
+            window = getattr(getattr(executor, "device_manager", None), "hwnd_window", None)
+            if is_triggers_suspended(executor) or is_child_session_window(window):
+                set_star_link_visible(False)
+                with self._lock:
+                    self._star_link_detected_at = None
+                    self._scene_detected_at = None
+                    self._scene_frame = None
+                    self._toggle_requested_at = None
+                return
             # 只要监听常驻就维护星结界面状态，供自动战斗的 E/R 做场景隔离。
             # 后台线程禁止读 self.task.frame，否则会触发 check_enabled() 并抢清 executor.current_task。
-            executor = self.task.executor
             frame = getattr(executor, "_frame", None)
             if frame is None:
                 can_capture = getattr(executor, "can_capture", None)
@@ -186,6 +198,7 @@ class _StarLinkEInput:
         hwnd = getattr(window, "hwnd", None)
         return bool(
             self.task.enabled  # 任务禁用时 E 不改变状态
+            and not is_triggers_suspended(executor)
             and getattr(getattr(executor, "current_task", None), "owns_game", False) is not True
             and hwnd
             and win32gui.GetForegroundWindow() == hwnd
@@ -311,7 +324,12 @@ class StarLinkAssistTask(BaseGameTask, TriggerTask):
         if exit_event is None or not hasattr(exit_event, "bind_stop"):
             return
         with self._lifecycle_lock:
-            enabled = self.toggle_key_enabled() and not getattr(self, "_destroyed", False) and not exit_event.is_set()
+            enabled = (
+                self.toggle_key_enabled()
+                and not getattr(self, "_destroyed", False)
+                and not exit_event.is_set()
+                and not is_triggers_suspended(getattr(self, "executor", None))
+            )
             if self._e_input:
                 if enabled and self._e_input.listener.is_alive():
                     return
@@ -329,6 +347,13 @@ class StarLinkAssistTask(BaseGameTask, TriggerTask):
                     self._e_input = None
                 else:
                     self._e_input = e_input
+
+    def on_trigger_suspension_changed(self, suspended: bool) -> None:
+        if suspended:
+            self._armed = False
+            self._streak = 0
+            set_star_link_visible(False)
+        self._sync_e_input()
 
     def on_create(self):
         super().on_create()

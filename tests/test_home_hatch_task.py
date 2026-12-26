@@ -252,6 +252,17 @@ class HatchClaimTests(unittest.TestCase):
         self.task.ui_ensure.assert_not_called()
         self.assertEqual(self.actions, [(2, "home_hatch_collect"), (3, "esc"), (6, "home_hatch_collect"), (7, "esc")])
 
+    def test_sliding_queue_panel_does_not_confirm_return_or_lock_shifted_basket(self):
+        sliding = self.queue.copy()
+        sliding[350:660, 120:340] = 0
+        sliding[374:660, 120:340] = self.queue[350:636, 120:340]
+        self.assertTrue(self.collector.nav.queue_visible(sliding))
+        self.assertFalse(self.collector._queue_settled(sliding))
+        self.replay(sliding, sliding, self.queue, self.result, sliding, self.empty, self.empty, self.empty, self.empty)
+        self.collector.process_building()
+        self.assertEqual(self.collector.claimed, 1)
+        self.assertEqual(self.actions, [(3, "home_hatch_collect"), (4, (0.5, 0.93))])
+
 
 class HomeIncubateTaskTest(unittest.TestCase):
     def test_one_frame_finds_repeated_stations_and_preserves_empty_cells(self):

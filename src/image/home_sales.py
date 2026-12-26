@@ -6,7 +6,7 @@ import cv2
 import numpy as np
 
 from src.data.home_orders import BACKPACK_ITEMS, MARKET_EVENTS, MARKET_ICONS, SALE_PRICES, MarketEvent
-from src.image.home_items import detail_area, item_score
+from src.image.home_items import detail_area, item_grade, item_score
 
 
 def _green(area) -> float:
@@ -74,14 +74,6 @@ def _unambiguous(area, icon, score):
     return all(item_score(area, other) < score - 0.05 for other in _ICONS if other != icon)
 
 
-def _grade(strip, pitch):
-    b, g, r = cv2.split(strip.astype(np.int16))
-    cols = np.flatnonzero(((b - r > 22) & (b > g + 4) & (r < 215)).sum(axis=0) >= 2)
-    if not cols.size or abs(int(cols[0] + cols[-1]) - strip.shape[1]) > 6:
-        return None
-    return round((int(cols[-1] - cols[0]) + 1) / pitch)
-
-
 @dataclass(frozen=True, slots=True)
 class SaleCard:
     right: int
@@ -90,8 +82,6 @@ class SaleCard:
     def matches(self, image, item: int, *, verify=False) -> bool:
         x, y = self.right - 96, self.top
         product = BACKPACK_ITEMS[item]
-        if product.grade and _grade(image[y + 87 : y + 99, x - 36 : x + 36], 12.6) != product.grade:
-            return False
         area = detail_area(image, (x - 2, y + 64, 92))
         score = item_score(area, product.icon)
         if product.grade and 0.40 < score < 0.55:
@@ -101,6 +91,8 @@ class SaleCard:
             if alternate > score:
                 score, area = alternate, smaller
         if score < 0.47:
+            return False
+        if product.grade and item_grade(image, x, y + 93, 12.6) != product.grade:
             return False
         return not verify or _unambiguous(area, product.icon, score)
 
@@ -157,6 +149,16 @@ def unchanged_icons(image, original) -> bool:
     return all(cv2.absdiff(a, b).mean() < 5 for a, b in zip(current, original, strict=True))
 
 
+def cart_total(image):
+    """按橙色数字定位右对齐的预计收入，避开日文标题末字和下方的装饰线。"""
+    area = image[180:234, 1531:1782]
+    digits = cv2.inRange(area[12:41], (0, 60, 180), (105, 180, 255))
+    left, _, width, _ = cv2.boundingRect(digits)
+    if not width:
+        return None
+    return area[:, max(0, left - 10) :]
+
+
 def cart_numbers(image, items: tuple[int, ...]) -> list | None:
     """逐格核对右栏的图标、星级和数量条。未请求的格子也必须为空。"""
     numbers = []
@@ -170,7 +172,7 @@ def cart_numbers(image, items: tuple[int, ...]) -> list | None:
         product = BACKPACK_ITEMS[items[index]]
         if np.mean(bar < 125) < 0.50 or item_score(detail_area(image, (x + 2, y - 49, 80)), product.icon) < 0.50:
             return None
-        if product.grade and _grade(image[y - 22 : y - 11, x - 32 : x + 32], 7.5) != product.grade:
+        if product.grade and item_grade(image, x + 1, y - 14, 7.5) != product.grade:
             return None
         numbers.append(image[y - 10 : y + 10, x - 36 : x + 36])
     return numbers

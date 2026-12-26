@@ -22,6 +22,7 @@ HOME_DEFAULTS: dict = {
     "产物比例": DEFAULT_CROP_RATIOS.copy(),
     "家园订单": False,
     "提交普通订单": False,
+    "刷新材料不足订单": False,
     "使用元素石炉转换": False,
     "制作与出售": False,
     "制作清单": [{"item": _high_priority(name), "reserve": 0} for name in ("warming_stew", "wheat_and_thigh_layers")],
@@ -45,6 +46,7 @@ class HomeSettings:
     ratios: dict[SeedKind, int]
     orders: bool
     ordinary: bool
+    refresh_ordinary: bool
     kiln: bool
     crafts: tuple[tuple[int, int], ...]
     policy: str
@@ -88,6 +90,7 @@ class HomeSettings:
             ratios,
             values["家园订单"],
             values["提交普通订单"],
+            values["提交普通订单"] and values["刷新材料不足订单"],
             values["使用元素石炉转换"],
             tuple(crafts.items()),
             "increased" if values["仅涨价时出售"] else "always",

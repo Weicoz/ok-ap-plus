@@ -24,11 +24,13 @@ Python 模块文件统一用 `snake_case.py`，`tests/` 中的测试文件用 `t
 | `src/core/config_migration.py` | 配置键迁移工具（改键名时使用，防丢用户配置） |
 | `src/core/i18n.py` | 模块化 UI 翻译源（`i18n_src/*.json`）校验、格式化与纯标准库 `.mo` 编译器（本地启动/测试按 `mtime` 自动编） |
 | `src/core/game_window.py` | 定位游戏窗口，手动截图前后核对捕获目标，仅在子会话内处理截图焦点 |
-| `src/core/game_lifecycle.py` | 等待回访期间安全关闭游戏、无窗口离线等待，并在到点后重新拉起游戏与登录归位（覆盖普通窗口、子会话和云游戏） |
+| `src/core/game_lifecycle.py` | 统一管理本机和子会话的启动、窗口就绪、退出及回访重启，协调云游戏离线等待和回访 |
+| `src/core/game_process.py` | 桌面与子会话 Agent 共用的会话内进程检查、启动去重和关闭互斥 |
 | `src/core/gathering.py` | 自动收集和路线收集共用的 F 提示定位、选中行图标与名称检查 |
 | `src/core/user_data.py` | 角色模板、战斗方案、路线及其调度配置、路线方案、子路线开关、账号覆盖、按键映射和日常汇总的持久化路径 |
 | `src/core/subroute_settings.py` | 在 `user_data/configs/subroute_settings.json` 中独立持久化路线与巡游的子路线启用状态，不修改路线或巡游目录文件；子路线变更或工坊更新后自动丢弃旧配置 |
 | `src/core/local_meta.py` | 路线与战斗方案共用的静态名称读取、临时 Python 包加载和清理 |
+| `src/core/trigger_suspension.py` | 按执行器管理触发任务的临时停用与恢复计数，配合 `src/patches/trigger_suspension_patch.py` 在一键日常和超级队列期间关闭触发开关及后台监听且不改写磁盘配置 |
 | `src/account/` | `store.py` 管理账号注册表与配置覆盖，`context.py` 生成账号快照，`override_mixin.py` 将快照绑定到当前执行的任务，`login.py` 负责游戏登录页的账号切换和核对 |
 | `src/char/` | 角色身份、专属动作 `BaseChar.do_perform()` 和切入条件 |
 | `src/combat/` | `meta.py` 提供默认战斗方案，`registry.py` 管理本地方案、优先级列表与元数据校验。`Combat` 按优先级依次匹配实机队伍，管理战斗生命周期和切人。`CombatState` 保存全队状态，`BaseScheduler` 定义调度接口，`DefaultScheduler` 决定默认行动和轮换，`TeamManager` 与 `CharFactory` 识别和实例化队员 |
@@ -65,7 +67,7 @@ Python 模块文件统一用 `snake_case.py`，`tests/` 中的测试文件用 `t
 | `src/home/seed_plan.py`、`src/home/farm_hut.py` | 一次盘点背包和仓库，按种植顺序规划十二格，结合下架前移、整堆拖入和一键添加减少换位，逐格核验 |
 | `src/data/home_forging.py` | 锻造铺 132 件目标装备与候选配方优先级模型、部位/套装/品质三级级联选项、左对齐难度槽位和原料槽重排 |
 | `src/image/home_buildings.py` | 建筑模板编解码、管理列表和详情页的单帧识别、翻页遮挡检查 |
-| `src/image/home_items.py` | 家园物品纹理缓存、图标匹配、矿场预览图和画面缩放 |
+| `src/image/home_items.py` | 家园物品纹理缓存、图标匹配、统一星级识别、矿场预览图和画面缩放 |
 | `src/image/home_sales.py` | 行商手记的今日原料栏、货品卡片、定量面板和出售箱的单帧识别 |
 | `src/image/home_farm_hut.py` | 耕作小屋的空槽、种子图标与星标、背包横栏和存入弹窗的单帧识别 |
 | `src/image/home_recipes.py` | 生产卡片、已选产物、同图配方的原料、选料弹窗和缺料红字的单帧识别 |
@@ -96,6 +98,25 @@ Python 模块文件统一用 `snake_case.py`，`tests/` 中的测试文件用 `t
 | `tools/sync_game_update.py` | 一站式同步游戏热更新：解析显式版本或本地游戏目录，预检三服清单与 OCR 规则，更新 `RELEASES` 并按依赖顺序同步家园、规划器预计算、地图、角色头像、三服文本与 i18n |
 | `tests/` | unittest 测试 |
 
+## 游戏生命周期
+
+`start_login_page_patch` 把 `StartController.start_device()` 的 Windows 分支交给
+`lifecycle_for(device_manager)`。同一设备管理器的并发启动共用一次窗口稳定、取帧和登录检查，
+失败也返回给所有等待方。子会话连接页在控制器启动期间让位，独立连接时只请求启动，
+后续任务仍须等待窗口和画面就绪。云游戏保留浏览器与串流启动流程。
+
+本机和子会话 Agent 各自在目标 Windows 会话检查国服、日服和启动路径对应的进程名。
+已有进程但没有窗口时只等待窗口。启动请求成功后的 10 秒内，即使进程列表尚未更新，
+也不会重复执行启动命令。主动关闭时清除此保护。子会话请求携带会话编号，Agent 拒绝过期目标。
+任务完成后退出本机游戏只匹配当前会话和完整路径。子会话离线等待前由原会话 Agent 确认进程退出，
+再检查窗口已消失。断线或会话变更时放弃离线等待。
+
+回访前先保留设备，禁止连接页自动拉起和其他线程启动。到点后重新核对后端，
+普通窗口回访沿用非管理员启动能力。停止、异常和提前唤醒均释放保留状态。
+升级 ok-script 时复核启动控制器、子会话 RPC 和登录页检查，运行
+`test_game_lifecycle.py`、`test_child_session.py`、
+`test_start_login_page_patch.py` 和 `test_task_login_patch.py`。
+
 ## 页面导航与加载
 
 脚本拉起游戏后会先校验首帧和分辨率，再等待 `page_login`。
@@ -104,8 +125,9 @@ Python 模块文件统一用 `snake_case.py`，`tests/` 中的测试文件用 `t
 确认后持续等待登录页出现，下载和校验不占用任务导航时间，用户可以随时取消启动。
 同一弹窗仍在时，至少间隔 5 秒才重试确认。
 
-本机启动检查、后台识别和手动截图都允许窗口被遮挡，不会为了截图激活或恢复游戏。请保持窗口未最小化。
-子会话和云游戏沿用各自的捕获与输入方式。
+本机启动检查、后台识别、路线录制和手动截图都允许窗口被遮挡。游戏最小化时，
+取帧前用 `SW_SHOWNOACTIVATE` 还原，确认窗口身份并刷新客户区尺寸，不抢占前台焦点。
+子会话在远端还原并检查焦点。云游戏直接读取 WebRTC 视频流，浏览器可以保持最小化。
 
 本机键鼠输入由 `src/interaction/game_interaction.py` 和
 `src/interaction/mouse.py` 检查前台窗口。
@@ -113,7 +135,8 @@ Python 模块文件统一用 `snake_case.py`，`tests/` 中的测试文件用 `t
 拖拽使用左键并移动系统光标。失焦时中断后续拖拽，仍允许释放已经按下的键和鼠标按钮。
 路线、音游等调用 `send_key_down(..., activate=False)` 或被动转向时
 只核对焦点，失焦返回 `False`。
-输入恢复最小化窗口时会重建该窗口的 WGC 会话。仅关闭旧会话会导致执行器的
+截图或子会话保活还原窗口后，WGC 在下一次取帧前持锁重建该窗口的会话。
+本机输入还原窗口时立即重建会话。仅关闭旧会话会导致执行器的
 `connected()` 检查失败，无法继续取帧。框架仍可能因最小化暂停任务。
 手动还原窗口后，若 Python WGC 在同一会话中报告捕获尺寸变化，
 丢弃这一帧并核对窗口身份。在原目标上重建一次会话，重新取得画面和对应的时间戳。
@@ -149,6 +172,11 @@ Python 模块文件统一用 `snake_case.py`，`tests/` 中的测试文件用 `t
 经 `DailyFeature` 调用的子任务不经过执行器入口，不会重复归位。
 仅启动游戏或仅运行触发任务时，执行器会在首次调度前检查是否刚拉起游戏或处于登录、加载、小月卡阶段，
 仅在这些状态下完成登录并返回主界面，避免在游戏内误触返回。
+`src/patches/trigger_suspension_patch.py` 配合
+`src/core/trigger_suspension.py`，在声明 `suspend_trigger_tasks = True` 的任务
+（`DailyTask` 与 `SuperQueueTask`，含路线/巡游单次运行）入队为下一项及执行期间
+临时停用全部触发任务并停止后台按键监听，期间拦截外部重新启用并同步界面开关，
+不改写磁盘上的 `_enabled` 配置，待正常结束、异常、手动停止或排队取消后恢复原开启状态。
 
 任务可用 `self.is_loading_screen()` 判断当前画面是否正在加载。
 在 `self.loop()` 中调用 `self.is_loading_screen(frame)` 可复用本次取帧。
@@ -624,6 +652,12 @@ META = {"name": "悬停巡游", "scheduler": Survey}
 停止或异常退出后重新启动，管理页和超级队列都从第一条已启用的子路线起飞。
 每次通过 `local_package` 加载当前作品，覆盖 `run()` 的策略自行管理执行顺序。
 报告中的 `completed_segments` 记录已完成点，轨迹、发现和耗时按每次执行独立保存。
+水平接近抛出 `RoutePathBlocked` 且没有可用重试时，
+默认调度器跳过当前子路线的剩余点，在子路线边界正常让位。
+报告的可选字段 `blocked_segments` 记录每个受阻段的全局段号
+`segment`（从 1 开始）和通知文本 `message`。
+跳过的点不计入已完成点或预计剩余时间。
+让位和退避重试时，本次运行的受阻记录随 `next_subroute` 一起传递。
 `started`/`finished` 是带本地时区的 ISO 时间，`Progress` 的
 `started`/`finished` 和报告一致，管理页状态行据此显示开始和结束时间。
 GUI 读取任务发布的 `Progress` 快照。地图、报告和工坊预览共用世界坐标投影。
@@ -744,6 +778,8 @@ META = {"name": "到点等待", "scheduler": WaitScheduler}
 
 只有允许重做前面途径点动作的类型才应开启 `retry_blocked = True`，
 受阻后会从当前子路线的起点重试。队列重试同样服从路线的重试判断。
+只有前往途径点时的 `RoutePathBlocked` 会在无法再重试且仍有控制权时触发通知和跳过。
+从下一条启用的子路线重新传送，保留原有的让位边界。起点传送、到点动作和其他导航异常仍按原策略处理。
 关闭重试时，自定义 `on_point` 调用前写入未确认标记，子路线完成后才清除。中途失败要核对动作结果，避免重复执行。
 用 `RouteStore.create(..., type_id=..., options=...)` 保存路线参数，
 用 `save_segment(..., options=...)` 保存终点参数。
@@ -827,7 +863,8 @@ META = {"name": "到点等待", "scheduler": WaitScheduler}
 小地图仍能定位、但连续 6 秒未能沿轨迹前进时，导航会报告受阻。
 
 刷闪从起始传送点出发，清完最后一点就返回。传送、导航或途径点动作遇到可恢复的异常时，调度器会记录原因、重置战斗状态，再次传送到起点，从第一段重跑当前子路线。
-起点传送连续失败 3 次后，调度器停止重试并抛出最后一次异常。成功返回起点后计数清零，同一路段连续受阻仍可重试。
+起点传送连续失败 3 次后，调度器停止重试并抛出最后一次异常。成功返回起点后传送失败计数清零。
+单独运行刷闪时，同一段累计受阻 3 次后跳过当前子路线的剩余路段。正式队列由成员重试预算控制，试跑不等待退避重试。
 重跑要求游戏仍在前台且任务可继续执行。发现闪光时，任务会暂停并通知玩家。手动停止、执行器退出或游戏提示地图或传送点未解锁时，任务结束。
 
 **随行奇波收回与切人策略。** 到点确认下坐骑后，`ShinyScheduler._recall_kibo()`
@@ -989,7 +1026,7 @@ ok-script 维护安装根目录的 `configs/`（任务参数和界面设置）�
 每个 `Combat` 独立持有队员实例。游戏内切换队伍后，下一次加载重新读取三个槽位和当前绑定。
 
 用户点击截图或使用截图快捷键时，在实际执行采集的线程调用 `capture_manual_frame(device_manager)`。
-它会请求新帧并复核连接和窗口句柄。本机窗口最小化、取帧失败或目标变化时取消保存。仅子会话需要激活并复核远端焦点。框架连接面板、诊断工具和模板页的手动入口在
+它会在取帧前还原最小化的游戏窗口，随后请求新帧并复核连接和窗口句柄。还原失败、取帧期间再次最小化、取帧失败或目标变化时取消保存。仅子会话需要激活并复核远端焦点。框架连接面板、诊断工具和模板页的手动入口在
 `src/patches/manual_screenshot_patch.py` 接入这一规则。任务自动识别和异常留图沿用当时的帧。
 
 ## 战斗状态与调度

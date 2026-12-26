@@ -134,6 +134,24 @@ class TestHomeDailyFlow(unittest.TestCase):
         self.steps.buy.assert_called_once()
         self.steps.farm.assert_not_called()
 
+    def test_refresh_only_applies_to_ordinary_pass_before_inventory(self):
+        module = "src.tasks.onetime.home_daily_task."
+        settings = HomeSettings.read({"家园订单": True, "提交普通订单": True, "刷新材料不足订单": True})
+        events = Mock()
+        events.inventory.return_value = {"revision": 1, "requests": []}
+        events.scan.return_value = Mock(orders=[], skipped=0)
+        with (
+            patch(module + "OrderBoard.scan", events.scan),
+            patch(module + "update_inventory", events.inventory),
+            patch(module + "select_orders"),
+        ):
+            self.home._orders(settings, Mock(), set(), set(), 0)
+        self.assertEqual([c[0] for c in events.mock_calls], ["scan", "inventory", "scan"])
+        first, second = events.scan.call_args_list
+        self.assertTrue(first.kwargs["ordinary"])
+        self.assertTrue(first.kwargs["refresh_ordinary"])
+        self.assertEqual(second, call())
+
     def test_order_selection_timeout_preserves_old_orders_and_continues_crafts_and_sales(self):
         from src.home.planner import OrderSelectionTimeout
 
@@ -157,7 +175,7 @@ class TestHomeDailyFlow(unittest.TestCase):
         terminal = Mock()
         terminal.read.return_value = snapshot
         board = Mock()
-        board.scan.return_value = Mock(orders=[])
+        board.scan.return_value = Mock(orders=[], skipped=0)
 
         def fake_inventory(_task, _terminal, _issued, scanned, **_kwargs):
             scanned.add(300000)
@@ -369,6 +387,69 @@ class TestHomeHarvest(unittest.TestCase):
         self.assertEqual(task.send_key.call_args_list, [call("esc", after_sleep=0.6)] * 2)
         task.ui_goto.assert_called_once_with(page_home, interval=1.5)
         self.claim_frames(self.home).send_key.assert_not_called()
+
+    def test_claim_home_ignores_main_and_world_screens_instead_of_closing_building_detail(self):
+        main = _imread(SCREENSHOTS / "screenshot_20260918_224930.png")
+        detail = _imread(SCREENSHOTS / "home_recipes_cooking_shop_all_recipes_0.png")
+        spoofed_main = main.copy()
+        spoofed_main[702:768, 450:506] = detail[702:768, 450:506]
+        world = _imread(Path(__file__).resolve().parent / "fixtures" / "jenga" / "high_sunlit_monkey.png")
+        for name, first in (("spoofed_main", spoofed_main), ("world_3d", world)):
+            with self.subTest(name=name):
+                executor = Mock(frame=first, feature_set=self.templates, pause_start=None)
+                executor.next_frame.return_value = first
+                executor.method.height, executor.method.width = first.shape[:2]
+                executor.device_manager.supported_ratio = 16 / 9
+                task = HomeDailyTask(executor, Mock())
+                elapsed = 0.0
+
+                def replay(frames=(self.home, self.home, self.home)):
+                    nonlocal elapsed
+                    for frame in frames:
+                        elapsed += 0.6
+                        executor.frame = frame
+                        yield frame
+
+                task.active_time = lambda: elapsed
+                task.ui_goto = Mock(return_value=True)
+                task.loop = Mock(side_effect=lambda *args, **kwargs: replay())
+                task.click = Mock()
+                task.send_key = Mock()
+                task.sleep = Mock()
+                claim_home(task)
+                task.send_key.assert_not_called()
+                task.ui_goto.assert_called_once_with(page_home, interval=1.5)
+
+    def test_claim_home_closes_real_building_detail_before_opening_home(self):
+        detail = _imread(SCREENSHOTS / "home_recipes_cooking_shop_all_recipes_0.png")
+        grid = _imread(SCREENSHOTS / "home_buildings_idle.png")
+        executor = Mock(frame=detail, feature_set=self.templates, pause_start=None)
+        executor.next_frame.return_value = detail
+        executor.method.height, executor.method.width = detail.shape[:2]
+        executor.device_manager.supported_ratio = 16 / 9
+        task = HomeDailyTask(executor, Mock())
+        elapsed = 0.0
+
+        def make_iter(seq):
+            def _gen():
+                nonlocal elapsed
+                for frame in seq:
+                    elapsed += 0.6
+                    executor.frame = frame
+                    yield frame
+
+            return _gen()
+
+        loops = iter([(detail, grid), (grid, self.home), (self.home, self.home, self.home)])
+        task.active_time = lambda: elapsed
+        task.ui_goto = Mock(return_value=True)
+        task.loop = Mock(side_effect=lambda *args, **kwargs: make_iter(next(loops)))
+        task.click = Mock()
+        task.send_key = Mock()
+        task.sleep = Mock()
+        claim_home(task)
+        self.assertEqual(task.send_key.call_args_list, [call("esc", after_sleep=0.6)] * 2)
+        task.ui_goto.assert_called_once_with(page_home, interval=1.5)
 
     def test_levelup_closes_across_medal_colors(self):
         medal = self.popup[MEDAL]
@@ -669,6 +750,56 @@ class TestHomeHarvest(unittest.TestCase):
                 FeatureList.home_building_claim,
                 FeatureList.confirm_button_2,
                 FeatureList.home_claim_cross,
+            ],
+        )
+
+    def test_slow_limit_confirm_followed_by_ranch_and_levelup_within_loop_timeout(self):
+        home = cv2.resize(self.home, (2560, 1440))
+        harvest = cv2.resize(self.harvest, (2560, 1440))
+        popup = cv2.resize(self.popup, (2560, 1440))
+        # 复现 #417：微粒上限确认重试 + 无收获页等待 + 牧场领奖 + 升级弹窗跨过旧 20s 上限。
+        timeline = iter(
+            [
+                (0.0, home),
+                (1.4, home),
+                (5.5, self.limit_popup),
+                (9.1, self.limit_popup),
+                (10.0, home),
+                (15.1, home),
+                (18.0, harvest),
+                (21.5, popup),
+                (24.5, home),
+                (26.0, home),
+            ]
+        )
+        executor = Mock(frame=home, feature_set=self.templates, pause_start=None)
+        executor.method.height, executor.method.width = home.shape[:2]
+        executor.device_manager.supported_ratio = 16 / 9
+        executor.exit_event.is_set.return_value = False
+        task = HomeDailyTask(executor, Mock())
+        elapsed = 0.0
+
+        def next_frame():
+            nonlocal elapsed
+            elapsed, frame = next(timeline)
+            executor.frame = frame
+            return frame
+
+        executor.next_frame.side_effect = next_frame
+        task.active_time = lambda: elapsed
+        task.ui_goto = Mock(return_value=True)
+        task.click = Mock(return_value=True)
+        task.sleep = Mock()
+        claim_home(task)
+        self.assertEqual(
+            [c.args[0] if c.args[0] == task.safe_box else c.args[0].name for c in task.click.call_args_list],
+            [
+                FeatureList.home_building_claim,
+                FeatureList.confirm_button_2,
+                FeatureList.confirm_button_2,
+                FeatureList.home_ranch_claim,
+                FeatureList.home_claim_cross,
+                task.safe_box,
             ],
         )
 

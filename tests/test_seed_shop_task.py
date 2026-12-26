@@ -216,7 +216,7 @@ class SeedShopTests(unittest.TestCase):
     def test_old_hud_after_confirmation_never_starts_movement(self):
         t = self.task
         t.find_one = Mock(return_value=True)
-        t._map_text = Mock(return_value=True)
+        t._map_text = Mock(side_effect=lambda frame, key, region: frame == key)
         self.frames("enter_home", "old_hud", "old_hud")
         with self.assertRaisesRegex(WaitFailedException, "加载画面"):
             self.shop._open_shop()

@@ -2,6 +2,7 @@
 
 from src.core.base_game_task import BaseGameTask
 from src.core.config_migration import migrate_home_daily
+from src.core.trigger_suspension import suspend_trigger_tasks
 from src.core.user_data import REPORTS_DIR
 from src.home.hatch import HatchClaimFailed
 from src.icons import Icons
@@ -25,6 +26,7 @@ class DailyTask(AccountMixin, BaseGameTask):
 
     # 允许「多账户独立配置」按账号覆盖本任务的参数
     support_multi_account = True
+    suspend_trigger_tasks = True
     uses_home = True
     scroll_cursor_delay = 0.06
     once_sleep_time = 0.45
@@ -129,12 +131,13 @@ class DailyTask(AccountMixin, BaseGameTask):
 
     def run(self):
         """任务主入口：驱动 DailyTaskRunner 执行任务清单。"""
-        try:
-            self.daily_runner = DailyTaskRunner(self, self.build_task_plan())
-            self.daily_runner.run()
-        finally:
-            # 无论正常结束还是异常中断，都尝试落地汇总
-            self.run_daily_finally()
+        with suspend_trigger_tasks(self.executor):
+            try:
+                self.daily_runner = DailyTaskRunner(self, self.build_task_plan())
+                self.daily_runner.run()
+            finally:
+                # 无论正常结束还是异常中断，都尝试落地汇总
+                self.run_daily_finally()
 
     def run_daily_finally(self):
         """生成执行情况汇总 txt。整个过程失败只记日志，不影响任务本身的结果。"""

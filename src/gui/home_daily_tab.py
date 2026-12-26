@@ -93,12 +93,12 @@ class HomeDailyTab(CustomTab):
         self.timer.timeout.connect(self._sync_run)
         self._loading = False
 
-    def _switch(self, group, key, title, description=""):
+    def _switch(self, group, key, title, description="", *, indent=False):
         toggle = Switch()
         toggle.setAccessibleName(title)
         self.switches[key] = toggle
         toggle.toggled.connect(partial(self._save, key))
-        group.add_row(SettingRow(title, description, toggle))
+        return group.add_row(SettingRow(title, description, toggle, indent=indent))
 
     def _page(self, key, title, description):
         self.tabs.add_tab(key, f"{len(self._pages) + 1}  {title}").setToolTip(title)
@@ -199,6 +199,15 @@ class HomeDailyTab(CustomTab):
         self._switch(
             group, "提交普通订单", self.tr("提交普通订单"), self.tr("只提交材料齐备的普通订单，不为普通订单补产。")
         )
+        refresh_row = self._switch(
+            group,
+            "刷新材料不足订单",
+            self.tr("刷新材料不足订单"),
+            self.tr("普通订单缺料时反复刷新，材料齐备就提交。刷新次数用完后跳过缺料订单。"),
+            indent=True,
+        )
+        refresh_row.setVisible(False)
+        self.switches["提交普通订单"].toggled.connect(refresh_row.setVisible)
         self._switch(
             group,
             "使用元素石炉转换",

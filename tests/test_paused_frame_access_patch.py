@@ -466,7 +466,10 @@ class TestPropertyInvariants(unittest.TestCase):
             for outcome in outcomes:
                 current["mode"] = outcome
                 executor._frame = frame
-                result = executor.next_frame(time_out=0.002)
+                # 非空帧给稳定预算，避免冷启动/调度抖动在捕获前耗尽 2ms 截止时间；
+                # 空帧仍用极小预算验证 Fail-Closed 快速返回 None。
+                time_out = 0.5 if outcome == "frame" else 0.002
+                result = executor.next_frame(time_out=time_out)
                 if outcome == "frame":
                     self.assertIs(result, frame)
                     self.assertIs(executor._frame, frame)

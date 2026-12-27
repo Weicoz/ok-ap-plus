@@ -211,7 +211,3 @@ def _render_route_cover(area_ids: tuple[int, ...], tracks_by_area) -> bytes:
     output = BytesIO()
     image.resize((960, 540), Image.Resampling.LANCZOS).save(output, format="WEBP", quality=87)
     return output.getvalue()
-
-
-def _map_cover(area: MapArea, points, stops) -> bytes:
-    return _render_route_cover((area.id,), {area.id: [(points, stops)]})

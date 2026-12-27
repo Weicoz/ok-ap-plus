@@ -11,6 +11,7 @@ import numpy as np
 import win32gui
 from ok import Logger
 from ok.device.capture_methods import bitblt, bitblt_utils, update
+from ok.device.capture_methods.bitblt import BitBltCaptureMethod
 from ok.task.exceptions import CaptureBusyException
 from ok.util import window
 
@@ -21,6 +22,20 @@ logger = Logger.get_logger(__name__)
 WGC_REFRESH_MAX_ATTEMPTS = 2
 WGC_REFRESH_WINDOW_SEC = 10.0
 WGC_REFRESH_MIN_INTERVAL_SEC = 1.5
+CAPTURE_FALLBACK_MAX_ATTEMPTS = 1
+CAPTURE_FALLBACK_WINDOW_SEC = 60.0
+CAPTURE_FALLBACK_MIN_INTERVAL_SEC = 1.0
+CAPTURE_FALLBACK_TARGET = "BitBlt_RenderFull"
+_FALLBACK_DIAG_DEFAULTS: dict[str, object] = {
+    "capture_fallback_calls": 0,
+    "capture_fallback_switches": 0,
+    "capture_fallback_rejections": 0,
+    "capture_fallback_failures": 0,
+    "capture_fallback_to": None,
+    "capture_fallback_reason": None,
+    "capture_fallback_rejection": None,
+    "capture_fallback_error_type": None,
+}
 
 _print_window = ctypes.WinDLL("user32", use_last_error=True).PrintWindow
 _print_window.argtypes = (wintypes.HWND, wintypes.HDC, wintypes.UINT)
@@ -167,6 +182,153 @@ def refresh_capture_session(
     except Exception as exc:
         logger.warning(f"WGC session refresh failed: {type(exc).__name__}")
         return False
+    finally:
+        if lock is not None:
+            lock.release()
+
+
+def _fallback_diag(device_manager) -> dict[str, object]:
+    diag = getattr(device_manager, "_fork_capture_diag", None)
+    if not isinstance(diag, dict):
+        diag = dict(_FALLBACK_DIAG_DEFAULTS)
+        with suppress(Exception):
+            device_manager._fork_capture_diag = diag
+    for key, value in _FALLBACK_DIAG_DEFAULTS.items():
+        diag.setdefault(key, value)
+    return diag
+
+
+def _fallback_times(device_manager) -> list[tuple[int, float]]:
+    raw = getattr(device_manager, "_fork_capture_fallback_times", None)
+    if not isinstance(raw, (list, tuple)):
+        return []
+    return [(int(item[0]), float(item[1])) for item in raw if isinstance(item, (list, tuple)) and len(item) == 2]
+
+
+def capture_diagnostics(device_manager=None) -> dict[str, object]:
+    """Return redacted capture backend and fallback evidence for failure reports."""
+    from ok import og
+
+    dm = device_manager if device_manager is not None else getattr(og, "device_manager", None)
+    if dm is None:
+        return {
+            "capture_backend": None,
+            "capture_render_full": bool(bitblt.render_full),
+            "capture_hwnd": None,
+        }
+    diag = dict(_fallback_diag(dm))
+    method = getattr(dm, "capture_method", None)
+    hwnd = None
+    get_hwnd = getattr(method, "get_capture_hwnd", None)
+    if callable(get_hwnd):
+        with suppress(Exception):
+            value = get_hwnd()
+            if isinstance(value, int) and not isinstance(value, bool):
+                hwnd = value or None
+    diag.update(
+        {
+            "capture_backend": type(method).__name__ if method is not None else None,
+            "capture_render_full": bool(bitblt.render_full),
+            "capture_hwnd": hwnd,
+        }
+    )
+    return diag
+
+
+def fallback_to_bitblt_render_full(
+    *,
+    method=None,
+    device_manager=None,
+    clock=None,
+    reason: str = "wgc_empty_frames",
+) -> bool:
+    """Bounded WGC -> BitBlt_RenderFull fallback when WGC keeps producing empty frames.
+
+    Only switches once per window per time budget, keeps the old backend on any
+    failure, never fabricates frames, and never sends input.
+    """
+    from ok import og
+    from ok.device.capture_methods.windows_graphics import WindowsGraphicsCaptureMethod
+
+    dm = device_manager if device_manager is not None else getattr(og, "device_manager", None)
+    if method is None and dm is not None:
+        method = getattr(dm, "capture_method", None)
+    if dm is None:
+        return False
+    diag = _fallback_diag(dm)
+    diag["capture_fallback_calls"] = int(diag["capture_fallback_calls"]) + 1
+    diag["capture_fallback_reason"] = reason
+    if not isinstance(method, WindowsGraphicsCaptureMethod):
+        diag["capture_fallback_rejections"] = int(diag["capture_fallback_rejections"]) + 1
+        diag["capture_fallback_rejection"] = "not_wgc" if method is not None else "no_method"
+        return False
+    if getattr(dm, "capture_method", method) is not method:
+        diag["capture_fallback_rejections"] = int(diag["capture_fallback_rejections"]) + 1
+        diag["capture_fallback_rejection"] = "method_changed"
+        return False
+    hwnd_window = getattr(method, "hwnd_window", None)
+    get_hwnd = getattr(method, "get_capture_hwnd", None)
+    hwnd = get_hwnd() if callable(get_hwnd) else 0
+    if not isinstance(hwnd, int) or isinstance(hwnd, bool) or hwnd <= 0 or hwnd_window is None:
+        diag["capture_fallback_rejections"] = int(diag["capture_fallback_rejections"]) + 1
+        diag["capture_fallback_rejection"] = "no_hwnd"
+        return False
+    now = (clock or time.monotonic)()
+    times = _fallback_times(dm)
+    allowed, _recent = _refresh_attempt_allowed(
+        [stamp for h, stamp in times if h == hwnd],
+        now,
+        max_attempts=CAPTURE_FALLBACK_MAX_ATTEMPTS,
+        window_sec=CAPTURE_FALLBACK_WINDOW_SEC,
+        min_interval_sec=CAPTURE_FALLBACK_MIN_INTERVAL_SEC,
+    )
+    if not allowed:
+        diag["capture_fallback_rejections"] = int(diag["capture_fallback_rejections"]) + 1
+        diag["capture_fallback_rejection"] = "rate_limited"
+        return False
+    lock = getattr(method, "get_frame_lock", None)
+    if lock is not None and not lock.acquire(blocking=False):
+        diag["capture_fallback_rejections"] = int(diag["capture_fallback_rejections"]) + 1
+        diag["capture_fallback_rejection"] = "capture_busy"
+        return False
+    candidate = None
+    try:
+        try:
+            candidate = BitBltCaptureMethod(hwnd_window)
+            candidate.exit_event = getattr(method, "exit_event", None) or getattr(dm, "exit_event", None)
+            bitblt.render_full = True
+            if not candidate.connected():
+                candidate.close()
+                candidate = None
+                diag["capture_fallback_failures"] = int(diag["capture_fallback_failures"]) + 1
+                diag["capture_fallback_error_type"] = "NotConnected"
+                return False
+        except Exception as exc:
+            logger.warning(f"BitBlt_RenderFull fallback failed: {type(exc).__name__}")
+            if candidate is not None:
+                with suppress(Exception):
+                    candidate.close()
+            candidate = None
+            diag["capture_fallback_failures"] = int(diag["capture_fallback_failures"]) + 1
+            diag["capture_fallback_error_type"] = type(exc).__name__
+            return False
+        times.append((hwnd, now))
+        with suppress(Exception):
+            dm._fork_capture_fallback_times = times
+        dm.capture_method = candidate
+        interaction = getattr(dm, "interaction", None)
+        if interaction is not None:
+            with suppress(Exception):
+                interaction.capture = candidate
+        diag["capture_fallback_switches"] = int(diag["capture_fallback_switches"]) + 1
+        diag["capture_fallback_to"] = CAPTURE_FALLBACK_TARGET
+        diag["capture_fallback_rejection"] = None
+        try:
+            method.close()
+        except Exception as exc:
+            logger.warning(f"WGC close after fallback failed: {type(exc).__name__}")
+            diag["capture_fallback_error_type"] = type(exc).__name__
+        return True
     finally:
         if lock is not None:
             lock.release()

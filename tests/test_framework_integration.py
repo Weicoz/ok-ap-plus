@@ -269,6 +269,11 @@ class TestFrameworkIntegration(unittest.TestCase):
             app.processEvents()
 
     def test_native_launcher_passes_arguments_to_windows(self):
+        import inspect
+
+        from src.patches import launch_dx11_patch
+
+        original_launch_args = inspect.unwrap(start_controller.StartController._launch_arguments)
         for exe_name in ("AzurPromilia.exe", "AzurPromiliaJP.exe"):
             with TemporaryDirectory(prefix="Azur Promilia ") as directory:
                 exe = Path(directory, exe_name)
@@ -285,15 +290,26 @@ class TestFrameworkIntegration(unittest.TestCase):
                     patch.object(start_controller, "is_admin", return_value=True),
                     patch.object(start_controller, "communicate"),
                     patch.object(os, "startfile") as launch,
+                    patch.object(launch_dx11_patch, "_PATCH_INSTALLED", False),
+                    patch.object(start_controller.StartController, "_launch_arguments", original_launch_args),
                 ):
+                    launch_dx11_patch.install_launch_dx11_patch()
                     controller = start_controller.StartController(config, Event())
                     with (
                         patch.object(controller, "_wait_until_started_window_stable", return_value=True),
                         patch.object(controller, "_wait_until_device_ready", return_value=True),
                     ):
-                        for dx11, prefix in ((False, ""), (True, "-dx11 -d3d11 -force-d3d11 ")):
-                            with self.subTest(exe_name=exe_name, dx11=dx11):
-                                global_config.get_config.return_value = {"Launch with DX11": dx11}
+                        cases = (
+                            (False, True, "-dx11 -d3d11 -force-d3d11 "),
+                            (True, True, "-dx11 -d3d11 -force-d3d11 "),
+                            (False, False, ""),
+                            (True, False, "-dx11 -d3d11 -force-d3d11 "),
+                        )
+                        for dx11, force_dx11, prefix in cases:
+                            with self.subTest(exe_name=exe_name, dx11=dx11, force_dx11=force_dx11):
+                                global_config.get_config.side_effect = lambda option, d=dx11, f=force_dx11: (
+                                    {"Launch with DX11": d} if isinstance(option, str) else {"Force DX11 Launch": f}
+                                )
                                 self.assertTrue(controller.start_device())
                                 launch.assert_called_with(
                                     str(exe), "open", prefix + "-start=azurpromilia_launcher", directory, 5

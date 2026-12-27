@@ -12,6 +12,7 @@ def install_startup_patches():
     from src.patches.cascade_dropdown_patch import install_cascade_dropdown_patch
     from src.patches.child_session_patch import install_child_session_patch
     from src.patches.key_mapping_settings_patch import install_key_mapping_settings_patch
+    from src.patches.launch_dx11_patch import install_launch_dx11_patch
     from src.patches.manual_screenshot_patch import install_manual_screenshot_patch
     from src.patches.no_frame_task_patch import install_no_frame_task_patch
     from src.patches.null_stream_logging_patch import install_null_stream_logging_patch
@@ -42,4 +43,5 @@ def install_startup_patches():
     install_transient_overlay_patch()
     # 须位于 start_login_page_patch 与 task_login_patch 之后，确保最外层先修正已运行窗口的 connected 状态。
     install_start_controller_connected_patch()
+    install_launch_dx11_patch()
     _PATCH_INSTALLED = True

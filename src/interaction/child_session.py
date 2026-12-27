@@ -209,21 +209,6 @@ class GameChildSessionInteraction(ChildSessionInteraction):
             return False
         return True
 
-    def _supports_ap_agent(self) -> bool:
-        info = self.client.agent_info() or {}
-        identity = (info.get("pid"), info.get("port")) if info else None
-        if identity is None:
-            return False
-        cached_id, supported = self._agent_capabilities
-        if cached_id == identity:
-            return supported
-        reply = self.client.try_call("ping")
-        if reply is None:
-            return False
-        supported = bool(reply.get("ap_agent"))
-        self._agent_capabilities = (identity, supported)
-        return supported
-
     @_serialized_input
     def click(self, x=-1, y=-1, move_back=False, name=None, move=True, down_time=0.05, key="left"):
         BaseInteraction.click(self, x, y, move_back=move_back, name=name, move=move, down_time=down_time, key=key)

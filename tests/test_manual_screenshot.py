@@ -38,7 +38,7 @@ class TestManualScreenshot(unittest.TestCase):
         self.activate.assert_not_called()
 
     def test_only_window_capture_backends_are_configured(self):
-        self.assertEqual(config["windows"]["capture_method"], ["WGC", "BitBlt_RenderFull"])
+        self.assertEqual(config["windows"]["capture_method"], ["BitBlt_RenderFull", "WGC"])
 
     def test_background_capture_accepts_focus_changes_and_requests_each_frame(self):
         def capture(*, busy_wait):

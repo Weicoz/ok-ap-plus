@@ -8,6 +8,7 @@ from ok.device.interaction import BaseInteraction
 from ok.feature.Box import Box
 
 from src.audio.settings import SOUND_DETECTION_OPTION
+from src.core.windows_compatibility import WINDOWS_COMPAT_OPTION
 from src.image.frame_processes import uid_rect
 from src.interaction.child_session import (
     BASE_WINDOWS_LAUNCH_ARGUMENTS,
@@ -150,7 +151,7 @@ config: AppConfig = {
     # The CLI supplies its own gui mapping and also reads this shared window size.
     "window_size": {"width": 1200, "height": 800, "min_width": 600, "min_height": 450},
     "config_folder": "configs",  # 最好不要修改
-    "global_configs": [SOUND_DETECTION_OPTION],
+    "global_configs": [SOUND_DETECTION_OPTION, WINDOWS_COMPAT_OPTION],
     "blur_area": blur_area,  # 实时 OLED 遮挡；在基础选项中独立开关。
     "screenshot_processor": make_bottom_left_black,  # 在截图的时候对frame进行修改, 可选
     "gui_icon": "icons/icon.png",  # 窗口图标, 最好不需要修改文件名
@@ -172,7 +173,8 @@ config: AppConfig = {
         "hwnd_class": "UnityWndClass",  # 增加重名检查准确度
         # GUI 需要可迭代配置；设备管理器需要类对象，使用包装器同时满足两者。
         "interaction": [GameInteraction],
-        "capture_method": ["WGC", "BitBlt_RenderFull"],
+        # DX12 GPU 卡死时 WGC 无新帧；BitBlt_RenderFull 作为默认并保留 WGC 可选。
+        "capture_method": ["BitBlt_RenderFull", "WGC"],
         "check_hdr": False,  # 当用户开启AutoHDR时候提示用户, 但不禁止使用
         "force_no_hdr": False,  # True=当用户开启AutoHDR时候禁止使用
     },

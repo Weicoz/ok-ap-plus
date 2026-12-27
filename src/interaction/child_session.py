@@ -28,7 +28,9 @@ from ok.child_session import protocol
 from ok.device.interaction_methods.base import BaseInteraction
 from ok.device.interaction_methods.child_session import ChildSessionInteraction
 
+from src.core.windows_compatibility import force_dx11_launch_enabled
 from src.interaction.key_mapping import key_mapping, normalize_key
+from src.patches.launch_dx11_patch import merge_dx11_launch_arguments
 
 logger = Logger.get_logger(__name__)
 
@@ -59,7 +61,11 @@ def child_session_launch_arguments(app_config: Mapping[str, Any] | None = None, 
                 parts.append("-dx11 -d3d11 -force-d3d11")
     parts.append(BASE_WINDOWS_LAUNCH_ARGUMENTS)
     parts.append(f"-popupwindow -screen-fullscreen 0 -screen-width {width} -screen-height {height}")
-    return " ".join(parts)
+    args = " ".join(parts)
+    if include_dx11 and force_dx11_launch_enabled():
+        # 子会话标签页自动启动不经过 StartController._launch_arguments，需在此补齐项目默认 DX11。
+        return merge_dx11_launch_arguments(args, enabled=True) or ""
+    return args
 
 
 def is_child_session_window(window) -> bool:

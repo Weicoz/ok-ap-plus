@@ -35,6 +35,22 @@ from src.route import navigation as route_navigation
 from src.tasks.trigger.auto_minigame_task import AutoMinigameTask
 
 
+class _FakeGlobalConfig:
+    def __init__(self, *, framework_dx11: bool = False, force: bool = True, compat_registered: bool = True):
+        self.framework_dx11 = framework_dx11
+        self.force = force
+        self.compat_registered = compat_registered
+
+    def get_config(self, option):
+        if isinstance(option, str):
+            if option == "Launch with DX11":
+                return {"Launch with DX11": self.framework_dx11}
+            raise RuntimeError(f"unknown option {option}")
+        if not self.compat_registered:
+            raise RuntimeError("missing compat option")
+        return {"Force DX11 Launch": self.force}
+
+
 class _FakeChildClient:
     def __init__(self, *, fail_commands=()):
         self.fail_commands = set(fail_commands)
@@ -139,6 +155,40 @@ class TestChildSessionConfig(unittest.TestCase):
             app_main.main(cloud_profile="test-profile")
             self.assertNotIn("child_session", app.call_args.args[0])
             self.assertIn("child_session", app_config)
+
+    def test_child_session_launch_arguments_respect_project_dx11_default_and_opt_out(self):
+        base = "-start=azurpromilia_launcher -popupwindow -screen-fullscreen 0 -screen-width 1920 -screen-height 1080"
+        cases = (
+            (False, True, True, "-dx11 -d3d11 -force-d3d11 " + base),
+            (True, True, True, "-dx11 -d3d11 -force-d3d11 " + base),
+            (False, False, True, base),
+            (True, False, True, "-dx11 -d3d11 -force-d3d11 " + base),
+            (False, True, False, base),
+        )
+        for framework_dx11, force, include_dx11, expected in cases:
+            with self.subTest(framework_dx11=framework_dx11, force=force, include_dx11=include_dx11):
+                fake_global = _FakeGlobalConfig(framework_dx11=framework_dx11, force=force)
+                with patch.object(og, "global_config", fake_global):
+                    self.assertEqual(
+                        cs.child_session_launch_arguments(
+                            {"child_session": {"resolution": (1920, 1080)}},
+                            include_dx11=include_dx11,
+                        ),
+                        expected,
+                    )
+        with patch.object(
+            og,
+            "global_config",
+            _FakeGlobalConfig(framework_dx11=False, force=True, compat_registered=False),
+        ):
+            self.assertEqual(
+                cs.child_session_launch_arguments(
+                    {"child_session": {"resolution": (2560, 1440)}},
+                    include_dx11=True,
+                ),
+                "-dx11 -d3d11 -force-d3d11 -start=azurpromilia_launcher "
+                "-popupwindow -screen-fullscreen 0 -screen-width 2560 -screen-height 1440",
+            )
 
 
 class TestGameChildSessionInteraction(unittest.TestCase):
@@ -820,7 +870,9 @@ class TestChildSessionHostPatch(unittest.TestCase):
 
         self.stack.enter_context(patch.object(og, "device_manager", None))
         self.stack.enter_context(patch.object(og, "start_controller", SimpleNamespace(starting=False), create=True))
-        self.stack.enter_context(patch.object(og, "global_config", Mock(get_config=lambda *a: {}), create=True))
+        self.stack.enter_context(
+            patch.object(og, "global_config", _FakeGlobalConfig(framework_dx11=False, force=True), create=True)
+        )
 
         child_session_patch.install_child_session_patch()
 
@@ -877,8 +929,10 @@ class TestChildSessionHostPatch(unittest.TestCase):
             launch_calls = [(cmd, kw) for cmd, kw in client.calls if cmd == "launch"]
             self.assertEqual(len(launch_calls), 1)
             self.assertEqual(launch_calls[0][1]["path"], exe)
-            self.assertIn(
-                "-popupwindow -screen-fullscreen 0 -screen-width 1920 -screen-height 1080", launch_calls[0][1]["args"]
+            self.assertEqual(
+                launch_calls[0][1]["args"],
+                "-dx11 -d3d11 -force-d3d11 -start=azurpromilia_launcher "
+                "-popupwindow -screen-fullscreen 0 -screen-width 1920 -screen-height 1080",
             )
 
             # Subsequent status ticks in the same session do not launch again.

@@ -28,17 +28,31 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
+_PAUSED_PATCH = REPO_ROOT / "src" / "patches" / "paused_frame_access_patch.py"
+_WINDOW_PATCH = REPO_ROOT / "src" / "patches" / "window_capture_patch.py"
+_STARTUP_PATCH = REPO_ROOT / "src" / "patches" / "startup_patches.py"
+_CHILD_SESSION_PATCH = REPO_ROOT / "src" / "patches" / "child_session_patch.py"
+_CHILD_SESSION_INTERACTION = REPO_ROOT / "src" / "interaction" / "child_session.py"
+_CONFIG_MODULE = REPO_ROOT / "src" / "config.py"
+_WINDOWS_COMPAT = REPO_ROOT / "src" / "core" / "windows_compatibility.py"
+_LAUNCH_DX11_PATCH = REPO_ROOT / "src" / "patches" / "launch_dx11_patch.py"
 SOURCES = (
-    REPO_ROOT / "src" / "patches" / "paused_frame_access_patch.py",
-    REPO_ROOT / "src" / "patches" / "window_capture_patch.py",
-    REPO_ROOT / "src" / "patches" / "startup_patches.py",
+    _PAUSED_PATCH,
+    _WINDOW_PATCH,
+    _STARTUP_PATCH,
     REPO_ROOT / "tests" / "test_paused_frame_access_patch.py",
     Path(__file__).resolve(),
-    REPO_ROOT / "src" / "core" / "windows_compatibility.py",
-    REPO_ROOT / "src" / "patches" / "launch_dx11_patch.py",
+    _WINDOWS_COMPAT,
+    _LAUNCH_DX11_PATCH,
     REPO_ROOT / "tests" / "test_windows_dx11_capture_recovery.py",
+    _CHILD_SESSION_PATCH,
+    _CHILD_SESSION_INTERACTION,
+    _CONFIG_MODULE,
 )
-PRODUCTION_SOURCES = (SOURCES[0], SOURCES[1], SOURCES[2], SOURCES[5], SOURCES[6])
+PATCH_SOURCES = (_PAUSED_PATCH, _WINDOW_PATCH, _STARTUP_PATCH, _WINDOWS_COMPAT, _LAUNCH_DX11_PATCH)
+PRODUCTION_SOURCES = (*PATCH_SOURCES, _CHILD_SESSION_PATCH, _CHILD_SESSION_INTERACTION, _CONFIG_MODULE)
+# 交互层自身实现 click/send_key 等输入 API；失败路径零输入扫描只覆盖捕获/启动/配置补丁层。
+ZERO_INPUT_SOURCES = (*PATCH_SOURCES, _CHILD_SESSION_PATCH, _CONFIG_MODULE)
 
 FORBIDDEN_INPUT_CALLS = frozenset(
     {
@@ -69,6 +83,7 @@ _USER_PATH_RE = re.compile(
 )
 _PHONE_RE = re.compile(r"(?<![\d])(?:1[3-9]\d{9})(?!\d)")
 _LONG_NUMBER_RE = re.compile(r"(?<!\d)\d{8,14}(?!\d)")
+_KNOWN_NON_UID_NUMBERS = frozenset({"11644473600"})  # Windows FILETIME epoch offset in child-session startup guard.
 _SECRET_RE = re.compile(
     r"(?i)(?<![A-Za-z])(?:token|password|passwd|secret|api[_-]?key)\s*[:=]\s*['\"]?[A-Za-z0-9._-]{6,}"
 )
@@ -387,12 +402,12 @@ def check_inv_wgc_004() -> list[str]:
     violations: list[str] = []
     import numpy as np
 
-    for path in PRODUCTION_SOURCES:
+    for path in ZERO_INPUT_SOURCES:
         calls = _call_names(path.read_text(encoding="utf-8"))
         forbidden = sorted(calls & FORBIDDEN_INPUT_CALLS)
         if forbidden:
             violations.append(f"INV-WGC-004 input API referenced in {path.name}: {forbidden}")
-    new_calls = _call_names(PRODUCTION_SOURCES[0].read_text(encoding="utf-8"))
+    new_calls = _call_names(_PAUSED_PATCH.read_text(encoding="utf-8"))
     fabricated = sorted(new_calls & FORBIDDEN_FRAME_FABRICATION)
     if fabricated:
         violations.append(f"INV-WGC-004 frame fabrication referenced in patch: {fabricated}")
@@ -442,12 +457,14 @@ def check_inv_wgc_005() -> list[str]:
         ):
             match = regex.search(text)
             if match:
+                if label == "long_uid" and match.group(0) in _KNOWN_NON_UID_NUMBERS:
+                    continue
                 violations.append(f"INV-WGC-005 {label} pattern found in {path.name}: {match.group(0)[:16]}...")
 
-    paused_source = PRODUCTION_SOURCES[0].read_text(encoding="utf-8")
+    paused_source = _PAUSED_PATCH.read_text(encoding="utf-8")
     if "type(exc).__name__" not in paused_source or "{exc}" in paused_source:
         violations.append("INV-WGC-005 patch warning must log exception type name only")
-    window_source = PRODUCTION_SOURCES[1].read_text(encoding="utf-8")
+    window_source = _WINDOW_PATCH.read_text(encoding="utf-8")
     if "WGC session refresh failed: {type(exc).__name__}" not in window_source:
         violations.append("INV-WGC-005 refresh warning must log exception type name only")
 
@@ -542,6 +559,44 @@ def check_inv_wgc_006() -> list[str]:
     with patch.object(og, "global_config", SimpleNamespace(get_config=Mock(side_effect=RuntimeError("missing")))):
         if launch_dx11_patch.force_dx11_launch_enabled() is not True:
             violations.append("INV-WGC-006 missing config option did not default to safe DX11")
+
+    from src.interaction.child_session import child_session_launch_arguments
+
+    def _child_fake_global(framework_dx11: bool, force: bool):
+        def get_config(option):
+            if isinstance(option, str):
+                if option == "Launch with DX11":
+                    return {"Launch with DX11": framework_dx11}
+                raise RuntimeError("unknown option")
+            return {"Force DX11 Launch": force}
+
+        return SimpleNamespace(get_config=get_config)
+
+    child_base = "-start=azurpromilia_launcher -popupwindow -screen-fullscreen 0 -screen-width 1920 -screen-height 1080"
+    dx11_prefix = " ".join(DX11_LAUNCH_FLAGS)
+    for framework_dx11, force, expected in (
+        (False, True, f"{dx11_prefix} {child_base}"),
+        (True, True, f"{dx11_prefix} {child_base}"),
+        (False, False, child_base),
+    ):
+        with patch.object(og, "global_config", _child_fake_global(framework_dx11, force)):
+            actual = child_session_launch_arguments(
+                {"child_session": {"resolution": (1920, 1080)}},
+                include_dx11=True,
+            )
+        if actual != expected:
+            violations.append(
+                f"INV-WGC-006 child-session auto-launch args wrong for framework={framework_dx11} force={force}: "
+                f"{actual}"
+            )
+    child_patch_source = _CHILD_SESSION_PATCH.read_text(encoding="utf-8")
+    if "include_dx11=True" not in child_patch_source:
+        violations.append("INV-WGC-006 child-session auto-launch does not request DX11 resolution")
+    child_interaction_source = _CHILD_SESSION_INTERACTION.read_text(encoding="utf-8")
+    if "force_dx11_launch_enabled" not in child_interaction_source or "merge_dx11_launch_arguments" not in (
+        child_interaction_source
+    ):
+        violations.append("INV-WGC-006 child-session launch arguments bypass project DX11 option")
     return violations
 
 
@@ -614,6 +669,48 @@ def check_inv_wgc_007() -> list[str]:
         violations.append("INV-WGC-007 failed candidate replaced old backend")
     if patch_mod.fallback_to_bitblt_render_full(method=Mock(), device_manager=dm, clock=lambda: now[0]):
         violations.append("INV-WGC-007 non-WGC method accepted by fallback")
+    before_noop = patch_mod.capture_diagnostics(dm)
+    non_wgc_method = BitBltCaptureMethod(dm.hwnd_window)
+    if patch_mod.fallback_to_bitblt_render_full(method=non_wgc_method, device_manager=dm, clock=lambda: now[0]):
+        violations.append("INV-WGC-007 non-WGC backend accepted by fallback")
+    after_noop = patch_mod.capture_diagnostics(dm)
+    for key in (
+        "capture_fallback_calls",
+        "capture_fallback_rejections",
+        "capture_fallback_failures",
+    ):
+        if after_noop.get(key) != before_noop.get(key):
+            violations.append(f"INV-WGC-007 non-WGC fallback grew {key}")
+    if after_noop.get("capture_fallback_noop") != "not_wgc":
+        violations.append("INV-WGC-007 non-WGC fallback not marked noop")
+
+    saved_render_full = bitblt.render_full
+    try:
+        bitblt.render_full = False
+        fourth = make_wgc(73)
+        dm.capture_method = fourth
+        dm.interaction.capture = fourth
+        fail_at = now[0] + patch_mod.CAPTURE_FALLBACK_WINDOW_SEC + 5.0
+        with patch.object(patch_mod, "BitBltCaptureMethod", side_effect=RuntimeError("open failed")):
+            if patch_mod.fallback_to_bitblt_render_full(method=fourth, device_manager=dm, clock=lambda: fail_at):
+                violations.append("INV-WGC-007 failed candidate reported success")
+        if bitblt.render_full is not False:
+            violations.append("INV-WGC-007 failed candidate modified global render_full")
+        if dm.capture_method is not fourth:
+            violations.append("INV-WGC-007 failed candidate replaced old backend")
+        before_retry = patch_mod.capture_diagnostics(dm)
+        with patch.object(patch_mod, "BitBltCaptureMethod", side_effect=RuntimeError("retry")) as retry_factory:
+            if patch_mod.fallback_to_bitblt_render_full(method=fourth, device_manager=dm, clock=lambda: fail_at + 1.0):
+                violations.append("INV-WGC-007 failed fallback retried inside window")
+            if retry_factory.call_count != 0:
+                violations.append("INV-WGC-007 rate-limited retry constructed a candidate")
+        after_retry = patch_mod.capture_diagnostics(dm)
+        if after_retry.get("capture_fallback_rejection") != "rate_limited":
+            violations.append("INV-WGC-007 failed fallback not rate limited inside window")
+        if after_retry.get("capture_fallback_failures") != before_retry.get("capture_fallback_failures"):
+            violations.append("INV-WGC-007 rate-limited retry counted as another failure")
+    finally:
+        bitblt.render_full = saved_render_full
     return violations
 
 
@@ -626,12 +723,12 @@ def check_inv_wgc_008() -> list[str]:
 
     from src.patches import paused_frame_access_patch, window_capture_patch
 
-    paused_source = PRODUCTION_SOURCES[0].read_text(encoding="utf-8")
+    paused_source = _PAUSED_PATCH.read_text(encoding="utf-8")
     if "def capture_failure_evidence" not in paused_source or "except Exception as exc" not in paused_source:
         violations.append("INV-WGC-008 capture evidence helper or exception propagation missing")
     if "{exc}" in paused_source:
         violations.append("INV-WGC-008 paused patch logs raw exception text")
-    window_source = PRODUCTION_SOURCES[1].read_text(encoding="utf-8")
+    window_source = _WINDOW_PATCH.read_text(encoding="utf-8")
     for token in ("BitBlt_RenderFull fallback failed: {type(exc).__name__}", "capture_fallback_calls"):
         if token not in window_source:
             violations.append(f"INV-WGC-008 fallback evidence/redaction missing: {token}")
@@ -695,8 +792,12 @@ def check_inv_wgc_008() -> list[str]:
     ):
         if key not in capture:
             violations.append(f"INV-WGC-008 capture diagnostics missing key: {key}")
-    if evidence.get("fallback_calls", 0) < 1 or capture.get("capture_fallback_switches") != 1:
-        violations.append("INV-WGC-008 fallback evidence not retained")
+    if (
+        evidence.get("fallback_calls") != 1
+        or capture.get("capture_fallback_switches") != 1
+        or capture.get("capture_fallback_calls") != 1
+    ):
+        violations.append("INV-WGC-008 fallback evidence not retained or non-WGC grew counters")
     for name in ("click", "send_key", "move", "swipe", "scroll"):
         if getattr(dm.interaction, name).call_count:
             violations.append(f"INV-WGC-008 input called on no-frame failure: {name}")

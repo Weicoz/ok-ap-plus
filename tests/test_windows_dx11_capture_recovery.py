@@ -35,12 +35,16 @@ from src.core.windows_compatibility import (
     FORCE_DX11_LAUNCH_KEY,
     WINDOWS_COMPAT_OPTION,
 )
+from src.interaction.child_session import child_session_launch_arguments
 from src.patches import launch_dx11_patch, paused_frame_access_patch, startup_patches, window_capture_patch
 from src.patches.launch_dx11_patch import DX11_LAUNCH_FLAGS, merge_dx11_launch_arguments
 from src.patches.paused_frame_access_patch import NO_FRAME_FALLBACK_STREAK, capture_failure_evidence
 from tests.test_paused_frame_access_patch import _job, _make_executor
 
 DX11_PREFIX = "-dx11 -d3d11 -force-d3d11"
+CHILD_SESSION_BASE_ARGS = (
+    "-start=azurpromilia_launcher -popupwindow -screen-fullscreen 0 -screen-width 1920 -screen-height 1080"
+)
 
 
 class _FakeGlobalConfig:
@@ -120,6 +124,7 @@ class TestIncidentFixRegression(unittest.TestCase):
     def setUp(self):
         self.stack = ExitStack()
         self.addCleanup(self.stack.close)
+        self.stack.callback(setattr, bitblt, "render_full", bitblt.render_full)
         self.stack.enter_context(patch.object(launch_dx11_patch, "_PATCH_INSTALLED", False))
         original = inspect.unwrap(start_controller.StartController._launch_arguments)
         self.stack.enter_context(patch.object(start_controller.StartController, "_launch_arguments", original))
@@ -192,6 +197,55 @@ class TestIncidentFixRegression(unittest.TestCase):
         self.assertEqual(
             self._launch_args(framework_dx11=True, force=False),
             f"{DX11_PREFIX} -start=azurpromilia_launcher",
+        )
+
+    def test_child_session_auto_launch_arguments_follow_project_dx11_default(self):
+        def auto_launch_args(
+            *,
+            framework_dx11: bool,
+            force: object = True,
+            compat_registered: bool = True,
+            include_dx11: bool = True,
+            app_config: dict | None = None,
+        ) -> str:
+            fake_global = _FakeGlobalConfig(
+                framework_dx11=framework_dx11,
+                force=force,
+                compat_registered=compat_registered,
+            )
+            with patch.object(og, "global_config", fake_global):
+                return child_session_launch_arguments(app_config, include_dx11=include_dx11)
+
+        # 框架 Basic Options 为 False、项目默认 True：子会话自动启动必须带规范三元组。
+        self.assertEqual(auto_launch_args(framework_dx11=False), f"{DX11_PREFIX} {CHILD_SESSION_BASE_ARGS}")
+        self.assertEqual(
+            auto_launch_args(framework_dx11=False, force=_MISSING),
+            f"{DX11_PREFIX} {CHILD_SESSION_BASE_ARGS}",
+        )
+        self.assertEqual(
+            auto_launch_args(framework_dx11=False, compat_registered=False),
+            f"{DX11_PREFIX} {CHILD_SESSION_BASE_ARGS}",
+        )
+        # 框架 True 且项目 True 时去重为唯一规范前缀。
+        self.assertEqual(auto_launch_args(framework_dx11=True), f"{DX11_PREFIX} {CHILD_SESSION_BASE_ARGS}")
+        self.assertEqual(
+            auto_launch_args(
+                framework_dx11=False,
+                app_config={"child_session": {"resolution": (2560, 1440)}},
+            ),
+            f"{DX11_PREFIX} -start=azurpromilia_launcher -popupwindow -screen-fullscreen 0 "
+            "-screen-width 2560 -screen-height 1440",
+        )
+        # 项目选项显式关闭时保留框架原行为。
+        self.assertEqual(auto_launch_args(framework_dx11=False, force=False), CHILD_SESSION_BASE_ARGS)
+        self.assertEqual(
+            auto_launch_args(framework_dx11=True, force=False),
+            f"{DX11_PREFIX} {CHILD_SESSION_BASE_ARGS}",
+        )
+        # StartController 路径（include_dx11=False）由启动补丁统一归并，不在此重复追加。
+        self.assertEqual(
+            auto_launch_args(framework_dx11=False, include_dx11=False),
+            CHILD_SESSION_BASE_ARGS,
         )
 
     def test_startup_patches_registers_launch_dx11_patch(self):
@@ -293,6 +347,100 @@ class TestIncidentFixRegression(unittest.TestCase):
         self.assertIs(dm.capture_method, method)
         self.assertEqual(window_capture_patch.capture_diagnostics(dm)["capture_fallback_error_type"], "RuntimeError")
 
+    def test_wgc_fallback_failures_are_rate_limited_and_do_not_change_render_full(self):
+        bitblt.render_full = False
+        method = _wgc_method(73)
+        dm = _device_manager(method, 73)
+        now = [100.0]
+        with patch.object(window_capture_patch, "BitBltCaptureMethod", side_effect=RuntimeError("boom")) as factory:
+            self.assertFalse(
+                window_capture_patch.fallback_to_bitblt_render_full(
+                    method=method, device_manager=dm, clock=lambda: now[0]
+                )
+            )
+            self.assertFalse(bitblt.render_full)
+            diag = window_capture_patch.capture_diagnostics(dm)
+            self.assertEqual(diag["capture_fallback_calls"], 1)
+            self.assertEqual(diag["capture_fallback_failures"], 1)
+            self.assertEqual(diag["capture_fallback_error_type"], "RuntimeError")
+            # 失败后 60s 内不再重试，且不改写全局 render_full。
+            now[0] += window_capture_patch.CAPTURE_FALLBACK_WINDOW_SEC - 1.0
+            self.assertFalse(
+                window_capture_patch.fallback_to_bitblt_render_full(
+                    method=method, device_manager=dm, clock=lambda: now[0]
+                )
+            )
+            self.assertEqual(factory.call_count, 1)
+            self.assertFalse(bitblt.render_full)
+            diag = window_capture_patch.capture_diagnostics(dm)
+            self.assertEqual(diag["capture_fallback_rejection"], "rate_limited")
+            self.assertEqual(diag["capture_fallback_failures"], 1)
+            self.assertEqual(diag["capture_fallback_calls"], 2)
+            # 窗口过后允许再次尝试，仍失败并保持旧后端与全局标志。
+            now[0] += 2.0
+            self.assertFalse(
+                window_capture_patch.fallback_to_bitblt_render_full(
+                    method=method, device_manager=dm, clock=lambda: now[0]
+                )
+            )
+            self.assertEqual(factory.call_count, 2)
+            self.assertEqual(window_capture_patch.capture_diagnostics(dm)["capture_fallback_failures"], 2)
+        self.assertIs(dm.capture_method, method)
+        self.assertFalse(bitblt.render_full)
+
+    def test_wgc_fallback_not_connected_preserves_render_full_and_records_window(self):
+        bitblt.render_full = False
+        method = _wgc_method(73)
+        dm = _device_manager(method, 73)
+        now = [200.0]
+        closed = Mock()
+        candidate = SimpleNamespace(exit_event=None, connected=lambda: False, close=closed)
+        with patch.object(window_capture_patch, "BitBltCaptureMethod", return_value=candidate) as factory:
+            self.assertFalse(
+                window_capture_patch.fallback_to_bitblt_render_full(
+                    method=method, device_manager=dm, clock=lambda: now[0]
+                )
+            )
+            self.assertEqual(factory.call_count, 1)
+            closed.assert_called_once_with()
+            self.assertFalse(bitblt.render_full)
+            diag = window_capture_patch.capture_diagnostics(dm)
+            self.assertEqual(diag["capture_fallback_error_type"], "NotConnected")
+            self.assertEqual(diag["capture_fallback_failures"], 1)
+            now[0] += 1.0
+            self.assertFalse(
+                window_capture_patch.fallback_to_bitblt_render_full(
+                    method=method, device_manager=dm, clock=lambda: now[0]
+                )
+            )
+            self.assertEqual(factory.call_count, 1)
+            self.assertEqual(window_capture_patch.capture_diagnostics(dm)["capture_fallback_rejection"], "rate_limited")
+        self.assertIs(dm.capture_method, method)
+        self.assertFalse(bitblt.render_full)
+
+    def test_non_wgc_fallback_is_noop_and_does_not_grow_diagnostics(self):
+        wgc = _wgc_method(73)
+        dm = _device_manager(wgc, 73)
+        now = [100.0]
+        self.assertTrue(
+            window_capture_patch.fallback_to_bitblt_render_full(method=wgc, device_manager=dm, clock=lambda: now[0])
+        )
+        bitblt_method = dm.capture_method
+        before = dict(window_capture_patch.capture_diagnostics(dm))
+        for _ in range(4):
+            now[0] += 1.0
+            self.assertFalse(
+                window_capture_patch.fallback_to_bitblt_render_full(
+                    method=bitblt_method, device_manager=dm, clock=lambda: now[0]
+                )
+            )
+        after = window_capture_patch.capture_diagnostics(dm)
+        self.assertEqual(after["capture_fallback_calls"], before["capture_fallback_calls"])
+        self.assertEqual(after["capture_fallback_rejections"], before["capture_fallback_rejections"])
+        self.assertEqual(after["capture_fallback_failures"], before["capture_fallback_failures"])
+        self.assertEqual(after["capture_fallback_noop"], "not_wgc")
+        self.assertIs(dm.capture_method, bitblt_method)
+
     def test_incident_minimal_counterexample_four_empty_frames_trigger_bounded_recovery(self):
         self.stack.enter_context(patch.object(paused_frame_access_patch, "_PATCH_INSTALLED", False))
         for name in ("blocked_by_pause", "sleep", "next_frame"):
@@ -320,7 +468,7 @@ class TestIncidentFixRegression(unittest.TestCase):
         self.assertTrue(bitblt.render_full)
         fresh = np.full((4, 4, 3), 23, dtype=np.uint8)
         dm.capture_method.get_frame = Mock(return_value=fresh)
-        self.assertIs(executor.next_frame(time_out=0.05), fresh)
+        self.assertIs(executor.next_frame(time_out=0.5), fresh)
         evidence = capture_failure_evidence(executor)
         self.assertTrue(evidence["executor_paused"])
         self.assertEqual(evidence["frame_none_total"], 0)
@@ -363,6 +511,9 @@ class TestIncidentFixRegression(unittest.TestCase):
         evidence = capture_failure_evidence(executor)
         self.assertEqual(evidence["capture"]["capture_fallback_switches"], 1)
         self.assertEqual(evidence["capture"]["capture_backend"], "BitBltCaptureMethod")
+        # 切换后非 WGC 空帧不再累计回退调用计数。
+        self.assertEqual(evidence["fallback_calls"], 1)
+        self.assertEqual(evidence["capture"]["capture_fallback_calls"], 1)
         self.assertGreaterEqual(evidence["frame_none_total"], 1)
         self.assertFalse(evidence["last_frame_ok"])
         self.assertTrue(evidence["stale_frame_cleared"])
@@ -470,6 +621,46 @@ class TestPropertyInvariants(unittest.TestCase):
             self.assertEqual(lower[:3], list(DX11_LAUNCH_FLAGS))
             expected_tail = [token for token in pieces if token.lower() not in set(DX11_LAUNCH_FLAGS)]
             self.assertEqual(tokens[3:], expected_tail)
+
+    def test_property_child_session_auto_launch_args_160_sequences(self):
+        rng = random.Random(122532)
+        for _ in range(160):
+            width = rng.choice([1280, 1600, 1920, 2560])
+            height = rng.choice([720, 900, 1080, 1440])
+            resolution = rng.choice([(width, height), (1920, 1080)])
+            framework_dx11 = rng.choice([True, False])
+            force = rng.choice([True, False, _MISSING])
+            compat_registered = rng.choice([True, True, False])
+            app_config = {"child_session": {"resolution": resolution}} if rng.random() < 0.8 else None
+            fake_global = _FakeGlobalConfig(
+                framework_dx11=framework_dx11,
+                force=force,
+                compat_registered=compat_registered,
+            )
+            with patch.object(og, "global_config", fake_global):
+                args = child_session_launch_arguments(app_config, include_dx11=True)
+            actual_width, actual_height = resolution if app_config else (1920, 1080)
+            tail = [
+                "-start=azurpromilia_launcher",
+                "-popupwindow",
+                "-screen-fullscreen",
+                "0",
+                "-screen-width",
+                str(actual_width),
+                "-screen-height",
+                str(actual_height),
+            ]
+            project_enabled = (not compat_registered) or (force is not False)
+            expect_dx11 = framework_dx11 or project_enabled
+            tokens = args.split()
+            if expect_dx11:
+                lower = [token.lower() for token in tokens]
+                for flag in DX11_LAUNCH_FLAGS:
+                    self.assertEqual(lower.count(flag), 1)
+                self.assertEqual(lower[:3], list(DX11_LAUNCH_FLAGS))
+                self.assertEqual(tokens[3:], tail)
+            else:
+                self.assertEqual(tokens, tail)
 
     def test_property_fallback_state_machine_300_sequences(self):
         rng = random.Random(122529)
@@ -590,7 +781,10 @@ class TestPropertyInvariants(unittest.TestCase):
                 current = dm.capture_method
                 current.get_frame = Mock(return_value=frame)
                 executor._frame = None
-                result = executor.next_frame(time_out=0.002)
+                # 非空帧给稳定预算，避免冷启动/调度抖动在捕获前耗尽 2ms 截止时间；
+                # 空帧仍用极小预算验证 Fail-Closed 快速返回 None。
+                time_out = 0.5 if frame is not None else 0.002
+                result = executor.next_frame(time_out=time_out)
                 if frame is not None:
                     self.assertIs(result, frame)
                     self.assertIs(executor._frame, frame)

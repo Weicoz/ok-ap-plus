@@ -34,6 +34,7 @@ from ok.child_session import protocol, win_api
 from ok.device.interaction_methods.base import BaseInteraction
 from ok.device.interaction_methods.child_session import ChildSessionInteraction
 
+from src.interaction.key import require_input
 from src.interaction.key_mapping import key_mapping, normalize_key
 
 logger = Logger.get_logger(__name__)
@@ -51,7 +52,18 @@ _SINGLE_RPC_KEY_MAX_DOWN_TIME = 0.25
 BASE_WINDOWS_LAUNCH_ARGUMENTS = "-start=azurpromilia_launcher"
 
 
-def child_session_launch_arguments(app_config: Mapping[str, Any] | None = None, *, include_dx11: bool = False) -> str:
+def _matches_current_desktop(width: int, height: int) -> bool:
+    """仅在目标子会话内查询物理像素，避免误用主桌面的分辨率。"""
+    try:
+        mode = win32api.EnumDisplaySettings(None, win32con.ENUM_CURRENT_SETTINGS)
+    except pywintypes.error:
+        return False
+    return mode is not None and (mode.PelsWidth, mode.PelsHeight) == (width, height)
+
+
+def child_session_launch_arguments(
+    app_config: Mapping[str, Any] | None = None, *, include_dx11: bool = False, existing_session: bool = False
+) -> str:
     """Build Unity borderless-fullscreen launch arguments matching the child-session resolution."""
     cfg = app_config or {}
     resolution = (cfg.get("child_session") or {}).get("resolution", (1920, 1080))
@@ -64,7 +76,12 @@ def child_session_launch_arguments(app_config: Mapping[str, Any] | None = None, 
             if dx11_cfg and dx11_cfg.get("Launch with DX11"):
                 parts.append("-dx11 -d3d11 -force-d3d11")
     parts.append(BASE_WINDOWS_LAUNCH_ARGUMENTS)
-    parts.append(f"-popupwindow -screen-fullscreen 0 -screen-width {width} -screen-height {height}")
+    # 同尺寸时直接进入无边框全屏，避免游戏启动后从窗口模式切换时重新选择显示尺寸。
+    if existing_session and _matches_current_desktop(width, height):
+        parts.append("-screen-fullscreen 1 -window-mode borderless")
+    else:
+        parts.append("-popupwindow -screen-fullscreen 0")
+    parts.append(f"-screen-width {width} -screen-height {height}")
     return " ".join(parts)
 
 
@@ -203,6 +220,7 @@ class GameChildSessionInteraction(ChildSessionInteraction):
         *,
         cancelled: Callable[[], bool] | None = None,
     ) -> bool:
+        require_input("combat")
         # A separate connection avoids queueing behind the capture client's RPCs.
         deadline = time.monotonic() + timeout
         if button is None:
@@ -273,11 +291,13 @@ class GameChildSessionInteraction(ChildSessionInteraction):
 
     @_serialized_input
     def click(self, x=-1, y=-1, move_back=False, name=None, move=True, down_time=0.05, key="left"):
+        require_input(f"mouse:{key}")
         BaseInteraction.click(self, x, y, move_back=move_back, name=name, move=move, down_time=down_time, key=key)
         return self._call_ok("click", x=int(x), y=int(y), key=key, down_time=float(down_time))
 
     @_serialized_input
     def mouse_down(self, x=-1, y=-1, name=None, key="left"):
+        require_input(f"mouse:{key}")
         if self._call_ok("mouse_down", x=int(x), y=int(y), key=key):
             self._held_buttons.add(key)
             return True
@@ -306,6 +326,7 @@ class GameChildSessionInteraction(ChildSessionInteraction):
 
     @_serialized_input
     def smooth_drag(self, start: tuple[float, float], end: tuple[float, float], duration: float = 0.12) -> bool:
+        require_input("drag")
         return self._call_ok(
             "smooth_drag",
             from_x=round(start[0]),
@@ -317,10 +338,12 @@ class GameChildSessionInteraction(ChildSessionInteraction):
 
     @_serialized_input
     def scroll(self, x, y, scroll_amount):
+        require_input("scroll")
         return self._call_ok("scroll", x=int(x), y=int(y), amount=int(scroll_amount))
 
     @_serialized_input
     def swipe(self, from_x, from_y, to_x, to_y, duration, settle_time=0):
+        require_input("drag")
         return self._call_ok(
             "swipe",
             from_x=int(from_x),
@@ -334,6 +357,7 @@ class GameChildSessionInteraction(ChildSessionInteraction):
     def send_key(self, key, down_time=0.02):
         BaseInteraction.send_key(self, key, down_time)
         source = normalize_key(key)
+        require_input(source)
         duration = float(down_time)
         with self.input_lock:
             if duration <= _SINGLE_RPC_KEY_MAX_DOWN_TIME and source not in self._pressed_keys:
@@ -357,6 +381,7 @@ class GameChildSessionInteraction(ChildSessionInteraction):
         ):
             return False
         source = normalize_key(key)
+        require_input(source)
         if source in self._pending_key_releases and not self.send_key_up(source):
             return False
         existing = self._pressed_keys.get(source)
@@ -391,6 +416,7 @@ class GameChildSessionInteraction(ChildSessionInteraction):
 
     @_serialized_input
     def input_text(self, text):
+        require_input("text")
         return self._call_ok("input_text", text=str(text))
 
     def on_run(self):

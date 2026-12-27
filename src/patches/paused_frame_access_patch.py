@@ -34,6 +34,7 @@ from ok import Logger
 from src.patches.window_capture_patch import (
     capture_diagnostics,
     fallback_to_bitblt_render_full,
+    is_wgc_capture_method,
     refresh_capture_session,
 )
 
@@ -137,6 +138,12 @@ def _fallback_on_no_frame(executor) -> bool:
         return False
 
 
+def _fallback_eligible(executor) -> bool:
+    device_manager = getattr(executor, "device_manager", None)
+    method = getattr(device_manager, "capture_method", None) if device_manager is not None else None
+    return is_wgc_capture_method(method)
+
+
 def _evidence(executor) -> dict[str, object]:
     evidence = getattr(executor, "_fork_capture_evidence", None)
     if not isinstance(evidence, dict):
@@ -233,7 +240,7 @@ def install_paused_frame_access_patch():
                 evidence["refresh_calls"] = int(evidence["refresh_calls"]) + 1
                 if _refresh_on_no_frame(self):
                     evidence["refresh_successes"] = int(evidence["refresh_successes"]) + 1
-            if total >= NO_FRAME_FALLBACK_STREAK and total % NO_FRAME_FALLBACK_STREAK == 0:
+            if total >= NO_FRAME_FALLBACK_STREAK and total % NO_FRAME_FALLBACK_STREAK == 0 and _fallback_eligible(self):
                 evidence["fallback_calls"] = int(evidence["fallback_calls"]) + 1
                 if _fallback_on_no_frame(self):
                     evidence["fallback_successes"] = int(evidence["fallback_successes"]) + 1

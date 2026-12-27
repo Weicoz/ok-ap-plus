@@ -35,6 +35,7 @@ _FALLBACK_DIAG_DEFAULTS: dict[str, object] = {
     "capture_fallback_reason": None,
     "capture_fallback_rejection": None,
     "capture_fallback_error_type": None,
+    "capture_fallback_noop": None,
 }
 
 _print_window = ctypes.WinDLL("user32", use_last_error=True).PrintWindow
@@ -235,6 +236,12 @@ def capture_diagnostics(device_manager=None) -> dict[str, object]:
     return diag
 
 
+def is_wgc_capture_method(method) -> bool:
+    from ok.device.capture_methods.windows_graphics import WindowsGraphicsCaptureMethod
+
+    return isinstance(method, WindowsGraphicsCaptureMethod)
+
+
 def fallback_to_bitblt_render_full(
     *,
     method=None,
@@ -248,7 +255,6 @@ def fallback_to_bitblt_render_full(
     failure, never fabricates frames, and never sends input.
     """
     from ok import og
-    from ok.device.capture_methods.windows_graphics import WindowsGraphicsCaptureMethod
 
     dm = device_manager if device_manager is not None else getattr(og, "device_manager", None)
     if method is None and dm is not None:
@@ -256,12 +262,13 @@ def fallback_to_bitblt_render_full(
     if dm is None:
         return False
     diag = _fallback_diag(dm)
+    if not is_wgc_capture_method(method):
+        # 已是非 WGC 后端或没有捕获方法时属于无操作，不计为失败或回退尝试。
+        diag["capture_fallback_noop"] = "no_method" if method is None else "not_wgc"
+        return False
+    diag["capture_fallback_noop"] = None
     diag["capture_fallback_calls"] = int(diag["capture_fallback_calls"]) + 1
     diag["capture_fallback_reason"] = reason
-    if not isinstance(method, WindowsGraphicsCaptureMethod):
-        diag["capture_fallback_rejections"] = int(diag["capture_fallback_rejections"]) + 1
-        diag["capture_fallback_rejection"] = "not_wgc" if method is not None else "no_method"
-        return False
     if getattr(dm, "capture_method", method) is not method:
         diag["capture_fallback_rejections"] = int(diag["capture_fallback_rejections"]) + 1
         diag["capture_fallback_rejection"] = "method_changed"
@@ -291,12 +298,15 @@ def fallback_to_bitblt_render_full(
         diag["capture_fallback_rejections"] = int(diag["capture_fallback_rejections"]) + 1
         diag["capture_fallback_rejection"] = "capture_busy"
         return False
+    # 允许尝试后立即记账，失败（含构造异常/未连接）同样受 60s 限频窗口约束。
+    times.append((hwnd, now))
+    with suppress(Exception):
+        dm._fork_capture_fallback_times = times
     candidate = None
     try:
         try:
             candidate = BitBltCaptureMethod(hwnd_window)
             candidate.exit_event = getattr(method, "exit_event", None) or getattr(dm, "exit_event", None)
-            bitblt.render_full = True
             if not candidate.connected():
                 candidate.close()
                 candidate = None
@@ -312,9 +322,7 @@ def fallback_to_bitblt_render_full(
             diag["capture_fallback_failures"] = int(diag["capture_fallback_failures"]) + 1
             diag["capture_fallback_error_type"] = type(exc).__name__
             return False
-        times.append((hwnd, now))
-        with suppress(Exception):
-            dm._fork_capture_fallback_times = times
+        bitblt.render_full = True
         dm.capture_method = candidate
         interaction = getattr(dm, "interaction", None)
         if interaction is not None:

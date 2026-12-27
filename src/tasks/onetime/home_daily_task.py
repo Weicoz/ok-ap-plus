@@ -20,11 +20,11 @@ from src.home.scheduler import (
 )
 from src.home.seed_shop import SeedShop
 from src.icons import Icons
-from src.tasks.daily.daily_feature import DailyFeature
-from src.tasks.onetime.home_dining_task import HomeDiningTask
 from src.tasks.account_session import task_terminal
+from src.tasks.daily.daily_feature import DailyFeature
 from src.tasks.daily.home_config import HOME_DEFAULTS, HomeSettings
 from src.tasks.home_production import ProductionJob, run_production
+from src.tasks.onetime.home_dining_task import HomeDiningTask
 from src.tasks.onetime.home_inventory_task import update_inventory
 
 

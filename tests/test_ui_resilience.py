@@ -24,6 +24,7 @@ from src.data.feature_list import FeatureList
 from src.data.lang import get_lang_accessor
 from src.data.page import Page, PageNotFoundError
 from src.home.harvest import claim_home
+from src.home.seed_shop import SeedShop
 from src.plus.ui_overlays import (
     ELEMENT_PARTICLE_CAP_MAX_ATTEMPTS,
     ELEMENT_PARTICLE_CAP_MISS_RESET_FRAMES,
@@ -34,7 +35,6 @@ from src.plus.ui_overlays import (
     transient_overlay_diagnostics,
 )
 from src.tasks.onetime.home_daily_task import HomeDailyTask
-from src.home.seed_shop import SeedShop
 
 ROOT = Path(__file__).resolve().parents[1]
 

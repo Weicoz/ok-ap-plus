@@ -6,11 +6,15 @@ from typing import cast
 from unittest.mock import MagicMock, patch
 
 import cv2
+import numpy as np
 from ok import Box, WaitFailedException
+from ok.feature.FeatureSet import FeatureSet
 from ok.task.TaskExecutor import TaskExecutor
 
+from src.config import config
 from src.core.base_game_task import BaseGameTask
 from src.core.base_mixin.ui_mixin import UIMixin
+from src.data.feature_list import FeatureList
 from src.data.page import (
     Page,
     PageNotFoundError,
@@ -21,6 +25,8 @@ from src.data.page import (
     page_home_seed_storage,
     page_home_shiny_treasure,
 )
+from src.image.home_order_board import Card
+from src.image.home_order_page import home_order_board_visible
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -427,6 +433,28 @@ class TestRegisteredPageGraph(unittest.TestCase):
         self.assertTrue(task._ui_page_appear_in_frame(page_home_order, cv2.resize(board, (1280, 720))))
         self.assertFalse(task._ui_page_appear_in_frame(page_home_order, active))
 
+    def test_home_order_page_registers_sell_and_title_features(self):
+        features = page_home_order.check_feature
+        assert features is not None
+        self.assertIn(FeatureList.home_order_sell, features)
+        self.assertIn(FeatureList.home_order_title, features)
+
+    def test_home_order_board_tolerates_cross_column_y_jitter(self):
+        frame = np.zeros((1080, 1920, 3), dtype=np.uint8)
+        cases = (
+            ([Card(793, 322, 1, True), Card(1095, 320, 2, True), Card(1398, 323, 3, False)], True),
+            ([Card(1095, 593, 2, True), Card(1398, 591, 2, True)], True),
+            ([Card(793, 322, 1, True), Card(793, 323, 2, True)], False),
+            ([Card(793, 322, 1, True), Card(1095, 593, 2, True)], False),
+            ([Card(0, 322, 1, True), Card(793, 322, 2, True)], False),
+            ([Card(793, 322, 1, True)], False),
+        )
+        with patch("src.image.home_order_page.board_row") as board_row_mock:
+            for index, (cards, expected) in enumerate(cases):
+                with self.subTest(index=index, cards=[(card.x, card.y) for card in cards]):
+                    board_row_mock.return_value = cards
+                    self.assertEqual(home_order_board_visible(frame), expected)
+
     def test_home_order_entry_uses_template_then_legacy_box_fallback(self):
         action = cast(Callable[[MockTask], object], page_home.links[page_home_order])
         task = MockTask()
@@ -443,6 +471,22 @@ class TestRegisteredPageGraph(unittest.TestCase):
         task.click = MagicMock(return_value=True)
         self.assertTrue(action(task))
         task.click.assert_called_once_with(fallback)
+
+
+class TestHomeOrderTitleTemplate(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        # ty: ignore[invalid-argument-type]  ok-script 3.0.36 FeatureSet.__init__ 漏标 str | None
+        cls.templates = FeatureSet(debug=False, coco_json=None, **config["template_matching"])
+        cls.board = cv2.imread(str(ROOT / "ok_templates/screenshot_20261202_023352.png"))
+        assert cls.board is not None
+
+    def test_real_board_frame_matches_title_template(self):
+        board = self.board
+        assert board is not None
+        hits = self.templates.find_feature(board, FeatureList.home_order_title.value, threshold=0.8)
+        self.assertTrue(hits)
+        self.assertIn((40, 18), [(hit.x, hit.y) for hit in hits])
 
 
 if __name__ == "__main__":

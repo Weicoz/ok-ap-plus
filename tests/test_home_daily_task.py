@@ -23,6 +23,7 @@ from src.data.page import (
 from src.home.farm_hut import FarmHut
 from src.home.harvest import claim_home
 from src.home.hatch import HatchClaimFailed
+from src.home.incubate import HatchIncubator, HatchPlacementFailed
 from src.tasks.daily.home_config import HomeSettings
 from src.tasks.onetime.daily_task import DailyTask
 from src.tasks.onetime.home_daily_task import HomeDailyTask
@@ -280,6 +281,23 @@ class TestHomeDailyFlow(unittest.TestCase):
         self.steps.followup.assert_not_called()
         self.steps.buy.assert_not_called()
 
+    def test_placement_timeout_does_not_interrupt_daily(self):
+        daily = self._daily_with_followup()
+        task = self.incubate
+        del task.run
+        task.config["自动孵蛋"] = True
+        task.ui_goto = Mock(return_value=True)
+        task.screenshot = Mock()
+        task.log_warning = Mock()
+        task.info_set = Mock()
+        with patch.object(HatchIncubator, "run", side_effect=HatchPlacementFailed("孵化超时")):
+            daily.run()
+        task.ui_goto.assert_called_once()
+        self.steps.followup.assert_called_once()
+        summary = daily.daily_runner.final_summary
+        self.assertEqual(summary["status"], "部分失败")
+        self.assertEqual(summary["per_round"][0]["success"], ["每日收菜"])
+
     def test_cancellation_and_unrelated_errors_are_not_recovered_as_hatch_failures(self):
         daily = self._daily_with_followup()
         for error in (TaskDisabledException(), WaitFailedException("进入建筑超时")):
@@ -298,7 +316,7 @@ class TestHomeDailyFlow(unittest.TestCase):
 class TestHomeHarvest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        # ty: ignore[invalid-argument-type]  ok-script 3.0.27 FeatureSet.__init__ 漏标 str | None
+        # ty: ignore[invalid-argument-type]  ok-script 3.0.36 FeatureSet.__init__ 漏标 str | None
         cls.templates = FeatureSet(debug=False, coco_json=None, **config["template_matching"])
         cls.popup = _imread(SCREENSHOTS / "screenshot_20261127_225433.png")
         cls.harvest = _imread(SCREENSHOTS / "screenshot_20260920_180007.png")

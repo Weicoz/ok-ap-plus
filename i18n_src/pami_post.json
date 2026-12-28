@@ -1,0 +1,20 @@
+{
+  "帕米邮局画面长时间没有进展，请检查游戏界面。": {
+    "zh_TW": "帕米郵局畫面長時間沒有進展，請檢查遊戲介面。",
+    "en_US": "Pami Post Office stopped responding. Check the game screen.",
+    "ja_JP": "パミ郵便局の操作が進みません。ゲーム画面を確認してください。",
+    "ko_KR": "파미 우체국에서 진행이 멈췄습니다. 게임 화면을 확인하세요."
+  },
+  "自动帕米邮局": {
+    "zh_TW": "自動帕米郵局",
+    "en_US": "Auto Pami Post Office",
+    "ja_JP": "パミ郵便局の自動処理",
+    "ko_KR": "파미 우체국 자동 처리"
+  },
+  "逐页处理帕米邮局的红点来信，自动选择第一项回复。": {
+    "zh_TW": "逐頁處理帕米郵局的紅點來信，自動選擇第一項回覆。",
+    "en_US": "Open letters marked with a red dot on each Pami Post Office tab and select the first reply.",
+    "ja_JP": "パミ郵便局の各タブで赤い印のある手紙を開き、最初の返信を選びます。",
+    "ko_KR": "파미 우체국의 각 탭에서 빨간 점이 표시된 편지를 열고 첫 번째 답변을 선택합니다."
+  }
+}

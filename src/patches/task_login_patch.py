@@ -29,7 +29,6 @@ from ok.task.TaskExecutor import error_screenshot_name
 from ok.util.process import prevent_sleeping
 
 from src.core.base_game_task import BaseGameTask
-from src.interaction.child_session import device_uses_child_session, track_child_session_launch
 
 logger = Logger.get_logger(__name__)
 
@@ -259,20 +258,10 @@ def install_task_login_patch():
     def start_device(self, initial_refresh_done=False):
         dm = getattr(og, "device_manager", None)
         device = dm.get_preferred_device() if dm is not None else None
-        if device_uses_child_session(dm, device):
-            launched_by_script = False
-
-            def mark_launched():
-                nonlocal launched_by_script
-                launched_by_script = True
-
-            with track_child_session_launch(dm, mark_launched):
-                ok = original_start_device(self, initial_refresh_done=initial_refresh_done)
-        else:
-            launched_by_script = bool(device and not device.get("connected"))
-            ok = original_start_device(self, initial_refresh_done=initial_refresh_done)
+        ok = original_start_device(self, initial_refresh_done=initial_refresh_done)
         if ok and getattr(_start_state, "in_do_start", False):
-            _start_state.launched = launched_by_script or bool(getattr(self, "_last_start_entered_cloud", False))
+            launched = getattr(self, "_last_start_launched", bool(device and not device.get("connected")))
+            _start_state.launched = launched or bool(getattr(self, "_last_start_entered_cloud", False))
         return ok
 
     def conflicts(task, controller=None):

@@ -141,6 +141,10 @@ class ChiyoTask(BaseGameTask):
                 self._advance(side if label == "waypoint" else "")
                 next_input = self.active_time() + 0.06
                 continue
+            if label in ("skip", "go_to_quest"):
+                self.handle_confirm(frame)
+                next_input = self.active_time() + 0.44
+                continue
             if label in ("launch", "skip_battle"):
                 self.fighting = True
             if label in ("training", "travel", "deploy"):

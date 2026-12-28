@@ -18,17 +18,24 @@ import struct
 import time
 import winreg
 from collections.abc import Callable, Mapping, Sequence
-from contextlib import contextmanager, suppress
+from contextlib import suppress
 from functools import wraps
 from threading import Lock, RLock, Timer
 from typing import Any, cast
 
+import pywintypes
+import win32api
+import win32con
+import win32file
+import win32process
+import winerror
 from ok import Logger, og
-from ok.child_session import protocol
+from ok.child_session import protocol, win_api
 from ok.device.interaction_methods.base import BaseInteraction
 from ok.device.interaction_methods.child_session import ChildSessionInteraction
 
 from src.core.windows_compatibility import force_dx11_launch_enabled
+from src.interaction.key import require_input
 from src.interaction.key_mapping import key_mapping, normalize_key
 from src.patches.launch_dx11_patch import merge_dx11_launch_arguments
 
@@ -47,7 +54,18 @@ _SINGLE_RPC_KEY_MAX_DOWN_TIME = 0.25
 BASE_WINDOWS_LAUNCH_ARGUMENTS = "-start=azurpromilia_launcher"
 
 
-def child_session_launch_arguments(app_config: Mapping[str, Any] | None = None, *, include_dx11: bool = False) -> str:
+def _matches_current_desktop(width: int, height: int) -> bool:
+    """仅在目标子会话内查询物理像素，避免误用主桌面的分辨率。"""
+    try:
+        mode = win32api.EnumDisplaySettings(None, win32con.ENUM_CURRENT_SETTINGS)
+    except pywintypes.error:
+        return False
+    return mode is not None and (mode.PelsWidth, mode.PelsHeight) == (width, height)
+
+
+def child_session_launch_arguments(
+    app_config: Mapping[str, Any] | None = None, *, include_dx11: bool = False, existing_session: bool = False
+) -> str:
     """Build Unity borderless-fullscreen launch arguments matching the child-session resolution."""
     cfg = app_config or {}
     resolution = (cfg.get("child_session") or {}).get("resolution", (1920, 1080))
@@ -60,7 +78,12 @@ def child_session_launch_arguments(app_config: Mapping[str, Any] | None = None, 
             if dx11_cfg and dx11_cfg.get("Launch with DX11"):
                 parts.append("-dx11 -d3d11 -force-d3d11")
     parts.append(BASE_WINDOWS_LAUNCH_ARGUMENTS)
-    parts.append(f"-popupwindow -screen-fullscreen 0 -screen-width {width} -screen-height {height}")
+    # 同尺寸时直接进入无边框全屏，避免游戏启动后从窗口模式切换时重新选择显示尺寸。
+    if existing_session and _matches_current_desktop(width, height):
+        parts.append("-screen-fullscreen 1 -window-mode borderless")
+    else:
+        parts.append("-popupwindow -screen-fullscreen 0")
+    parts.append(f"-screen-width {width} -screen-height {height}")
     args = " ".join(parts)
     if include_dx11 and force_dx11_launch_enabled():
         # 子会话标签页自动启动不经过 StartController._launch_arguments，需在此补齐项目默认 DX11。
@@ -71,6 +94,76 @@ def child_session_launch_arguments(app_config: Mapping[str, Any] | None = None, 
 def is_child_session_window(window) -> bool:
     """Return True when ``window`` represents a game running in a Windows child session."""
     return getattr(window, "is_child_session", False) is True
+
+
+def _agent_exited(info: dict) -> bool:
+    pid = info["pid"]
+    session = win_api.process_session_id(pid)
+    if session is not None and session != info["session"]:
+        return True  # PID 已被另一会话复用。
+    try:
+        process = win32api.OpenProcess(win32con.PROCESS_QUERY_LIMITED_INFORMATION, False, pid)
+    except pywintypes.error as exc:
+        # 普通权限查询提权 Agent 可能被拒绝，不能据此认定已退出。
+        return exc.winerror == winerror.ERROR_INVALID_PARAMETER
+    try:
+        if win32process.GetExitCodeProcess(process) != win32con.STILL_ACTIVE:
+            return True
+        # 同一会话也会复用 PID。Agent 在监听成功后才写入 started。
+        started = info.get("started")
+        if not isinstance(started, (int, float)):
+            return False
+        created = win32process.GetProcessTimes(process)["CreationTime"]
+        return created.timestamp() > started
+    except pywintypes.error:
+        return False
+    finally:
+        win32api.CloseHandle(process)
+
+
+def _remove_exited_agent(path: str, info: dict) -> None:
+    # Agent 用 os.replace 发布新记录。通过同一句柄核对和删除，避免误删刚重连的 Agent。
+    with suppress(pywintypes.error, ValueError):
+        handle = win32file.CreateFile(
+            path,
+            win32con.GENERIC_READ | win32con.DELETE,
+            win32con.FILE_SHARE_READ | win32con.FILE_SHARE_DELETE,
+            None,
+            win32con.OPEN_EXISTING,
+            0,
+            None,
+        )
+        try:
+            _, data = win32file.ReadFile(int(handle), 4096)
+            if json.loads(data) == info:
+                win32file.SetFileInformationByHandle(int(handle), win32file.FileDispositionInfo, True)
+        finally:
+            handle.Close()
+
+
+def child_agent_info(project_dir: str) -> dict | None:
+    """只使用当前子会话的 Agent。远程桌面服务重启时 WTS 可能暂时查不到仍在运行的会话。"""
+    path = protocol.agent_file(project_dir)
+    info = protocol.read_json(path)
+    if not isinstance(info, dict):
+        return None
+    pid, port, session = info.get("pid"), info.get("port"), info.get("session")
+    if not (
+        type(pid) is int
+        and 0 < pid <= 0xFFFFFFFF
+        and type(port) is int
+        and 0 < port <= 65535
+        and type(session) is int
+        and session >= 0
+        and isinstance(info.get("token"), str)
+        and info["token"]
+    ):
+        return None
+    if _agent_exited(info):
+        _remove_exited_agent(path, info)
+        return None
+    child = win_api.child_session_id()
+    return info if child is None or child == session else None
 
 
 def child_session_window_id(window) -> int:
@@ -100,35 +193,6 @@ def device_uses_child_session(device_manager, device=None) -> bool:
         return False
     uses_fn = getattr(device_manager, "uses_child_session", None)
     return bool(callable(uses_fn) and uses_fn() is True)
-
-
-@contextmanager
-def track_child_session_launch(device_manager, on_launch: Callable[[], None]):
-    """Invoke ``on_launch`` if ``StartController._start_child_session`` calls ``launch`` on the agent."""
-    client_fn = getattr(device_manager, "child_session_client", None)
-    client = client_fn() if callable(client_fn) else None
-    if client is None or not callable(getattr(client, "call", None)):
-        yield
-        return
-    client_dict = getattr(client, "__dict__", None)
-    had_own_call = isinstance(client_dict, dict) and "call" in client_dict
-    original_call = client.call
-
-    def tracked_call(cmd, *args, **kwargs):
-        result = original_call(cmd, *args, **kwargs)
-        if cmd == "launch":
-            on_launch()
-        return result
-
-    client.call = tracked_call
-    try:
-        yield
-    finally:
-        if getattr(client, "call", None) is tracked_call:
-            if had_own_call:
-                client.call = original_call
-            else:
-                delattr(client, "call")
 
 
 def _serialized_input(method):
@@ -162,6 +226,7 @@ class GameChildSessionInteraction(ChildSessionInteraction):
         *,
         cancelled: Callable[[], bool] | None = None,
     ) -> bool:
+        require_input("combat")
         # A separate connection avoids queueing behind the capture client's RPCs.
         deadline = time.monotonic() + timeout
         if button is None:
@@ -217,11 +282,13 @@ class GameChildSessionInteraction(ChildSessionInteraction):
 
     @_serialized_input
     def click(self, x=-1, y=-1, move_back=False, name=None, move=True, down_time=0.05, key="left"):
+        require_input(f"mouse:{key}")
         BaseInteraction.click(self, x, y, move_back=move_back, name=name, move=move, down_time=down_time, key=key)
         return self._call_ok("click", x=int(x), y=int(y), key=key, down_time=float(down_time))
 
     @_serialized_input
     def mouse_down(self, x=-1, y=-1, name=None, key="left"):
+        require_input(f"mouse:{key}")
         if self._call_ok("mouse_down", x=int(x), y=int(y), key=key):
             self._held_buttons.add(key)
             return True
@@ -250,6 +317,7 @@ class GameChildSessionInteraction(ChildSessionInteraction):
 
     @_serialized_input
     def smooth_drag(self, start: tuple[float, float], end: tuple[float, float], duration: float = 0.12) -> bool:
+        require_input("drag")
         return self._call_ok(
             "smooth_drag",
             from_x=round(start[0]),
@@ -261,10 +329,12 @@ class GameChildSessionInteraction(ChildSessionInteraction):
 
     @_serialized_input
     def scroll(self, x, y, scroll_amount):
+        require_input("scroll")
         return self._call_ok("scroll", x=int(x), y=int(y), amount=int(scroll_amount))
 
     @_serialized_input
     def swipe(self, from_x, from_y, to_x, to_y, duration, settle_time=0):
+        require_input("drag")
         return self._call_ok(
             "swipe",
             from_x=int(from_x),
@@ -278,6 +348,7 @@ class GameChildSessionInteraction(ChildSessionInteraction):
     def send_key(self, key, down_time=0.02):
         BaseInteraction.send_key(self, key, down_time)
         source = normalize_key(key)
+        require_input(source)
         duration = float(down_time)
         with self.input_lock:
             if duration <= _SINGLE_RPC_KEY_MAX_DOWN_TIME and source not in self._pressed_keys:
@@ -301,6 +372,7 @@ class GameChildSessionInteraction(ChildSessionInteraction):
         ):
             return False
         source = normalize_key(key)
+        require_input(source)
         if source in self._pending_key_releases and not self.send_key_up(source):
             return False
         existing = self._pressed_keys.get(source)
@@ -335,6 +407,7 @@ class GameChildSessionInteraction(ChildSessionInteraction):
 
     @_serialized_input
     def input_text(self, text):
+        require_input("text")
         return self._call_ok("input_text", text=str(text))
 
     def on_run(self):
@@ -820,7 +893,6 @@ def _wait_for_service_backends_exit(
 ) -> None:
     """Wait until host-session MuMuRemoteBackend / GameViewerServer exit after their services stop."""
     import psutil
-    from ok.child_session import win_api
 
     if not stopped_service_pids and not expected_backend_names:
         return

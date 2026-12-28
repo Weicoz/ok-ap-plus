@@ -8,11 +8,13 @@ from unittest.mock import Mock, patch
 
 import cv2
 import numpy as np
+import win32con
 from ok import og
 from ok.device.capture import CAPTURE_BUSY_WAIT
 
 from src.config import config
 from src.core import game_window
+from src.interaction.cloud_game import CloudCapture
 from src.patches import manual_screenshot_patch as integration
 from src.tasks.test.test_screenshot_task import TestScreenshotTask
 
@@ -34,7 +36,6 @@ class TestManualScreenshot(unittest.TestCase):
 
     def tearDown(self):
         self.window.bring_to_front.assert_not_called()
-        self.show.assert_not_called()
         self.activate.assert_not_called()
 
     def test_only_window_capture_backends_are_configured(self):
@@ -51,15 +52,67 @@ class TestManualScreenshot(unittest.TestCase):
         second = game_window.capture_manual_frame(self.device)
         self.assertIsNot(first, second)
         self.assertEqual(self.front, 12)
+        self.show.assert_not_called()
 
-    def test_minimized_or_missing_window_is_not_restored_or_read(self):
+    def test_minimized_cloud_browser_stays_minimized_for_manual_and_recording_frames(self):
         self.minimized = True
-        with self.assertRaises(game_window.ManualCaptureError):
+        stream = Mock(hwnd=73)
+        stream.connected.return_value = True
+        stream.frame.return_value = self.pixels
+        method = CloudCapture(self.window, None, stream)
+        self.device.capture_method = method
+        self.assertIs(game_window.capture_manual_frame(self.device), self.pixels)
+        self.assertEqual(game_window.capture_target_hwnd(self.window, method, prepare=True), 73)
+        self.show.assert_not_called()
+        self.window.do_update_window_size.assert_not_called()
+
+    def test_restores_minimized_top_window_and_refreshes_geometry_before_reading(self):
+        self.window.top_hwnd = 74
+        self.minimized = True
+        order = []
+
+        def restore(hwnd, mode):
+            order.append("restore")
+            self.minimized = False
+            return False  # ShowWindow reports previous visibility, not success.
+
+        self.show.side_effect = restore
+        self.window.do_update_window_size.side_effect = lambda: order.append("refresh")
+        self.method.get_frame.side_effect = lambda **_: order.append("capture") or self.pixels
+        with patch.object(game_window.win32gui, "IsIconic", side_effect=lambda h: h == 74 and self.minimized):
+            self.assertIs(game_window.capture_manual_frame(self.device), self.pixels)
+            self.assertIs(game_window.capture_manual_frame(self.device), self.pixels)
+        self.show.assert_called_once_with(74, win32con.SW_SHOWNOACTIVATE)
+        self.assertEqual(order, ["restore", "refresh", "capture", "capture"])
+
+    def test_restore_timeout_or_missing_window_never_reads_a_frame(self):
+        self.minimized = True
+        with patch("time.monotonic", side_effect=[1, 2]), self.assertRaises(game_window.ManualCaptureError):
             game_window.capture_manual_frame(self.device)
         self.minimized = False
         self.window.hwnd = 0
         with self.assertRaises(game_window.ManualCaptureError):
             game_window.capture_manual_frame(self.device)
+        self.show.assert_called_once_with(73, win32con.SW_SHOWNOACTIVATE)
+        self.method.get_frame.assert_not_called()
+
+    def test_changed_connection_or_window_during_restore_never_reads_a_frame(self):
+        for change in ("window", "method"):
+            with self.subTest(change=change):
+                self.device.capture_method = self.method
+                self.window.hwnd = 73
+                self.minimized = True
+
+                def restore(hwnd, mode):
+                    self.minimized = False
+                    if change == "window":
+                        self.window.hwnd = 74
+                    else:
+                        self.device.capture_method = Mock()
+
+                self.show.side_effect = restore
+                with self.assertRaises(game_window.ManualCaptureError):
+                    game_window.capture_manual_frame(self.device)
         self.method.get_frame.assert_not_called()
 
     def test_rejects_frame_if_target_changes_or_is_minimized(self):
@@ -85,6 +138,7 @@ class TestManualScreenshot(unittest.TestCase):
                 self.method.hwnd_window = self.window
                 self.window.hwnd = 73
                 self.minimized = False
+        self.show.assert_not_called()
 
     def test_lookup_prefers_the_selected_game_window_and_filters_other_processes(self):
         def enumerate_windows(callback, data):

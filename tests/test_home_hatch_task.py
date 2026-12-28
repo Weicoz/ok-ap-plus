@@ -8,8 +8,7 @@ from ok import Box, WaitFailedException
 from ok.feature.FeatureSet import FeatureSet
 
 from src.config import config
-from src.data.feature_list import FeatureList
-from src.data.page import page_home, page_main
+from src.data.page import page_home_buildings, page_main
 from src.home.hatch import HatchClaimFailed, HatchCollector
 from src.tasks.onetime.home_incubate_task import HomeIncubateTask
 
@@ -69,8 +68,6 @@ class HatchClaimTests(unittest.TestCase):
         home = cv2.resize(_read("ok_templates/screenshot_20261127_220754.png"), (1280, 720))
         self.replay(
             home,
-            home,
-            self.grid,
             self.grid,
             self.grid,
             self.transition,
@@ -87,10 +84,8 @@ class HatchClaimTests(unittest.TestCase):
         self.collector.process_building = Mock()
         self.collector.run()
         self.collector.process_building.assert_called_once_with()
-        self.assertEqual(
-            self.actions, [(2, FeatureList.home_building_manage), (5, "hatch_station"), (8, "esc"), (10, "esc")]
-        )
-        self.assertEqual(task.ui_ensure.call_args_list, [call(page_home), call(page_main)])
+        self.assertEqual(self.actions, [(3, "hatch_station"), (6, "esc"), (8, "esc")])
+        self.assertEqual(task.ui_ensure.call_args_list, [call(page_home_buildings), call(page_main)])
 
     def test_missing_grid_after_exit_does_not_repeat_escape_or_start_navigation(self):
         self.replay(None, *([self.transition] * 4))
@@ -251,6 +246,17 @@ class HatchClaimTests(unittest.TestCase):
         self.assertEqual(self.collector.nav.cards.call_count, 2)
         self.task.ui_ensure.assert_not_called()
         self.assertEqual(self.actions, [(2, "home_hatch_collect"), (3, "esc"), (6, "home_hatch_collect"), (7, "esc")])
+
+    def test_sliding_queue_panel_does_not_confirm_return_or_lock_shifted_basket(self):
+        sliding = self.queue.copy()
+        sliding[350:660, 120:340] = 0
+        sliding[374:660, 120:340] = self.queue[350:636, 120:340]
+        self.assertTrue(self.collector.nav.queue_visible(sliding))
+        self.assertFalse(self.collector._queue_settled(sliding))
+        self.replay(sliding, sliding, self.queue, self.result, sliding, self.empty, self.empty, self.empty, self.empty)
+        self.collector.process_building()
+        self.assertEqual(self.collector.claimed, 1)
+        self.assertEqual(self.actions, [(3, "home_hatch_collect"), (4, (0.5, 0.93))])
 
 
 class HomeIncubateTaskTest(unittest.TestCase):

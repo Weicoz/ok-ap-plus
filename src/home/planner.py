@@ -40,7 +40,7 @@ _CAPACITY_PREFIX = "capacity:"
 
 @dataclass(frozen=True, slots=True)
 class PlanningOptions:
-    budget_ms: float | None = 150
+    budget_ms: float | None = 1500
     node_limit: int | None = 3000
     forge_upgrade_ms: float = 50.0
 
@@ -682,7 +682,7 @@ def plan(
         observations = tuple(observations.values())
     rows = _requests(snapshot, include_equipment)
     budget = limit or opt.TimeLimit(options.budget_ms)
-    shortage = Counter()
+    shortage: Counter | None = None
     steps = []
     status = "unknown"
     for level in range(2):
@@ -717,31 +717,36 @@ def plan(
             if not level:
                 shortage = result.missing
                 steps = result.steps
+            elif shortage is None:
+                shortage = result.missing
             if lightweight:
                 return result
-            scheduled, status = _schedule(
+            scheduled, level_status = _schedule(
                 snapshot, graph, result, counts, observations, now, primary, excluded, executing, options
             )
+            if not level:
+                status = level_status
             if scheduled and (not level or scheduled.steps):
                 return replace(scheduled, degradation=level, missing=shortage)
         except _BudgetExpired:
             continue
+    resolved_shortage = Counter() if shortage is None else shortage
     if lightweight:
-        return Plan((), shortage, status, None, 2)
+        return Plan((), resolved_shortage, status, None, 2)
     if executing:
         steps = [step for step in steps if isinstance(step.recipe, HomeRecipe)]
-        if keep_dependencies and steps and not shortage:
+        if keep_dependencies and steps and not resolved_shortage:
             # 建筑探测和回访还需要尚未到料的下游工序，不能只保留此刻可开工的批次。
-            return Plan(tuple(steps), shortage, status, None, 2)
+            return Plan(tuple(steps), resolved_shortage, status, None, 2)
     return ready_batches(
         snapshot,
         steps or _direct_fallback(snapshot, rows),
         observations,
         excluded,
-        shortage,
+        resolved_shortage,
         status,
         now,
-        balanced=executing and bool(steps) and not shortage,
+        balanced=executing and bool(steps) and not resolved_shortage,
     )
 
 
@@ -979,10 +984,14 @@ def select_orders(snapshot, cards, kiln):
     raise OrderSelectionTimeout("Order selection timed out")
 
 
-def production_steps(snapshot, include_equipment, unavailable, *, limit=None, options=DEFAULT_OPTIONS):
-    result = plan(
+def production_plan(snapshot, include_equipment, unavailable, *, limit=None, options=DEFAULT_OPTIONS):
+    return plan(
         snapshot, include_equipment, unavailable, executing=True, keep_dependencies=True, limit=limit, options=options
     )
+
+
+def production_steps(snapshot, include_equipment, unavailable, *, limit=None, options=DEFAULT_OPTIONS):
+    result = production_plan(snapshot, include_equipment, unavailable, limit=limit, options=options)
     return [step for step in result.steps if isinstance(step.recipe, HomeRecipe)]
 
 

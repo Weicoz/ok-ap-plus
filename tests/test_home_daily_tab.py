@@ -69,6 +69,28 @@ class HomeDailyGuiTests(unittest.TestCase):
         self.assertEqual(self.task.config["产物比例"], HOME_DEFAULTS["产物比例"] | {"月麻": 8, "派派": 0})
         self.assertEqual(self.task.config["月麻种子"], 1000)
 
+    def test_refresh_orders_follows_ordinary_switch_and_account(self):
+        tab = self.tab
+        tab.tabs.item("家园订单").click()
+        submit = tab.switches["提交普通订单"]
+        refresh = tab.switches["刷新材料不足订单"]
+        self.assertFalse(refresh.isVisible())
+        tab.account.setCurrentIndex(tab.account.findText("first"))
+        submit.click()
+        self.assertTrue(refresh.isVisible())
+        self.assertFalse(refresh.isChecked())
+        refresh.click()
+        self.assertTrue(HomeSettings.read(tab._config).refresh_ordinary)
+        tab.account.setCurrentIndex(tab.account.findText("second"))
+        self.assertFalse(refresh.isVisible())
+        self.assertFalse(refresh.isChecked())
+        tab.account.setCurrentIndex(tab.account.findText("first"))
+        self.assertTrue(refresh.isVisible())
+        self.assertTrue(refresh.isChecked())
+        submit.click()
+        self.assertFalse(refresh.isVisible())
+        self.assertFalse(HomeSettings.read(tab._config).refresh_ordinary)
+
     def test_add_reserve_move_and_remove_recipe_and_save_time(self):
         tab = self.tab
         tab.tabs.item("制作与出售").click()

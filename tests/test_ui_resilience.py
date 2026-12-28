@@ -820,6 +820,7 @@ class TestHarvestTimeoutDiagnostics(unittest.TestCase):
         task.loop = Mock(side_effect=loop)
         with (
             patch("src.home.harvest.find_levelup_popup", return_value=None),
+            patch("src.home.harvest.BuildingNavigator.detail_visible", return_value=False),
             self.assertRaises(TimeoutError) as caught,
         ):
             claim_home(task)
@@ -861,6 +862,7 @@ class TestHarvestTimeoutDiagnostics(unittest.TestCase):
                 "src.home.harvest.find_levelup_popup",
                 side_effect=lambda _task, frame: object() if frame == "levelup" else None,
             ),
+            patch("src.home.harvest.BuildingNavigator.detail_visible", return_value=False),
             self.assertRaises(TimeoutError),
         ):
             claim_home(task)

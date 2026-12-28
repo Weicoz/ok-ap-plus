@@ -64,13 +64,9 @@ def login_account(task: BaseGameTask, username: str) -> bool:
             continue
         if choosing:
             continue
-        if logging_out and (
-            confirm := task.find_one(
-                FeatureList.confirm_button_2, box=task.box_of_screen(0.5756, 0.6126, 0.5932, 0.6420), frame=frame
-            )
-        ):
-            task.click_at_box(confirm)
-            retry_at = task.active_time() + 1
+        if logging_out and task.confirm_dialog_action(frame) is not None:
+            if task.handle_confirm(frame):
+                retry_at = task.active_time() + 1
         elif logout := task.find_one(FeatureList.login_out, mask_function=white, frame=frame):
             if not task.active_and_send_mouse_delta(0, 0, activate=True, only_activate=True):
                 return False

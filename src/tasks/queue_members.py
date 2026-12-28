@@ -116,12 +116,14 @@ class MemberSession:
         self.member = queue.members[run.member_id]
         self.entry = run.entry
         self.checkpoint = run.checkpoint
+        self.blocked_segments: dict[int, str] = dict(run.checkpoint.get("blocked_segments", {}))
         # 归位可以重新进入。路线和巡游开始后，由调度器明确给出可重入的子路线。
         self.replay_checkpoint: dict | None = run.checkpoint
         self.result = None
         self.pending_review = ""
         self.pending_focus = None
         self.recovering = False
+        self.agent_deadline: float | None = None
         self.device = host.executor.interaction
         if isinstance(self.device, GameInteraction):
             self.window = host.hwnd
@@ -147,6 +149,16 @@ class MemberSession:
 
     def bind_host(self):
         return _temporary(self.host, queue_context=self)
+
+    @contextmanager
+    def agent_control(self, deadline: float):
+        """Charge active time, but preserve the member's previous idle budget during handoff."""
+        self.check()
+        with _temporary(self, agent_deadline=deadline):
+            try:
+                yield
+            finally:
+                self.elapsed()
 
     def recover_page(self, task, frame) -> bool:
         """归位时处理页面图以外的界面。只处理当前层，下一帧重新判断去向。"""
@@ -199,12 +211,23 @@ class MemberSession:
         now = self.host.active_time()
         elapsed = max(0, now - self.last)
         self.run.active += elapsed
-        self.run.idle += elapsed
+        if self.agent_deadline is None:
+            self.run.idle += elapsed
         self.last = now
 
     @property
     def stalled(self):
         return self.member.stall_timeout > 0 and self.run.idle >= self.member.stall_timeout
+
+    @property
+    def can_retry_subroute(self):
+        return not self.queue.single_pass and self.run.attempts < self.member.retries
+
+    def subroute_checkpoint(self, index):
+        checkpoint = {"next_subroute": index}
+        if self.blocked_segments:
+            checkpoint["blocked_segments"] = self.blocked_segments.copy()
+        return checkpoint
 
     def check(self):
         self.elapsed()
@@ -212,12 +235,15 @@ class MemberSession:
             return
         if self.pending_focus is not None:
             raise self.pending_focus
+        if self.agent_deadline is not None and time.monotonic() >= self.agent_deadline:
+            raise TimeoutError("Shiny agent deadline expired")
         if self.stalled:
             raise TimeoutError(self.host.tr("成员长时间没有进展。"))
 
     def progress(self):
         self.elapsed()
-        self.run.idle = 0
+        if self.agent_deadline is None:
+            self.run.idle = 0
 
     def should_yield(self, *, allow_preemption=True):
         self.host.executor.check_enabled()

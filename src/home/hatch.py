@@ -31,11 +31,14 @@ class HatchCollector:
     MAX_CLAIMS = 4
     MAX_BUILDINGS = 3
     EMPTY_CONFIRM_SECONDS = 1.5
+    QUEUE_CORNER_Y = 0.656
+    QUEUE_CORNER_TOLERANCE = 0.01
     building = HomeBuilding.HATCH_STATION
 
     def __init__(self, task: BaseGameTask):
         self.task = task
         self.nav = BuildingNavigator(task)
+        self.claimed = 0
 
     def run(self) -> None:
         try:
@@ -73,6 +76,13 @@ class HatchCollector:
     def _notice_visible(self, frame) -> bool:
         return raid_notice_visible(frame)
 
+    def _queue_settled(self, frame) -> bool:
+        """队列折角到达稳态纵坐标后才视为就绪，避免滑入动画期间错判空位或锁偏篮子位置。"""
+        corner = self.nav.find_queue_corner(frame, self.building)
+        return (
+            corner is not None and abs(corner.y / frame.shape[0] - self.QUEUE_CORNER_Y) <= self.QUEUE_CORNER_TOLERANCE
+        )
+
     def _claim_once(self, area: Box, index: int) -> bool:
         """只有看到结果并回到生产队列才计数。通知消失后重新定位篮子。"""
         empty_since = None
@@ -101,7 +111,7 @@ class HatchCollector:
                     retry_at = now + 1
                 continue
 
-            if not self.nav.queue_visible(frame):
+            if not self._queue_settled(frame):
                 empty_since = None
                 if self._challenge_visible(frame):
                     if not returning:
@@ -156,9 +166,9 @@ class HatchCollector:
     def process_building(self) -> None:
         """领取当前孵化柱中已完成的奇波，最多领取四次。"""
         claim_area = self.task.box_of_screen(0.21, 0.49, 0.25, 0.90)
-        claimed = 0
+        self.claimed = 0
         for _ in range(self.MAX_CLAIMS):
-            if not self._claim_once(claim_area, claimed + 1):
+            if not self._claim_once(claim_area, self.claimed + 1):
                 break
-            claimed += 1
-        self.task.logger.info(f"孵化领取：本柱完成 {claimed} 次领取")
+            self.claimed += 1
+        self.task.logger.info(f"孵化领取：本柱完成 {self.claimed} 次领取")

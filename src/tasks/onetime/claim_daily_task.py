@@ -108,9 +108,9 @@ class ClaimDailyTask(BaseGameTask):
                 continue
             if self._is_empty_mailbox(frame):
                 return
-            if box := self.find_one(FeatureList.confirm_button_3, frame=frame):
-                end_flag = True
-                self.click(box)
+            if (action := self.confirm_dialog_action(frame)) is not None:
+                if action != "ambiguous" and self.handle_confirm(frame) and action == "confirm":
+                    end_flag = True
                 self.sleep(0.1)
                 continue
             if self.handle_claim_popup(frame):
@@ -134,13 +134,9 @@ class ClaimDailyTask(BaseGameTask):
                     continue
                 if self._is_empty_mailbox(frame):
                     return
-                if box := self.find_one(
-                    FeatureList.confirm_button_3,
-                    box=self.box_of_screen(0.55, 0.58, 0.65, 0.66),
-                    frame=frame,
-                ):
-                    end_flag = True
-                    self.click(box)
+                if (action := self.confirm_dialog_action(frame)) is not None:
+                    if action != "ambiguous" and self.handle_confirm(frame) and action == "confirm":
+                        end_flag = True
                     self.sleep(0.1)
                     continue
 
@@ -316,11 +312,9 @@ class ClaimDailyTask(BaseGameTask):
                     idle = None
                     continue
                 # 游记任务一键领取后，周经验已满时会先弹出确认框。
-                if confirm := self.find_one(
-                    FeatureList.confirm_button_2, box=self.box_of_screen(0.565, 0.58, 0.61, 0.65), frame=frame
-                ):
+                if self.confirm_dialog_action(frame) is not None:
                     idle = None
-                    self.click(confirm)
+                    self.handle_confirm(frame)
                 elif self.handle_claim_popup(frame):
                     idle = None
                 elif self.find_one(FeatureList.big_month_card_levelup_popup, frame=frame):

@@ -50,20 +50,19 @@ from ok import Handler, Logger, TriggerTask
 from pynput import keyboard
 
 from src.core.base_game_task import BaseGameTask
+from src.core.trigger_suspension import is_triggers_suspended
 from src.data.feature_list import FeatureList
 from src.icons import Icons
 from src.image.glow_target_detector import (
     ALL_GLOW_COLORS,
-    DEFAULT_GLOW_THRESHOLDS,
     GLOW_COLOR_LABELS,
+    STAR_LINK_ROI,
     GlowTargetDetector,
 )
+from src.interaction.child_session import is_child_session_window
 from src.tasks.trigger.star_link_state import set_star_link_visible
 
 logger = Logger.get_logger(__name__)
-
-# ── 检测区域（比例坐标，取自 1920x1080 实测） ──────────────────
-ROI_X, ROI_Y, ROI_TO_X, ROI_TO_Y = 0.4724, 0.4426, 0.5365, 0.5611
 
 #: 颜色开关配置项 -> 颜色常量
 COLOR_SWITCHES = {
@@ -101,10 +100,22 @@ class _StarLinkEInput:
         self.listener = keyboard.Listener(win32_event_filter=self._filter)
         self._handler = Handler(task.executor.exit_event, name="star-link-e-toggle", daemon=True)
 
-    def start(self) -> None:
+    def _stopping(self) -> bool:
+        return self._closed or self.task._destroyed or self.task.executor.exit_event.is_set()
+
+    def _schedule_poll(self) -> bool:
+        # 等待监听就绪或取帧期间可能已经退出，投递前重新确认，和 stop() 串行。
+        with self._lock:
+            if self._stopping():
+                return False
+            return bool(self._handler.post(self._poll, delay=SCENE_POLL_INTERVAL))
+
+    def start(self) -> bool:
+        if self._stopping():
+            return False
         self.listener.start()
         self.listener.wait()
-        self._handler.post(self._poll, delay=SCENE_POLL_INTERVAL)
+        return self._schedule_poll()
 
     def stop(self) -> None:
         with self._lock:
@@ -131,12 +142,22 @@ class _StarLinkEInput:
 
     def _poll(self) -> None:
         """Handler 线程：维护星结识别状态，消费一次 toggle 请求，然后继续轮询。"""
-        if self._closed or self.task._destroyed or self.task.executor.exit_event.is_set():
+        if self._stopping():
             return
         try:
+            executor = self.task.executor
+            # 宿主机的物理 E/R 不能操作远端窗口，避免为按键监听发起跨会话取帧。
+            window = getattr(getattr(executor, "device_manager", None), "hwnd_window", None)
+            if is_triggers_suspended(executor) or is_child_session_window(window):
+                set_star_link_visible(False)
+                with self._lock:
+                    self._star_link_detected_at = None
+                    self._scene_detected_at = None
+                    self._scene_frame = None
+                    self._toggle_requested_at = None
+                return
             # 只要监听常驻就维护星结界面状态，供自动战斗的 E/R 做场景隔离。
             # 后台线程禁止读 self.task.frame，否则会触发 check_enabled() 并抢清 executor.current_task。
-            executor = self.task.executor
             frame = getattr(executor, "_frame", None)
             if frame is None:
                 can_capture = getattr(executor, "can_capture", None)
@@ -177,8 +198,7 @@ class _StarLinkEInput:
         except Exception:
             logger.exception("辅助星结 E 键轮询失败")
         finally:
-            if not self._closed:
-                self._handler.post(self._poll, delay=SCENE_POLL_INTERVAL)
+            self._schedule_poll()
 
     def _can_toggle(self) -> bool:
         executor = self.task.executor
@@ -186,6 +206,7 @@ class _StarLinkEInput:
         hwnd = getattr(window, "hwnd", None)
         return bool(
             self.task.enabled  # 任务禁用时 E 不改变状态
+            and not is_triggers_suspended(executor)
             and getattr(getattr(executor, "current_task", None), "owns_game", False) is not True
             and hwnd
             and win32gui.GetForegroundWindow() == hwnd
@@ -311,7 +332,12 @@ class StarLinkAssistTask(BaseGameTask, TriggerTask):
         if exit_event is None or not hasattr(exit_event, "bind_stop"):
             return
         with self._lifecycle_lock:
-            enabled = self.toggle_key_enabled() and not getattr(self, "_destroyed", False) and not exit_event.is_set()
+            enabled = (
+                self.toggle_key_enabled()
+                and not getattr(self, "_destroyed", False)
+                and not exit_event.is_set()
+                and not is_triggers_suspended(getattr(self, "executor", None))
+            )
             if self._e_input:
                 if enabled and self._e_input.listener.is_alive():
                     return
@@ -322,13 +348,22 @@ class StarLinkAssistTask(BaseGameTask, TriggerTask):
             if enabled:
                 e_input = _StarLinkEInput(self)
                 try:
-                    e_input.start()
+                    if not e_input.start():
+                        e_input.stop()
+                        return
                 except Exception:
                     e_input.stop()
                     logger.exception("辅助星结 E 键监听启动失败，已降级为纯任务列表开关")
                     self._e_input = None
                 else:
                     self._e_input = e_input
+
+    def on_trigger_suspension_changed(self, suspended: bool) -> None:
+        if suspended:
+            self._armed = False
+            self._streak = 0
+            set_star_link_visible(False)
+        self._sync_e_input()
 
     def on_create(self):
         super().on_create()
@@ -390,7 +425,7 @@ class StarLinkAssistTask(BaseGameTask, TriggerTask):
 
     def _roi(self):
         if self._roi_cache is None:
-            self._roi_cache = self.box_of_screen(ROI_X, ROI_Y, ROI_TO_X, ROI_TO_Y, name="glow_roi")
+            self._roi_cache = self.box_of_screen(*STAR_LINK_ROI, name="glow_roi")
         return self._roi_cache
 
     def _detector(self) -> GlowTargetDetector:
@@ -399,26 +434,15 @@ class StarLinkAssistTask(BaseGameTask, TriggerTask):
         if not colors:
             colors = ALL_GLOW_COLORS
         scale = self.resolution_scale()
-        min_area = max(20, round(self.config_float("_最小面积", 60) * self._area_scale()))
+        min_area = self.config_float("_最小面积", 60)
         require_arc = bool(self.config.get("要求环形", True))
-        # 半径 / 跨度同样随分辨率线性缩放：4K 下的光圈本身就比 1080p 大一圈。
-        overrides = {
-            "min_area": min_area,
-            "require_arc": require_arc,
-            "min_radius": DEFAULT_GLOW_THRESHOLDS.min_radius * scale,
-            "max_radius": DEFAULT_GLOW_THRESHOLDS.max_radius * scale,
-            "min_span": DEFAULT_GLOW_THRESHOLDS.min_span * scale,
-        }
-        key = (colors, *overrides.values())
+        key = (colors, scale, min_area, require_arc)
         if self._detector_cache is None or self._detector_key != key:
-            self._detector_cache = GlowTargetDetector(DEFAULT_GLOW_THRESHOLDS.with_(**overrides), colors=colors)
+            self._detector_cache = GlowTargetDetector.for_star_link(
+                scale, colors=colors, min_area=min_area, require_arc=require_arc
+            )
             self._detector_key = key
         return self._detector_cache
-
-    def _area_scale(self) -> float:
-        """面积随分辨率按平方缩放（1920x1080 为 1.0）。"""
-        scale = self.resolution_scale()
-        return scale * scale
 
     def _draw(self, detection):
         """在覆盖层画调试框；不开启时直接跳过。"""

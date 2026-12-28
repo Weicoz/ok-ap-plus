@@ -4,6 +4,7 @@ import os
 import threading
 import time
 import unittest
+from concurrent.futures import Future, ThreadPoolExecutor
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
@@ -11,17 +12,17 @@ from unittest.mock import Mock, patch
 
 from ok import FinishedException, TaskDisabledException, og
 
-from src.core import game_lifecycle
+from src.core import game_lifecycle, game_process
 from src.core.game_lifecycle import (
     GameBackend,
     close_game,
     detect_backend,
+    lifecycle_for,
     relaunch_game,
     wait_until_wake,
     wait_with_game_closed,
 )
 from src.home.terminal import HomeTerminal
-from src.patches.child_session_patch import is_child_session_auto_launch_suppressed
 from src.super_queue.model import Member, Plan
 from src.tasks.daily.home_config import HomeSettings
 from src.tasks.home_production import ProductionJob, run_production
@@ -61,6 +62,267 @@ def _make_task(dm=None):
         ensure_main=Mock(),
     )
     return task
+
+
+class GameStartupTests(unittest.TestCase):
+    def setUp(self):
+        self.exe = Path(self.enterContext(TemporaryDirectory())) / "AzurPromilia.exe"
+        self.exe.touch()
+        self.device = {"device": "windows", "connected": False}
+        self.dm = SimpleNamespace(
+            get_preferred_device=lambda: self.device,
+            get_exe_path=Mock(return_value=str(self.exe)),
+            hwnd_window=None,
+            uses_child_session=Mock(return_value=False),
+            do_refresh=Mock(),
+            config={},
+        )
+        self.controller = Mock(exit_event=threading.Event(), start_method="os.startfile")
+        self.controller._cancelled.return_value = False
+        self.controller._wait_until_started_window_stable.return_value = True
+        self.controller._wait_until_device_ready.return_value = True
+        self.bus = self.enterContext(patch.object(game_lifecycle.framework, "communicate"))
+        self.admin = self.enterContext(patch.object(game_lifecycle.framework, "is_admin", return_value=True))
+        self.execute = self.enterContext(patch.object(game_lifecycle, "execute", return_value=True))
+        self.processes = self.enterContext(patch.object(game_process.psutil, "process_iter", return_value=[]))
+        self.lifecycle = lifecycle_for(self.dm)
+
+    def test_existing_client_without_window_in_this_session_only(self):
+        self.processes.return_value = [
+            Mock(info={"pid": 1, "name": "other.exe"}),
+            Mock(info={"pid": 2, "name": "AZURPROMILIAJP.EXE"}),
+        ]
+        self.admin.return_value = False
+        with patch.object(game_process.win_api, "process_session_id", return_value=self.lifecycle.local.session) as sid:
+            self.assertEqual(self.lifecycle.start(self.controller), (True, False))
+            self.controller._wait_until_started_window_stable.assert_called_once()
+            self.controller._wait_until_device_ready.assert_called_once_with(refresh_first=True)
+            sid.assert_called_once_with(2)
+            self.admin.assert_not_called()
+            self.execute.assert_not_called()
+        self.admin.return_value = True
+        with patch.object(game_process.win_api, "process_session_id", return_value=self.lifecycle.local.session + 1):
+            self.assertEqual(self.lifecycle.start(self.controller), (True, True))
+            self.execute.assert_called_once()
+
+    def test_exit_after_task_only_stops_same_session_and_exact_path(self):
+        matches = Mock(info={"pid": 11, "name": self.exe.name, "exe": str(self.exe)})
+        remote = Mock(info={"pid": 12, "name": self.exe.name, "exe": str(self.exe)})
+        hidden = Mock(info={"pid": 13, "name": self.exe.name, "exe": None})
+        other = Mock(info={"pid": 14, "name": self.exe.name, "exe": "D:/other/AzurPromilia.exe"})
+        self.processes.return_value = [remote, hidden, matches, other]
+        with (
+            patch.object(game_lifecycle, "current_session_id", return_value=1),
+            patch.object(game_lifecycle, "_process_session_id", side_effect=lambda pid: 2 if pid == 12 else 1),
+        ):
+            self.lifecycle.stop_window(SimpleNamespace(exe_full_path=str(self.exe)))
+        matches.kill.assert_called_once()
+        for proc in (remote, hidden, other):
+            proc.kill.assert_not_called()
+
+    def test_capture_disconnected_with_live_window_only_waits(self):
+        self.dm.hwnd_window = Mock(exists=True)
+        self.controller._wait_until_started_window_stable.return_value = False
+        self.assertEqual(self.lifecycle.start(self.controller), (False, False))
+        self.execute.assert_not_called()
+        self.controller._wait_until_device_ready.assert_not_called()
+        self.dm.hwnd_window.bring_to_front.assert_not_called()
+
+    def test_cancel_missing_path_and_admin_check_never_dispatch(self):
+        self.controller._cancelled.return_value = True
+        self.assertEqual(self.lifecycle.start(self.controller), (False, False))
+        self.controller._cancelled.return_value = False
+        self.dm.get_exe_path.return_value = None
+        self.assertEqual(self.lifecycle.start(self.controller), (False, False))
+        self.dm.get_exe_path.return_value = str(self.exe)
+        self.admin.return_value = False
+        self.assertEqual(self.lifecycle.start(self.controller), (False, False))
+        self.bus.restart_admin.emit.assert_called_once()
+        self.execute.assert_not_called()
+
+    def test_cancel_during_argument_build_prevents_dispatch(self):
+        def arguments(device):
+            self.controller._cancelled.return_value = True
+            return "-test"
+
+        self.controller._launch_arguments.side_effect = arguments
+        self.assertEqual(self.lifecycle.start(self.controller), (False, False))
+        self.execute.assert_not_called()
+        self.controller._wait_until_started_window_stable.assert_not_called()
+
+    def test_cancel_during_resize_preserves_dispatch_but_not_readiness(self):
+        self.controller.resize_to_requested_size.side_effect = self.controller.exit_event.set
+        self.assertEqual(self.lifecycle.start(self.controller), (False, True))
+        self.execute.assert_called_once()
+        self.bus.starting_emulator.emit.assert_not_called()
+
+    def test_cancel_during_child_focus_does_not_report_ready(self):
+        client = Mock()
+        client.try_call.return_value = {"session": 9}
+        self.dm.child_session_client = lambda: client
+        self.dm.uses_child_session.return_value = True
+        self.dm.hwnd_window = Mock(is_child_session=True)
+        self.dm.hwnd_window.info.return_value = {"session": 9, "exists": True}
+        self.dm.hwnd_window.bring_to_front.side_effect = self.controller.exit_event.set
+        self.assertEqual(self.lifecycle.start(self.controller), (False, False))
+        self.dm.hwnd_window.bring_to_front.assert_called_once()
+        self.bus.starting_emulator.emit.assert_not_called()
+
+    def test_concurrent_starts_share_dispatch_and_failure_then_allow_retry(self):
+        for result in (False, True):
+            with self.subTest(result=result), ThreadPoolExecutor(max_workers=2) as pool:
+                entered, joined = threading.Event(), threading.Event()
+
+                def dispatch(*args, **kwargs):
+                    entered.set()
+                    self.assertTrue(joined.wait(3))
+                    return result
+
+                def joining(*args, **kwargs):
+                    joined.set()
+                    return real_wait(*args, **kwargs)
+
+                self.execute.reset_mock()
+                self.execute.side_effect = dispatch
+                real_wait = game_lifecycle.wait
+                with patch.object(game_lifecycle, "wait", side_effect=joining):
+                    first = pool.submit(self.lifecycle.start, self.controller)
+                    self.assertTrue(entered.wait(3))
+                    second = pool.submit(lifecycle_for(self.dm).start, self.controller)
+                    self.assertEqual(first.result(timeout=4), (result, result))
+                    self.assertEqual(second.result(timeout=4), (result, result))
+                self.execute.assert_called_once()
+        self.controller._wait_until_device_ready.assert_called_once()
+
+    def test_cancelling_a_waiter_does_not_cancel_owner(self):
+        entered, release = threading.Event(), threading.Event()
+
+        def dispatch(*args, **kwargs):
+            entered.set()
+            return release.wait(3)
+
+        self.execute.side_effect = dispatch
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            first = pool.submit(self.lifecycle.start, self.controller)
+            try:
+                self.assertTrue(entered.wait(3))
+                waiter = Mock(exit_event=threading.Event())
+                waiter._cancelled.return_value = True
+                self.assertEqual(self.lifecycle.start(waiter), (False, False))
+            finally:
+                release.set()
+            self.assertEqual(first.result(timeout=4), (True, True))
+        self.execute.assert_called_once()
+
+    def test_waiter_cancelled_as_owner_finishes_does_not_inherit_success(self):
+        waiter = Mock(exit_event=threading.Event())
+        waiter._cancelled.return_value = False
+        flight = Future()
+
+        def finish(flights, timeout):
+            waiter.exit_event.set()
+            flights[0].set_result((True, True))
+
+        with (
+            patch.object(self.lifecycle, "_flight", flight),
+            patch.object(self.lifecycle, "_backend", GameBackend.WINDOWS),
+            patch.object(game_lifecycle, "wait", side_effect=finish),
+        ):
+            self.assertEqual(self.lifecycle.start(waiter), (False, False))
+            self.assertEqual(flight.result(timeout=0), (True, True))
+
+    def test_delayed_process_after_timeout_and_explicit_close(self):
+        self.controller._wait_until_started_window_stable.return_value = False
+        with patch.object(game_process, "time") as clock:
+            clock.monotonic.return_value = 100
+            self.assertEqual(self.lifecycle.start(self.controller), (False, True))
+            clock.monotonic.return_value = 101
+            self.assertEqual(self.lifecycle.start(self.controller), (False, False))
+            self.execute.assert_called_once()
+            clock.monotonic.return_value = 111
+            self.assertEqual(self.lifecycle.start(self.controller), (False, True))
+            with patch.object(game_lifecycle, "_close_windows", return_value=True):
+                self.assertEqual(close_game(_make_task(self.dm)), GameBackend.WINDOWS)
+            self.assertEqual(self.lifecycle.start(self.controller, revisit=True), (False, True))
+            self.assertEqual(self.execute.call_count, 3)
+
+    def test_offline_wait_reserves_device_and_releases_after_exception(self):
+        with self.assertRaisesRegex(ValueError, "stop"), self.lifecycle.offline_wait() as reserved:
+            self.assertTrue(reserved)
+            with ThreadPoolExecutor(max_workers=1) as pool:
+                self.assertEqual(pool.submit(self.lifecycle.start, self.controller).result(timeout=3), (False, False))
+            self.lifecycle.auto_start_child(3, {}, {}, lambda: True)
+            self.execute.assert_not_called()
+            raise ValueError("stop")
+        self.assertFalse(self.lifecycle.offline)
+        self.assertEqual(self.lifecycle.start(self.controller), (True, True))
+
+    def test_child_auto_start_hands_off_to_task_and_ignores_stale_tab(self):
+        client = Mock()
+        client.try_call.return_value = {"ok": True, "session": 9}
+        client.call.return_value = {"ok": True}
+        self.dm.child_session_client = lambda: client
+        self.dm.uses_child_session.return_value = True
+        self.dm.hwnd_window = Mock(is_child_session=True, exists=False)
+        self.dm.hwnd_window.info.return_value = {"session": 9, "exists": False}
+        with patch.object(game_lifecycle, "child_session_launch_arguments", return_value="-test"):
+            self.lifecycle.auto_start_child(9, {}, {}, Mock(side_effect=[True, False]))
+            client.call.assert_not_called()
+            self.lifecycle.auto_start_child(9, {}, {}, lambda: True)
+        self.assertEqual(self.lifecycle.start(self.controller), (True, False))
+        client.call.assert_called_once_with(
+            "launch", session=9, path=str(self.exe), args="-test", cwd=str(self.exe.parent)
+        )
+        self.controller._wait_until_started_window_stable.assert_called_once()
+        self.execute.assert_not_called()
+        self.processes.assert_not_called()
+
+    def test_child_session_change_during_connection_or_window_wait_fails_closed(self):
+        client = Mock()
+        client.try_call.return_value = {"ok": True, "session": 9}
+        client.call.return_value = {"ok": True}
+        self.dm.child_session_client = lambda: client
+        self.dm.uses_child_session.return_value = True
+        self.dm.hwnd_window = Mock(is_child_session=True)
+        self.dm.hwnd_window.info.return_value = {"session": 10}
+        self.assertEqual(self.lifecycle.start(self.controller), (False, False))
+        client.call.assert_not_called()
+        self.dm.hwnd_window.info.side_effect = [{"session": 9}, {"session": 9}, {"session": 10}]
+        self.assertEqual(self.lifecycle.start(self.controller), (False, True))
+        self.controller._wait_until_device_ready.assert_not_called()
+        self.dm.hwnd_window.bring_to_front.assert_not_called()
+
+    def test_close_requires_confirmation_from_the_same_agent(self):
+        self.dm.uses_child_session.return_value = True
+        client = Mock()
+        self.dm.child_session_client = lambda: client
+        self.dm.hwnd_window = Mock(is_child_session=True, exe_full_path=str(self.exe))
+        before = {"session": 8, "exists": True}
+        for after in ({}, {"session": 9, "exists": False}):
+            with self.subTest(after=after):
+                client.try_call.reset_mock()
+                client.try_call.side_effect = [{"session": 8}, {"ok": True}]
+                self.dm.hwnd_window.info.side_effect = [before, after]
+                self.assertIsNone(close_game(_make_task(self.dm)))
+                client.try_call.assert_called_with("kill_game", session=8)
+        client.try_call.side_effect = [{"ok": True, "running": True}, None]
+        self.assertFalse(self.lifecycle.stop_child(8))
+        self.assertFalse(self.lifecycle.stop_child(8))
+
+    def test_child_connection_cancel_or_backend_change_blocks_dispatch(self):
+        client = Mock()
+        client.try_call.return_value = None
+        client.wait_until_reachable.return_value = False
+        self.dm.child_session_client = lambda: client
+        self.dm.uses_child_session.return_value = True
+        self.controller.start_timeout = 1
+        self.assertEqual(self.lifecycle.start(self.controller), (False, False))
+        self.bus.child_session_connect.emit.assert_called_once()
+        client.try_call.return_value = {"ok": True, "session": 9}
+        self.dm.do_refresh.side_effect = lambda _: setattr(self.dm.uses_child_session, "return_value", False)
+        self.assertEqual(self.lifecycle.start(self.controller), (False, False))
+        client.call.assert_not_called()
+        self.execute.assert_not_called()
 
 
 class HomeSettingsCloseGameTests(unittest.TestCase):
@@ -165,9 +427,9 @@ class GameLifecycleBackendTests(unittest.TestCase):
             exe = Path(tmp) / "AzurPromiliaJP.exe"
             exe.write_bytes(b"")
             client = Mock()
-            client.try_call.return_value = {"ok": True}
+            client.try_call.return_value = {"ok": True, "session": 8}
             window = Mock(is_child_session=True, exe_full_path=str(exe))
-            window.info.side_effect = [{"exists": True}, {"exists": False}, {"exists": False}]
+            window.info.side_effect = [{"session": 8, "exists": True}, {"session": 8, "exists": False}]
             interaction = Mock()
             dm = SimpleNamespace(
                 config={"pc_full_path": ""},
@@ -179,22 +441,28 @@ class GameLifecycleBackendTests(unittest.TestCase):
                 get_exe_path=Mock(return_value=str(exe)),
                 uses_child_session=Mock(return_value=True),
                 child_session_client=Mock(return_value=client),
-                stop_hwnd=Mock(),
                 do_refresh=Mock(),
                 do_start=Mock(),
             )
             task = _make_task(dm)
             self.assertEqual(detect_backend(dm), GameBackend.CHILD_SESSION)
             self.assertEqual(close_game(task), GameBackend.CHILD_SESSION)
-            dm.stop_hwnd.assert_called_once()
+            client.try_call.assert_called_with("kill_game", session=8)
             self.assertEqual(dm.config["pc_full_path"], str(exe))
 
-            controller = Mock(starting=False, _cancel_requested=threading.Event())
-            controller.start_device.return_value = True
+            controller = Mock(starting=False, _cancel_requested=threading.Event(), exit_event=task.executor.exit_event)
+            controller._cancelled.return_value = False
+            controller._launch_arguments.return_value = "-popupwindow"
+            client.try_call.return_value = {"ok": True, "session": 8}
+            client.call.return_value = {"ok": True}
+            window.info.side_effect = None
+            window.info.return_value = {"session": 8, "exists": False}
             task._app.start_controller = controller
-            with patch.object(og, "app", None):
+            with patch.object(og, "app", None), patch.object(game_lifecycle.framework, "communicate"):
                 relaunch_game(task, GameBackend.CHILD_SESSION)
-            controller.start_device.assert_called_once_with(initial_refresh_done=True)
+            client.call.assert_called_once_with("launch", session=8, path=str(exe), args="-popupwindow", cwd=tmp)
+            controller._wait_until_started_window_stable.assert_called_once()
+            controller._wait_until_device_ready.assert_called_once_with(refresh_first=True)
             interaction.on_run.assert_called_once()
             self.assertFalse(task._logged_in)
             task.ensure_main.assert_called_once_with(time_out=120.0)
@@ -280,6 +548,8 @@ class GameLifecycleBackendTests(unittest.TestCase):
                 _wait_login_page_after_ready=False,
                 _wait_allow_main=False,
             )
+            controller.exit_event = task.executor.exit_event
+            controller._cancelled.return_value = False
             controller._launch_arguments.return_value = "-start=azurpromilia_launcher"
             controller._wait_until_started_window_stable.return_value = True
             controller._wait_until_device_ready.return_value = True
@@ -287,6 +557,7 @@ class GameLifecycleBackendTests(unittest.TestCase):
             with (
                 patch.object(og, "app", None),
                 patch.object(game_lifecycle, "is_admin", return_value=False),
+                patch("src.core.game_process.game_running", return_value=False),
                 patch.object(game_lifecycle, "execute", return_value=True) as mock_exec,
             ):
                 relaunch_game(task, GameBackend.WINDOWS)
@@ -354,11 +625,12 @@ class GameLifecycleBackendTests(unittest.TestCase):
         task.ensure_main.assert_not_called()
 
     def test_early_wake_without_relaunch_does_not_restart_game(self):
-        task = _make_task()
+        task = _make_task(SimpleNamespace())
+        lifecycle = game_lifecycle.lifecycle_for(task.executor.device_manager)
         suppressed_during_wait = []
 
         def check_suppressed():
-            suppressed_during_wait.append(is_child_session_auto_launch_suppressed())
+            suppressed_during_wait.append(lifecycle.offline)
             return True
 
         with (
@@ -373,7 +645,7 @@ class GameLifecycleBackendTests(unittest.TestCase):
             )
         self.assertIsNone(res)
         self.assertEqual(suppressed_during_wait, [True])
-        self.assertFalse(is_child_session_auto_launch_suppressed())
+        self.assertFalse(lifecycle.offline)
         relaunch.assert_not_called()
 
 
@@ -530,6 +802,8 @@ class HomeHibernationIntegrationTests(unittest.TestCase):
             patch("src.tasks.onetime.home_daily_task.claim_home"),
             patch("src.tasks.onetime.super_queue_task.time.time", side_effect=lambda: now[0]),
             patch("src.tasks.onetime.super_queue_task.check_terminal_account"),
+            patch("src.tasks.onetime.super_queue_task.switch_home", side_effect=lambda task, target: target) as travel,
+            patch.object(host, "ui_goto", return_value=True) as open_terminal,
             patch.object(ProductionJob, "advance", fake_advance),
             patch("src.tasks.onetime.super_queue_task.wait_with_game_closed", side_effect=fake_hibernate) as hibernate,
             self.assertRaises(TaskDisabledException),
@@ -539,6 +813,8 @@ class HomeHibernationIntegrationTests(unittest.TestCase):
         hibernate.assert_called_once()
         self.assertEqual(hibernate.call_args.args[1], 2500.0)
         self.assertEqual(calls, [100.25, 2500.0])
+        self.assertEqual(open_terminal.call_count, 2)
+        self.assertEqual([call.kwargs["target"] for call in travel.call_args_list], ["home", "world"] * 2)
 
 
 if __name__ == "__main__":

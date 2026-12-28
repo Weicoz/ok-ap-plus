@@ -589,8 +589,13 @@ def check_inv_wgc_006() -> list[str]:
                 f"INV-WGC-006 child-session auto-launch args wrong for framework={framework_dx11} force={force}: "
                 f"{actual}"
             )
+    lifecycle_source = (REPO_ROOT / "src" / "core" / "game_lifecycle.py").read_text(encoding="utf-8")
     child_patch_source = _CHILD_SESSION_PATCH.read_text(encoding="utf-8")
-    if "include_dx11=True" not in child_patch_source:
+    if (
+        "include_dx11=True" not in lifecycle_source
+        or "def auto_start_child" not in lifecycle_source
+        or "auto_start_child(" not in child_patch_source
+    ):
         violations.append("INV-WGC-006 child-session auto-launch does not request DX11 resolution")
     child_interaction_source = _CHILD_SESSION_INTERACTION.read_text(encoding="utf-8")
     if "force_dx11_launch_enabled" not in child_interaction_source or "merge_dx11_launch_arguments" not in (

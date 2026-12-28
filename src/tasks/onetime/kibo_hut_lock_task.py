@@ -242,16 +242,6 @@ _EVO_ICON_BOX = (497, 50, 528, 86)
 _EVO_ICON_CLICK = (512, 68)  # 基准：进化图标中心（帧约 1222,162），点它触发进化
 _EVO_ICON_CYAN_MIN = 10  # 青色闪电像素最低数（最终阶段/不可进化均为 0-2）
 _EVO_ICON_YELLOW_MIN = 3  # 黄色闪电最低佐证（只排除「只有棕底」的假阳性）
-# 标题、正文和按钮必须位于同一帧的 OCR 范围内。保留弹窗下沿的文字边距。
-_EVO_DIALOG_OCR_X = (0.0, 0.0, 1.0, 0.76)
-# 审查意见(P1)：名字栏（基准 y≈61，归一化 y≈0.13）也可能 OCR 出「奇波成长」。
-# 必须核对弹窗标题/正文/确认按钮各自的位置，不能把任意位置的同名文字当弹窗。
-# 实测 evo_confirm_dialog.png(1920x1080)：标题 y≈0.40、正文 y≈0.46、
-# 底部确认按钮中心 (1257,660)≈(0.65,0.61)。以下为归一化相对位置带。
-_EVO_DIALOG_TITLE_Y = (0.28, 0.52)
-_EVO_DIALOG_BODY_Y = (0.35, 0.58)
-_EVO_DIALOG_CONFIRM_Y = (0.55, 0.72)
-_EVO_DIALOG_CONFIRM_X = (0.52, 0.86)
 # 进化动画过场：不同奇波颜色各异（实见过深绿、橙红等），不能用固定色相判断。
 # 颜色无关判据：动画满屏高饱和，全屏饱和度均值远高于普通界面。
 # 实机：普通小屋/弹窗 sat_mean≈25-28，进化动画 sat_mean≈134。
@@ -330,11 +320,6 @@ def grade_from_pixels(text: str, pixels: np.ndarray, scale: float) -> tuple[str 
     if width_base <= 0:
         return grade, raw
     return ("SS" if width_base >= _SS_WIDTH_BASE else "S"), raw
-
-
-def _in_band(value: float, band: tuple[float, float]) -> bool:
-    """归一化坐标是否落在 [lo, hi] 区间内（含端点）。"""
-    return band[0] <= value <= band[1]
 
 
 def parse_page(text: str) -> int | None:
@@ -1458,37 +1443,15 @@ class KiboHutLockTask(BaseGameTask):
         self.info_set(self.tr("已处理奇波"), str(total))
 
     # ── 奇波进化模式 ──
-    def _evo_button(self, frame):
-        """标题、进化专属正文和确认按钮必须是三个不同位置的框。"""
-        x, y, right, bottom = _EVO_DIALOG_OCR_X
-        texts = self.ocr(x=x, y=y, to_x=right, to_y=bottom, frame=frame, det=True)
-        titles, bodies, buttons = [], [], []
-        for item in texts:
-            cx = (item.x + item.width / 2) / frame.shape[1]
-            cy = (item.y + item.height / 2) / frame.shape[0]
-            if _in_band(cy, _EVO_DIALOG_TITLE_Y) and self._matches("evolve_title", item.name):
-                titles.append(cy)
-            elif _in_band(cy, _EVO_DIALOG_BODY_Y) and self._matches("evolve_confirm_body", item.name):
-                bodies.append(cy)
-            elif (
-                _in_band(cx, _EVO_DIALOG_CONFIRM_X)
-                and _in_band(cy, _EVO_DIALOG_CONFIRM_Y)
-                and self._matches("confirm", item.name)
-            ):
-                buttons.append(item)
-        if len(titles) == len(bodies) == len(buttons) == 1 and titles[0] < bodies[0]:
-            return buttons[0]
-        return None
-
     def _evo_confirm_dialog(self, slot: HutSlot, name: str) -> bool:
         """只接受从当前小屋、当前卡片进入的弹窗。已发出的确认不重放。"""
         opened = False
-        next_input = next_confirm = 0.0
+        next_input = next_check = next_confirm = 0.0
         for frame in self.loop(8, raise_if_time_out=False):
             if frame is None or self.is_loading_screen(frame):
                 continue
-            button = self._evo_button(frame)
-            if button is not None:
+            action = self.confirm_dialog_action(frame)
+            if action is not None:
                 if not opened or self._read_detail_name(frame) != name:
                     return False
                 # 蒙层会压暗底图。用原格数字牌的白字校正亮度，再核对页码、数字牌及选中高亮。
@@ -1501,10 +1464,17 @@ class KiboHutLockTask(BaseGameTask):
                         background = cv2.convertScaleAbs(frame, alpha=240 / white)
                 if not self._selected(background, slot):
                     return False
-                if self.active_time() >= next_confirm:
-                    if self.click(button) is not False:
+                if action == "ambiguous":
+                    continue
+                now = self.active_time()
+                if action == "checkbox":
+                    if now >= next_check:
+                        self.handle_confirm(frame)
+                        next_check = now + 0.5
+                elif now >= next_confirm:
+                    if self.handle_confirm(frame):
                         return True
-                    next_confirm = self.active_time() + 0.6
+                    next_confirm = now + 0.6
                 continue
             if self.active_time() < next_input or not self._selected(frame, slot):
                 continue

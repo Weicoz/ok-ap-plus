@@ -312,16 +312,12 @@ class MapMixin(TaskMixinBase):
             if self._map_text(frame, "locked", (0.20, 0.2, 0.80, 0.66)):
                 raise MapLockedError(f"Home {home.id} is locked")
             if self._map_text(frame, "enter_home", (0.31, 0.44, 0.69, 0.55)):
-                confirm = self.ocr(
-                    0.56,
-                    0.58,
-                    0.73,
-                    0.65,
-                    frame=frame,
-                    match=self.lang.example.matchers_for_all_locales("confirm_button"),
-                )
-                if confirm:
-                    self.click(confirm[0], after_sleep=0.35)
+                if (
+                    (action := self.confirm_dialog_action(frame)) is not None
+                    and action != "ambiguous"
+                    and self.handle_confirm(frame, after_sleep=0.35)
+                    and action == "confirm"
+                ):
                     submitted = True
             elif not submitted and self._map_hud(frame):
                 self.send_key("h", down_time=0.09, after_sleep=0.5)

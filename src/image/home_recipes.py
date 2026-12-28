@@ -10,7 +10,7 @@ from ok.feature.Box import Box
 from src.data.home_buildings import ITEM_DIR, HomeBuilding
 from src.data.home_orders import BACKPACK_ITEMS, CRAFTS_BY_BUILDING, ITEM_RECIPES
 from src.data.home_recipes import HomeRecipe
-from src.image.home_items import color_error, crop, detail_area, item_score, item_template, reference_frame
+from src.image.home_items import color_error, crop, detail_area, item_grade, item_score, item_template, reference_frame
 
 # All dimensions refer to a 1080p game frame, including the transparent margin of the texture.
 INGREDIENT_COUNTS = ((0.676, 0.373), (0.703, 0.469), (0.777, 0.496), (0.840, 0.489))
@@ -279,41 +279,11 @@ def material_slot_selected(frame, x: int) -> bool:
 
 
 def product_grade(frame) -> int:
-    """Read the centered row of one to five stars below the selected product."""
-    strip = crop(frame, 1500 / 1920, 356 / 1080, 1635 / 1920, 394 / 1080)
-    # Gold artwork breaks up the blue outline, while blue artwork joins
-    # adjacent outlines. The bright cores stay separate on both backgrounds.
-    cores = cv2.inRange(cv2.resize(strip, (135, 38)), np.array([211, 211, 211]), np.array([255, 255, 255]))
-    _, _, shapes, _ = cv2.connectedComponentsWithStats(cores)
-    centers = sorted(
-        x + w / 2
-        for x, y, w, h, area in shapes[1:]
-        if 6 <= w <= 14 and 9 <= h <= 17 and 30 <= area <= 90 and 14 <= y + h / 2 <= 21
-    )
-    # Reject a clipped or incomplete row instead of accepting a lower grade.
-    grade = len(centers)
-    if not 1 <= grade <= 5:
-        return 0
-    first = 69 - (grade - 1) * 19.4 / 2
-    return grade if all(abs(x - (first + i * 19.4)) <= 3 for i, x in enumerate(centers)) else 0
+    return item_grade(frame, 1568, 374, 19.4)
 
 
 def ingredient_grade(frame, index: int) -> int:
-    """Read the small star row on a selected ingredient, never inferring it from the dish."""
-    cx, cy = _INGREDIENT_STARS[index]
-    strip = crop(frame, (cx - 30) / 1920, (cy - 10) / 1080, (cx + 30) / 1920, (cy + 10) / 1080)
-    cores = cv2.inRange(cv2.resize(strip, (60, 20)), np.array([211, 211, 211]), np.array([255, 255, 255]))
-    _, _, shapes, _ = cv2.connectedComponentsWithStats(cores)
-    centers = sorted(
-        x + w / 2
-        for x, y, w, h, area in shapes[1:]
-        if 3 <= w <= 10 and 4 <= h <= 12 and 10 <= area <= 50 and abs(y + h / 2 - 10) <= 2
-    )
-    grade = len(centers)
-    if not 1 <= grade <= 5:
-        return 0
-    first = 30 - (grade - 1) * 9.3 / 2
-    return grade if all(abs(x - (first + i * 9.3)) <= 2.5 for i, x in enumerate(centers)) else 0
+    return item_grade(frame, *_INGREDIENT_STARS[index], 9.3)
 
 
 def has_red_digits(frame: MatLike, number: MatLike) -> bool:

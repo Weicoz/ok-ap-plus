@@ -6,7 +6,7 @@ import cv2
 import numpy as np
 
 from src.data.home_seeds import SEED_IDS, SeedKind
-from src.image.home_items import color_error, item_template, reference_frame
+from src.image.home_items import color_error, item_grade, item_template, reference_frame
 
 SLOTS = tuple((x, y) for y in (451, 612) for x in (568, 724, 880, 1036, 1192, 1348))
 CARD_Y = 953
@@ -36,17 +36,8 @@ def _seed(frame, x: int, y: int, *, in_bag: bool) -> int | None:
     if best > 0.055 or other - best < 0.014:
         return None
 
-    # 星标的蓝灰描边左右连续，仓库单星的右侧描边很浅，不能只数连通域。
-    cy = y + (43 if in_bag else 42)
-    blue, green, red = cv2.split(frame[cy - 6 : cy + 5, x - 36 : x + 36].astype(np.int16))
-    stars = (blue - red > 14) & (blue > green - 3) & (red < 213)
-    cols = np.flatnonzero(stars.sum(axis=0) >= 2)
-    grade = 0
-    if cols.size:
-        width = int(cols[-1] - cols[0] + 1)
-        grade = round(width / (10.8 if in_bag else 11.5))
-        if grade < 1 or abs(int(cols[0] + cols[-1]) - 71) > 7 or len(cols) < 5 * grade:
-            return None
+    offset, pitch = (43, 10.8) if in_bag else (42, 11.8)
+    grade = item_grade(frame, x, y + offset, pitch)
     return SEED_IDS.get((kind, grade))
 
 
@@ -128,6 +119,9 @@ class SeedCard:
 
     def deposit_number(self, frame):
         return frame[765:793, self.x - 42 : self.x + 42]
+
+    def number(self, frame):
+        return frame[1007:1028, self.x - 34 : self.x + 34]
 
 
 def card_centers(frame) -> tuple[int, ...] | None:

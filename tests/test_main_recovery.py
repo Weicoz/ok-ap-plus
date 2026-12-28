@@ -9,6 +9,8 @@ from ok.feature.FeatureSet import FeatureSet
 
 from src.config import config
 from src.core.base_game_task import BaseGameTask
+from src.data.feature_list import FeatureList
+from src.data.lang import get_lang_accessor
 from src.data.page import PageNotFoundError, page_claim_popup, page_home, page_login, page_main, page_small_month_card
 from src.image.bond_level_up import bond_level_up_visible
 
@@ -129,6 +131,7 @@ class TestMainRecovery(unittest.TestCase):
 
     def replay_login(self, timeline):
         task = self.navigation_task()
+        task.find_one = Mock(return_value=None)
         frames = iter(timeline)
         visible = None
 
@@ -148,6 +151,34 @@ class TestMainRecovery(unittest.TestCase):
         task.back.assert_not_called()
         self.assertTrue(task._logged_in)
         return clicked
+
+    def test_cpu_warning_preempts_queue_close_and_retries(self):
+        task = self.navigation_task()
+        task.lang = get_lang_accessor(None)
+        task.box_of_screen = lambda *bounds: bounds
+        button = object()
+        task.find_one = Mock(
+            side_effect=lambda feature, **kw: button if feature == FeatureList.confirm_button_2 else None
+        )
+        task.ocr = Mock(side_effect=lambda *args, match, **kwargs: match.search("Intel 第 13/14 代"))
+        task.click = Mock()
+        recover = Mock(return_value=True)
+        frames = iter([0, 0.1, 0.6, 1.2, 2, 2.8, 3.6])
+
+        def next_frame():
+            self.now = next(frames)
+            return object()
+
+        task.next_frame = next_frame
+        task._ui_route_page = lambda *args: page_main if self.now >= 2 else None
+        self.assertTrue(task.ui_goto(page_main, interval=0.5, on_unknown=recover))
+        self.assertEqual(task.click.call_args_list, [call(button)] * 3)
+        recover.assert_not_called()
+        task.click.reset_mock()
+        task.ocr.side_effect = None
+        task.ocr.return_value = []
+        self.assertFalse(task._handle_cpu_warning(object()))
+        task.click.assert_not_called()
 
     def test_login_waits_through_both_brief_main_screens(self):
         clicked = self.replay_login(
@@ -226,6 +257,7 @@ class TestMainRecovery(unittest.TestCase):
     def test_bond_over_main_retries_only_on_fresh_visible_frames(self):
         task = self.navigation_task()
         task._logged_in = True
+        task.find_one = Mock(return_value=None)
         panel = bond_frame()
         main = object()
         loading = panel.copy()

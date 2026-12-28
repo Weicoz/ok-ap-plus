@@ -119,6 +119,12 @@ def _windows_launch_arguments() -> str:
     dm = getattr(og, "device_manager", None)
     if device_uses_child_session(dm):
         return child_session_launch_arguments(config, include_dx11=False)
+    # OK-Manager can already be running us inside a child session. The framework
+    # disables nested sessions and normally applies -r only after login detection.
+    if getattr(dm, "in_child_session", False) is True:
+        args = getattr(og.ok, "args", None) or {}
+        if size := args.get("resize"):
+            return child_session_launch_arguments({"child_session": {"resolution": size}}, existing_session=True)
     return BASE_WINDOWS_LAUNCH_ARGUMENTS
 
 
@@ -205,6 +211,7 @@ config: AppConfig = {
         ["src.tasks.onetime.shiny_treasure_task", "ShinyTreasureTask"],
         ["src.tasks.onetime.commission_daily_task", "CommissionDailyTask"],
         ["src.tasks.onetime.claim_daily_task", "ClaimDailyTask"],
+        ["src.tasks.onetime.pami_post_task", "PamiPostTask"],
         ["src.tasks.onetime.super_queue_task", "SuperQueueTask"],
         ["src.tasks.onetime.home_inventory_task", "HomeProductionTask"],
         ["src.tasks.onetime.home_inventory_task", "HomeInventoryTask"],

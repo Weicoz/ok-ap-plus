@@ -8,10 +8,11 @@ from ok.feature.Box import Box
 from ok.feature.FeatureSet import FeatureSet
 
 from src.config import config
+from src.data.feature_list import FeatureList
 from src.data.home_buildings import HomeBuilding
 from src.data.home_recipes import HOME_RECIPES, RECIPES_BY_BUILDING
 from src.data.lang import get_lang_accessor
-from src.data.page import PageNotFoundError
+from src.data.page import PageNotFoundError, page_home_buildings
 from src.home.buildings import BuildingNavigator
 from src.home.production import (
     QUALITY_SWITCH,
@@ -764,15 +765,37 @@ class ProductionScreenTest(unittest.TestCase):
         nav = BuildingNavigator(self.task)
         home = cv2.imread("ok_templates/screenshot_20261127_220754.png")
         grid = cv2.imread("ok_templates/home_buildings_idle.png")
-        # The home button appears during the transition, before it accepts input.
-        frames = [home, home, None, np.zeros_like(home), home, grid, home]
-        self.task.next_frame = Mock(return_value=home)
-        self.task.ui_ensure = Mock(return_value=True)
-        self.task.loop = Mock(return_value=iter(frames))
-        self.task.active_time = Mock(side_effect=[0, 0.2, 1.1, 2.3, 3.5, 4.7, 5.9])
-        self.task.click_box = Mock()
+        assert home is not None and grid is not None
+        # 模拟首击被吞后光标留在入口上触发的悬停放大：原图标模板失配，页面路由仍应按固定热区重试。
+        hovered_home = home.copy()
+        patch_img = home[650:782, 20:172]
+        scaled = cv2.resize(patch_img, (round(152 * 1.1), round(132 * 1.1)), interpolation=cv2.INTER_LINEAR)
+        sx, sy = (scaled.shape[1] - 152) // 2, (scaled.shape[0] - 132) // 2
+        hovered_home[650:782, 20:172] = scaled[sy : sy + 132, sx : sx + 152]
+        self.assertIsNone(self.task.find_one(FeatureList.home_building_manage, frame=hovered_home))
+
+        frames = iter([home, home, home, hovered_home, None, np.zeros_like(home), grid, home])
+        now = 0.0
+
+        def next_frame():
+            nonlocal now
+            now += 0.6
+            return next(frames)
+
+        self.task.next_frame = next_frame
+        self.task.active_time = lambda: now
+        self.task.sleep = Mock()
+        self.task.executor.exit_event.is_set.return_value = False
+        self.task.click = Mock()
         nav.ensure_list()
-        self.assertEqual([c.args[0].name for c in self.task.click_box.call_args_list], ["home_building_manage"] * 2)
+        expected_box = self.task.box_of_screen(0.0417, 0.6481, 0.0625, 0.6852)
+        self.assertEqual(len(self.task.click.call_args_list), 2)
+        for click_call in self.task.click.call_args_list:
+            box = click_call.args[0]
+            self.assertEqual(
+                (box.x, box.y, box.width, box.height),
+                (expected_box.x, expected_box.y, expected_box.width, expected_box.height),
+            )
 
     def test_templates_find_building_cells(self):
         for kind, filename, cell in (
@@ -880,3 +903,65 @@ class ProductionScreenTest(unittest.TestCase):
         self.task.click.assert_called_once_with(*recipe_tab_pos(4, 2), after_sleep=0.45)
         self.task.click_box.assert_called_once()
         self.task.scroll_relative.assert_not_called()
+
+    def test_queue_and_detail_reject_non_detail_pages_and_obscured_building_list(self):
+        nav = BuildingNavigator(self.task)
+        for path in (
+            "tests/fixtures/jenga/high_sunlit_monkey.png",
+            "ok_templates/screenshot_20260925_123443.png",
+            "ok_templates/seed_shop_list.png",
+            "ok_templates/0.png",
+        ):
+            with self.subTest(path=path):
+                frame = cv2.imread(path)
+                assert frame is not None
+                self.assertFalse(nav.queue_visible(frame))
+                self.assertFalse(nav.detail_visible(frame))
+
+        main = cv2.imread("ok_templates/screenshot_20260918_224930.png")
+        detail = cv2.imread("ok_templates/home_recipes_cooking_shop_all_recipes_0.png")
+        assert main is not None and detail is not None
+        spoofed_main = main.copy()
+        spoofed_main[702:768, 450:506] = detail[702:768, 450:506]
+        self.assertFalse(nav.detail_visible(spoofed_main))
+        self.task.next_frame = Mock(return_value=spoofed_main)
+        self.task.ui_ensure = Mock(return_value=True)
+        grid = cv2.imread("ok_templates/home_buildings_idle.png")
+        assert grid is not None
+        self.task.loop = Mock(return_value=iter([grid]))
+        self.task.send_key = Mock()
+        nav.ensure_list()
+        self.task.send_key.assert_not_called()
+        self.task.ui_ensure.assert_called_once_with(page_home_buildings)
+
+        # Cell (0, 0) on the building list overlaps the detail sprite region; obscured grid must wait, not press Esc.
+        tanning_grid = cv2.imread("ok_templates/screenshot_20261213_010652.png")
+        assert tanning_grid is not None
+        obscured_grid = tanning_grid.copy()
+        obscured_grid[220:780, 820:860] = 0
+        self.assertTrue(nav.list_visible(obscured_grid))
+        self.assertFalse(nav.list_ready(obscured_grid))
+        self.assertFalse(nav.detail_visible(obscured_grid))
+        self.task.next_frame = Mock(return_value=obscured_grid)
+        self.task.loop = Mock(return_value=iter([obscured_grid, tanning_grid]))
+        self.task.ui_ensure = Mock(return_value=True)
+        self.task.send_key = Mock()
+        nav.ensure_list()
+        self.task.send_key.assert_not_called()
+        self.task.ui_ensure.assert_not_called()
+
+    def test_queue_visible_isolates_standard_and_forge_layouts(self):
+        nav = BuildingNavigator(self.task)
+        cooking = cv2.imread("ok_templates/home_recipes_cooking_shop_all_recipes_0.png")
+        assert cooking is not None
+        self.assertTrue(nav.queue_visible(cooking))
+        self.assertTrue(nav.queue_visible(cooking, HomeBuilding.COOKING_SHOP))
+        self.assertFalse(nav.queue_visible(cooking, HomeBuilding.FORGE))
+
+        crop = cv2.imread("tests/fixtures/home_forge/queue_two_finished.webp")
+        assert crop is not None
+        forge = np.zeros((1080, 1920, 3), np.uint8)
+        forge[620 : 620 + crop.shape[0], 64 : 64 + crop.shape[1]] = crop
+        self.assertTrue(nav.queue_visible(forge))
+        self.assertTrue(nav.queue_visible(forge, HomeBuilding.FORGE))
+        self.assertFalse(nav.queue_visible(forge, HomeBuilding.WORKSHOP))

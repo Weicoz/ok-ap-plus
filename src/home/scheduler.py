@@ -18,7 +18,7 @@ from src.data.home_orders import (
     TERMINAL_RECIPES,
     output_ids,
 )
-from src.data.home_recipes import ForgingRecipe
+from src.data.home_recipes import ForgingRecipe, HomeRecipe
 from src.data.home_tabs import item_tab_key
 from src.home import market
 from src.home import optimization as opt
@@ -40,7 +40,7 @@ from src.home.planner import (
     plan,
     plan_crafting,
     preview_request,
-    production_steps,
+    production_plan,
     ready_batches,
     ready_forging,
     select_orders,
@@ -471,10 +471,14 @@ class ProductionSession:
     rescanned: set = field(default_factory=set)
     collected: bool = False
     excluded: set = field(default_factory=set)
+    shortage_excluded: set = field(default_factory=set)
+    recipe_excluded: set = field(default_factory=set)
+    attempted_keys: set = field(default_factory=set)
     observations: dict[Location, BuildingObservation] = field(default_factory=dict)
     machine_eta: dict[Location, tuple[float, float]] = field(default_factory=dict)
     snapshot: dict = field(default_factory=dict)
     demand: list[Step] = field(default_factory=list)
+    demand_status: str = "optimal"
     current_plan: Plan | None = None
     failure: tuple | None = None
     wake_at: float | None = None
@@ -505,6 +509,7 @@ class ProductionSession:
         return State.SYNC_INVENTORY
 
     def sync_inventory(self):
+        self.attempted_keys.clear()
         self._read()
         batches = self.snapshot["batches"]
         checks = self.memory.early_checks
@@ -549,13 +554,15 @@ class ProductionSession:
         return State.PROBE_BUILDINGS
 
     def _production_steps(self):
-        return production_steps(
+        result = production_plan(
             self.snapshot,
             self.include_equipment,
             self.locked,
             options=self.options,
             limit=opt.TimeLimit(self.options.budget_ms, cancel=self._cancelled),
         )
+        self.demand_status = result.status
+        return [step for step in result.steps if isinstance(step.recipe, HomeRecipe)]
 
     def probe_buildings(self):
         self.demand = self._production_steps()
@@ -614,10 +621,11 @@ class ProductionSession:
                 self.rescanned.update(items)
                 return self._refresh(items)
             self.excluded.add((step.key, *location))
+            self.shortage_excluded.add((step.key, *location))
             return State.PLAN
         except RecipeNotFoundError:
-            self.failure = ("recipe", self.task.tr("未找到配方"))
             self.excluded.add((step.key, *location))
+            self.recipe_excluded.add((step.key, *location))
             return State.PLAN
 
         match status:
@@ -671,6 +679,7 @@ class ProductionSession:
             runs = min([planned, *(stock[k] // n for k, n in step.costs().items())])
             if not runs:
                 continue
+            self.attempted_keys.add(step.key)
             if transition := self._submit(step, runs):
                 self.current_plan = None
                 return transition
@@ -882,17 +891,27 @@ class ProductionSession:
         if any("recipe" in r and r["recipe"]["consumer"] not in CONSUMERS for r in self.snapshot["requests"]):
             self.failure = ("consumer", self.task.tr("未注册配方的消耗函数。"))
         elif self.failure is None:
-            if (
-                any(
-                    all(c.recipe.recipe_id in self.locked for c in EQUIPMENT_TARGETS_BY_ID[r["item"]].candidates)
-                    for r in self.snapshot["requests"]
-                    if r["item"] in EQUIPMENT_TARGETS_BY_ID
-                )
-                and not result.missing
+            active_keys = {step.key for step in self.demand} | self.attempted_keys
+            active_keys.update(
+                c.recipe.recipe_id
+                for r in self.snapshot["requests"]
+                if r["item"] in EQUIPMENT_TARGETS_BY_ID
+                for c in EQUIPMENT_TARGETS_BY_ID[r["item"]].candidates
+            )
+            if any(
+                all(c.recipe.recipe_id in self.locked for c in EQUIPMENT_TARGETS_BY_ID[r["item"]].candidates)
+                for r in self.snapshot["requests"]
+                if r["item"] in EQUIPMENT_TARGETS_BY_ID
             ):
                 self.failure = ("locked", self.task.tr("该套装或难度尚未解锁"))
-            elif result.missing or self.rescanned:
+            elif result.missing or any(key in active_keys for key, _, _ in self.shortage_excluded):
                 self.failure = ("materials", self.task.tr("原材料不足"))
+            elif any(key in active_keys for key, _, _ in self.recipe_excluded):
+                self.failure = ("recipe", self.task.tr("未找到配方"))
+            elif result.status in ("unknown", "infeasible") or (
+                not self.demand and self.demand_status in ("unknown", "infeasible")
+            ):
+                self.failure = ("planning", self.task.tr("生产规划超时或未完成"))
             else:
                 self.failure = ("building", self.task.tr("未找到建筑"))
         return State.BLOCKED

@@ -25,6 +25,7 @@ def install_startup_patches():
     from src.patches.task_config_lock_patch import install_task_config_lock_patch
     from src.patches.task_login_patch import install_task_login_patch
     from src.patches.transient_overlay_patch import install_transient_overlay_patch
+    from src.patches.trigger_suspension_patch import install_trigger_suspension_patch
 
     ensure_mo_compiled()
     install_cascade_dropdown_patch()
@@ -44,4 +45,5 @@ def install_startup_patches():
     # 须位于 start_login_page_patch 与 task_login_patch 之后，确保最外层先修正已运行窗口的 connected 状态。
     install_start_controller_connected_patch()
     install_launch_dx11_patch()
+    install_trigger_suspension_patch()
     _PATCH_INSTALLED = True

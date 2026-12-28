@@ -190,21 +190,37 @@ class TestSkipConfirmation(unittest.TestCase):
     def test_does_not_toggle_checked_box_or_reuse_previous_check(self):
         other = self.checked.copy()
         other[540:570, 870:905] = 255
-        task = self.make_task(self.checked, other)
+        task = self.make_task(self.checked, self.unchecked, other)
         task.handle_dialog()
 
-        task.click.assert_called_once()
-        self.assertEqual(task.click.call_args.args[0].name, FeatureList.confirm_button_2)
+        clicks = [call.args[0] for call in task.click.call_args_list]
+        self.assertEqual(
+            [box.name for box in clicks],
+            [
+                FeatureList.confirm_button_2,
+                FeatureList.dialog_remember_uncheck,
+                FeatureList.confirm_button_2,
+            ],
+        )
+        task.ocr.assert_not_called()
 
-    def test_resumes_open_story_popup_only_when_prompt_matches(self):
-        for prompt, expected in (("是否确认跳过本段剧情？", 1), ("是否确认退出游戏？", 0)):
-            with self.subTest(prompt=prompt):
-                task = self.make_task(self.unchecked)
-                task.ocr.side_effect = lambda *, match, **kw: [p for p in match if p.search(prompt)]
-                task.run()
-                self.assertEqual(task.click.call_count, expected)
-                if expected:
-                    self.assertEqual(task.click.call_args.args[0].name, FeatureList.dialog_remember_uncheck)
+    def test_confirm_popup_switch_handles_open_popup_without_ocr(self):
+        # 开关关闭时不主动接管独立打开的确认弹窗；开关开启后经 handle_confirm 先勾选再确认。
+        off_task = self.make_task(self.unchecked)
+        off_task.config = {"确认提示弹窗": False}
+        off_task.run()
+        off_task.click.assert_not_called()
+        off_task.ocr.assert_not_called()
+
+        on_task = self.make_task(self.unchecked, self.checked, self.story_unchecked)
+        on_task.config = {"确认提示弹窗": True}
+        on_task.run()
+        clicks = [call.args[0] for call in on_task.click.call_args_list]
+        self.assertEqual(
+            [box.name for box in clicks],
+            [FeatureList.dialog_remember_uncheck, FeatureList.confirm_button_2],
+        )
+        on_task.ocr.assert_not_called()
 
     def test_scaled_popup_with_longer_label(self):
         # 文案居中，较长的翻译会把复选框向左推。

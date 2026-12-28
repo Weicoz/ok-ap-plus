@@ -15,13 +15,13 @@ import win32gui
 from ok import TaskDisabledException
 from ok.task.exceptions import CaptureBusyException
 
-from src.core.game_window import capture_manual_frame, local_capture_hwnd
+from src.core.game_window import capture_manual_frame, capture_target_hwnd
 from src.data.feature_list import FeatureList
 from src.data.game_map import map_catalog
 from src.image.combat_hud import battle_visible, on_foot_attack_visible
 from src.image.route_navigation import MinimapLocator, Scenery, encode_scene, minimap_heading, scene_image
 from src.image.team_portraits import read_team_hud
-from src.interaction.child_session import child_session_window_id, is_child_session_window
+from src.interaction.child_session import is_child_session_window
 from src.interaction.game_interaction import GameInteraction
 from src.interaction.key import InputReleaseError
 from src.interaction.key_mapping import key_mapping
@@ -591,16 +591,19 @@ class RouteNavigationMixin(_RouteNavigationBase):
             raise TaskDisabledException()
         window = self.hwnd
         method = self.executor.method
-        child = is_child_session_window(window)
-        window_id = child_session_window_id if child else local_capture_hwnd
-        hwnd = window_id(window)
-        if not hwnd or (child and not window.is_foreground()):
+        hwnd = capture_target_hwnd(window, method, prepare=True)
+        if not hwnd:
             return None
         try:
             frame = method.get_frame(busy_wait=0.06)
         except CaptureBusyException:
             return None
-        if frame is None or self.executor.method is not method or self.hwnd is not window or window_id(window) != hwnd:
+        if (
+            frame is None
+            or self.executor.method is not method
+            or self.hwnd is not window
+            or capture_target_hwnd(window, method) != hwnd
+        ):
             return None
         self._inspect_frame(frame)
         return frame

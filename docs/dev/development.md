@@ -75,7 +75,7 @@ Python 模块文件统一用 `snake_case.py`，`tests/` 中的测试文件用 `t
 | `src/image/home_farm_hut.py` | 耕作小屋的空槽、种子图标与星标、背包横栏和存入弹窗的单帧识别 |
 | `src/image/home_recipes.py` | 生产卡片、已选产物、同图配方的原料、选料弹窗和缺料红字的单帧识别 |
 | `src/image/home_forge.py` | 锻造铺套装竖卡、左对齐难度胶囊、4 格原料与红字及数量控件防呆的单帧识别 |
-| `src/image/home_inventory.py`、`src/image/home_order_board.py` | 背包常规分类与装备 5 部位子页签、按部位全量装备两阶段粗筛与双掩码精验、重叠行去重，以及订单行与卡片的单帧识别 |
+| `src/image/home_inventory.py`、`src/image/home_order_board.py`、`src/image/home_order_page.py` | 背包常规分类与装备 5 部位子页签、按部位全量装备两阶段粗筛与双掩码精验、重叠行去重、订单行与卡片单帧识别，以及订单看板卡片行兜底识别 |
 | `src/image/home_hatch.py` | 孵化桩的蛋格位置、特殊标志、占用与选中状态、滚动条和星结卡用量区域 |
 | `src/image/raid_notice.py` | 识别左侧「危机讨伐」通知的倒计时，供孵化桩和种子小铺共用 |
 | `src/data/lang/` | `assets/lang/*.json` 的读取器 |
@@ -127,6 +127,11 @@ Python 模块文件统一用 `snake_case.py`，`tests/` 中的测试文件用 `t
 下载资源或因更新重启游戏的正文同时匹配才点击。游戏已经打开时，也会检查设备校验的首帧是否有此弹窗。
 确认后持续等待登录页出现，下载和校验不占用任务导航时间，用户可以随时取消启动。
 同一弹窗仍在时，至少间隔 5 秒才重试确认。
+任务导航与 MCP 预检（`src/plus/ui_overlays.py`）也处理资源更新确认弹窗：只有
+`confirm_button` 模板、正文 `resource_update` 多语言模式和确认按钮位于正文下方同时成立时
+才点击`确定`，同一弹窗 5 秒节流、最多 3 次；缺少匹配文本、OCR 异常或达到上限时保持
+Fail-Closed，并记录 `resource_update_confirm` 与
+`resource_update_confirm_template` 诊断。
 
 本机启动检查、后台识别、路线录制和手动截图都允许窗口被遮挡。游戏最小化时，
 取帧前用 `SW_SHOWNOACTIVATE` 还原，确认窗口身份并刷新客户区尺寸，不抢占前台焦点。
@@ -186,6 +191,11 @@ Python 模块文件统一用 `snake_case.py`，`tests/` 中的测试文件用 `t
 识别依据是底部徽标两侧分段装饰线的轮廓。切换页面时，每次识别到加载画面都会清零未知页面计时，并等待下一帧。
 加载结束后，连续未识别页面的时间超过 `page_not_found_tolerance` 才会触发
 `PageNotFoundError`。加载耗时仍计入导航总时限 `time_out`。
+`page_home_order` 同时接受 `home_order_sell`、`home_order_title` 模板与
+`home_order_board_visible` 的卡片行结构兜底（同一首排或下排至少两列徽章可见）。
+从家园中枢进入时优先匹配 `home_order_entry` 图标模板并点击其当前位置；
+模板缺失时才回退到原来的归一化坐标。该图标模板取自既有 1080p 整图，
+若实机改版调整了入口图标或牌面几何，须先用内置模板页在订单看板实机新帧截图核对并重新标注。
 
 ## 地图定位与传送
 

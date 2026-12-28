@@ -1747,6 +1747,32 @@
       ],
       "area": 22504,
       "iscrowd": 0
+    },
+    {
+      "id": 259,
+      "image_id": 63,
+      "category_id": 233,
+      "bbox": [
+        1508,
+        906,
+        74,
+        74
+      ],
+      "area": 5476,
+      "iscrowd": 0
+    },
+    {
+      "id": 260,
+      "image_id": 73,
+      "category_id": 234,
+      "bbox": [
+        40,
+        18,
+        200,
+        58
+      ],
+      "area": 11600,
+      "iscrowd": 0
     }
   ],
   "categories": [
@@ -2192,6 +2218,16 @@
     {
       "id": 232,
       "name": "element_particle_cap_warning",
+      "supercategory": ""
+    },
+    {
+      "id": 233,
+      "name": "home_order_entry",
+      "supercategory": ""
+    },
+    {
+      "id": 234,
+      "name": "home_order_title",
       "supercategory": ""
     }
   ]

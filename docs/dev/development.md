@@ -13,8 +13,9 @@ Python 模块文件统一用 `snake_case.py`，`tests/` 中的测试文件用 `t
 
 | 目录 | 职责 |
 |------|------|
-| `main.py` / `main_debug.py` | 正式和调试入口。框架通过 `src/globals.py` 的 `my_app` 钩子安装其余启动补丁，CLI 共用此入口 |
-| `src/config.py` | 在框架初始化前安装语言、窗口捕获和时间戳补丁，配置窗口、OCR、模板匹配、任务与 Tab |
+| `main.py` / `main_debug.py` | 正式和调试入口 |
+| `src/config.py` | 调用早期启动补丁入口，配置窗口、OCR、模板匹配、任务与 Tab |
+| `src/patches/startup_patches.py` | 桌面和 CLI 共用的补丁安装入口。加载配置时安装语言、窗口捕获和时间戳补丁，框架通过 `src/globals.py` 的 `my_app` 钩子安装其余补丁 |
 | `cloud/browser.py` | 云游戏专用浏览器会话，默认使用 Edge，支持指定 Chromium 内核浏览器。复用框架 WebRTC 取帧，在浏览器事件循环内启动和关闭项目的 Playwright 驱动 |
 | `src/core/base_game_task.py` | **任务基类**：暂停感知计时、临时睡眠检查、配置迁移、异常处理、配置分组 |
 | `src/core/base_mixin/runtime_mixin.py` | 通用能力库，负责分辨率映射、单帧识别、识别器绑定和键鼠输入 |
@@ -76,7 +77,7 @@ Python 模块文件统一用 `snake_case.py`，`tests/` 中的测试文件用 `t
 | `src/image/home_recipes.py` | 生产卡片、已选产物、同图配方的原料、选料弹窗和缺料红字的单帧识别 |
 | `src/image/home_forge.py` | 锻造铺套装竖卡、左对齐难度胶囊、4 格原料与红字及数量控件防呆的单帧识别 |
 | `src/image/home_inventory.py`、`src/image/home_order_board.py` | 背包常规分类与装备 5 部位子页签、按部位全量装备两阶段粗筛与双掩码精验、重叠行去重，以及订单行与卡片的单帧识别 |
-| `src/image/home_hatch.py` | 孵化桩的蛋格位置、特殊标志、占用与选中状态、滚动条和星结卡用量区域 |
+| `src/image/home_hatch.py` | 孵化桩的蛋格位置、特殊标志、右页资质标签、队列占用状态和滚动条 |
 | `src/image/raid_notice.py` | 识别左侧「危机讨伐」通知的倒计时，供孵化桩和种子小铺共用 |
 | `src/data/lang/` | `assets/lang/*.json` 的读取器 |
 | `ok_templates/` | 内置模板页截取的完整游戏画面和源标注 `coco_annotations.json` |
@@ -132,6 +133,11 @@ Python 模块文件统一用 `snake_case.py`，`tests/` 中的测试文件用 `t
 取帧前用 `SW_SHOWNOACTIVATE` 还原，确认窗口身份并刷新客户区尺寸，不抢占前台焦点。
 子会话在远端还原并检查焦点。云游戏直接读取 WebRTC 视频流，浏览器可以保持最小化。
 
+本机窗口监控发现游戏最小化时，保留同一窗口上次的位置和客户区尺寸，不还原窗口，也不因此暂停任务。
+取帧、键鼠输入等操作按各自需要还原窗口。还原后若窗口仍越界，保留框架的暂停保护。
+升级框架时复核 `HwndWindow.do_update_window_size`
+内的 `get_window_bounds` 调用和 `pos_valid` 判断。
+
 本机键鼠输入由 `src/interaction/game_interaction.py` 和
 `src/interaction/mouse.py` 检查前台窗口。
 普通输入需要时恢复并激活游戏，已在前台时无需等待切换。真实点击还会核对光标位置和该位置所属窗口。
@@ -140,15 +146,21 @@ Python 模块文件统一用 `snake_case.py`，`tests/` 中的测试文件用 `t
 只核对焦点，失焦返回 `False`。
 截图或子会话保活还原窗口后，WGC 在下一次取帧前持锁重建该窗口的会话。
 本机输入还原窗口时立即重建会话。仅关闭旧会话会导致执行器的
-`connected()` 检查失败，无法继续取帧。框架仍可能因最小化暂停任务。
+`connected()` 检查失败，无法继续取帧。
 手动还原窗口后，若 Python WGC 在同一会话中报告捕获尺寸变化，
 丢弃这一帧并核对窗口身份。在原目标上重建一次会话，重新取得画面和对应的时间戳。
 此过程不改变窗口焦点或最小化状态。
 
-本机仅提供 `WGC` 和 `BitBlt_RenderFull`，默认优先 WGC。`src/config.py` 在框架筛选后端前安装
+本机仅提供 `WGC` 和 `BitBlt_RenderFull`，默认优先 WGC。
+`install_early_startup_patches()` 在框架筛选后端前安装
 `src/patches/window_capture_patch.py`，升级 ok-script 时需复核两个入口。
 
 - Windows 构建号 19041 至 20347 可使用带系统边框的 WGC。启动和连接都会检查捕获接口，连接时仍由框架验证首帧。更新的系统沿用框架的无边框支持判断。
+- 本机和子会话关闭 Python WGC 时，先在会话锁内标记关闭、唤醒取帧等待者并取走资源，
+  再在锁外关闭帧池和捕获会话、释放 D3D 资源。原生释放可能等待已派发的帧回调退出，
+  回调需要同一把锁。若持锁释放，关游戏和定时回访都会停在这里。
+  升级 ok-script 时复核 `PythonWGCSession.close` 和 `_on_closed`。
+  后者在 3.0.36 只标记关闭并取消取帧。
 - `BitBlt_RenderFull` 让 `PrintWindow` 直接绘制到内存位图，
   按框架提供的窗口坐标裁出客户区。调用失败时丢弃本帧，避免误读遮挡窗口。
   若日志显示拒绝访问（错误 5），请检查脚本与游戏的权限等级。
@@ -453,7 +465,7 @@ uv run --locked python -m unittest discover -s tests -p "test_home*.py"
   （如织造图谱），保留订单等级与需求、背包物品 ID、分类、星级、品质和图标。
   背包物品复用同版本配方、锻造和矿场预览图标，其余物品图标补充到 `items/`。
   更新数据时运行家园订单回归，检查所有中高级需求的产物和图标。
-- 一次性任务和家园终端的「更新背包库存」共用 `HomeInventoryTask`，一键收集后扫描背包，核对入包量并应用补货规则。「自动开始制作」默认开启，家园终端启动的这一次更新临时关闭。
+- 一次性任务和家园终端的「更新背包库存」共用 `HomeInventoryTask`，一键收集后扫描背包，核对入包量并应用补货规则。两个入口都只登记补货请求。
 - `HomeInventory(task).scan()` 从菜单打开背包，返回以常规物品 ID 为键的 `Counter`，不会访问「装备」分类。
   未持有的物品查得 0。默认扫描配方、订单、家园出售涉及的可入包物品，以及材料和食材分类（含种子）。
   传入 ID 集合时只访问相关分类，只对命中格子的数量做批量识别。
@@ -465,10 +477,13 @@ uv run --locked python -m unittest discover -s tests -p "test_home*.py"
   再用 `94×94` 双掩码精确核验并确保每格唯一归属，
   按相邻页网格局部块最大差跳过滚动重叠行，完整翻页后未出现的同部位装备记为 0。
 - 看板每行最多四张。按等级、需求数量和图标读取中高级订单，包括材料齐备的卡片。普通订单独立处理，仅在开启相应选项时提交。
-- [家园每日](home_refactor.md#家园每日)启动先收菜。买种子、调整耕作小屋、家园订单、制作与出售各自读取同一份配置快照。
+- [家园每日](home_refactor.md#家园每日)启动先收菜。买种子、调整耕作小屋、家园订单和制作依次执行，出售选项决定新请求的出售策略。
   每次按当前看板选出能完成的整单，以新的 `VirtualRecipe` 替换同账号的旧看板请求。原料齐备后回看板复核，每确认一单就登记对应行。
-- 「一键日常」用[单轮队列](super_queue.md#一键日常的单轮队列)按账号执行清单。等待制作时继续孵化、委托等后续任务。
-  家园每日独立运行时最后统一制作，已有超级队列调用时由随队制作接手。
+- 「一键日常」用[单轮队列](super_queue.md#一键日常的单轮队列)按账号执行清单。默认在最后执行「等待制作出售」。
+  家园每日分别保存制作清单和出售清单，完成下单后返回。
+  单独运行「等待制作出售」与家园终端的「制作」共用 `HomeProductionTask`。
+  等待回访时关闭游戏的开关和分钟数由 `HomeProductionTask` 保存，
+  旧值通过 `migrate_home_daily` 迁移。
 - `HomeTerminal(account)` 保存请求、实际库存、批次和已完工的出售待办。
   调度器将可靠读数一次交给 `apply_scan`，未扫描的物品保留原值。
   微粒按具体种类计数，开工时核对实际选料。
@@ -1839,6 +1854,10 @@ star_link_icon 存在? ──否──> 返回（不在星结界面，不干预�
 
 框架的普通任务列表（`TasksPage`）用 `getattr(task, 'visible', True)` 过滤。
 计划任务页（`ScheduleTaskTab`）独立按 `support_schedule_task` 筛选，当前支持「一键日常」和「超级队列」。
+`src/patches/schedule_policy_patch.py` 将新建和编辑计划共用的 Windows 任务 XML 中的
+`MultipleInstancesPolicy` 设为 `StopExisting`。升级框架时复核 COM 和 schtasks 两个注册入口是否仍共用
+`WindowsScheduleManager._generate_task_xml`。
+
 纯调试任务保留默认的 `support_schedule_task=False`，在 `__init__` 里写：
 
 ```python
@@ -1847,7 +1866,7 @@ self.visible = self.debug
 ```
 
 普通业务任务沿用默认的 `visible=True`。
-超级队列和手动制作有独立管理页，宿主设置 `visible=False`。
+超级队列宿主设置 `visible=False`。「等待制作出售」在一次性任务中可见，与超级队列互斥。
 当前按上述约定归类的调试任务是
 `TestScreenshotTask`、`TestInteractionTask`、`TestTreasureBandTask`、`TestUINavigateTask`、`TestTeleportTask`。
 

@@ -11,7 +11,7 @@
 | [home_item_grid.py](../../src/gui/home_item_grid.py) | 基于 `QListView` + `QAbstractListModel` 的虚拟化网格与可搜索长下拉控件，内置按文件路径去重的异步 HiDPI 图标缓存（`IconStore`）、主题/字体绘制缓存与单字级拼音检索。`ItemGrid` 按常规物品 ID 显示可用库存和可制作标记；`EquipmentGrid` 展示 132 件可锻造装备与上次盘点数；`SearchableChoiceBox` / `ChoiceListModel` 供规则弹窗和超级队列下单选择器复用 |
 | [home_terminal_tab.py](../../src/gui/home_terminal_tab.py) | 切换账号，读取和预览计划，按 ID 添加或取消请求，编辑补货规则，启动或停止任务 |
 | [home_inventory_task.py](../../src/tasks/onetime/home_inventory_task.py) | 管理补货配置，更新背包，驱动手动制作及单个任务的等待循环 |
-| [home_daily_task.py](../../src/tasks/onetime/home_daily_task.py) | 收菜、买种子、调整小屋、看板选单、制作与出售的顺序编排 |
+| [home_daily_task.py](../../src/tasks/onetime/home_daily_task.py) | 收菜、买种子、调整小屋、看板选单、按制作清单下单 |
 | [home_tabs.py](../../src/data/home_tabs.py) | 背包页签与实际物品 ID 的映射，看板的物品和数量 |
 | [terminal.py](../../src/home/terminal.py) | `HomeTerminal` 管理请求、库存和批次，按修订号提交实际开工、消耗和入包结果。`allocate_batches` 按创建顺序分配确定产量 |
 | [planner.py](../../src/home/planner.py) | 展开配方、选择订单、计算预览和可制作上限，向 [optimization/](../../src/home/optimization/) 提交库存和机器约束 |
@@ -52,6 +52,8 @@ all_increased = sales.market().increased
 包括不同品质和背包里没有的成品。标签 999 不参与涨价。
 `user_data/home/market.json` 按区服和账号保存当天的事件 ID。
 行情和定时出售记录按北京时间 00:00 切日。两服使用同一时刻，独立于日常重置。
+`timed_sales` 按区服和账号记录当天已触发的定时出售或已成交的完工出售。
+`SaleWindow.next_at` 发现该记录时跳过当天的定时唤醒。未成交的完工检查不占用定时机会，后续完工出售不受此记录限制。
 可对照[国服行情同步记录](https://promilia.wiki/)和[日服市场行情观测](https://azurpromilia.wikiru.jp/?農園/市場相場)。
 
 | 客户端 | 行情更新 | 默认开始尝试出售 | 日常重置 |
@@ -169,14 +171,17 @@ all_increased = sales.market().increased
 回访交单仍要求库存条带有斜杠，且商品和数量与计划完全一致。
 制作清单逐项读取最新账本，用 `max_craftable` 扣除预留份数，
 按 `home.daily/{item}` 去重。
-`HomeDailyTask.prepare` 完成下单，返回带终端、已扫描物品和本轮出售窗口的 [ProductionJob](../../src/tasks/home_production.py)。
-独立运行最后统一调用 `run_production`。一键日常使用[单轮队列](super_queue.md#一键日常的单轮队列)启动制作，
-收到等待时间便执行后续任务。已有超级队列调用时，直接把请求和出售窗口交给外层队列。
+`HomeDailyTask.prepare` 和 `HomeInventoryTask.prepare` 在登记请求后返回。
+制作清单记录配方和预留份数，出售清单按星级记录独立的背包物品 ID。
+「等待制作出售」按当前账号读取终端、家园每日的出售设置和自身的关闭游戏设置，
+生成 [ProductionJob](../../src/tasks/home_production.py)。
+独立运行和终端按钮共用 `run_production`。一键日常默认在[单轮队列](super_queue.md#一键日常的单轮队列)最后执行此项。
+作为单账号超级队列成员时，由外层队列接手请求和出售窗口。
 
 终端在实收结清请求时创建出售待办。若额外产出使请求提前达标，本轮仍按该请求最后一批已核实的预览时间回访。
 到期收取并盘点所有对应品质后再处理该待办，其他商品和定时出售照常执行。此回访时间只在本轮有效。
 普通完工检查先用当日行情缓存排除未涨价的浮动价物品，只为剩余候选补扫库存。
-`process_sales` 合并完工和到点的物品，过滤在办用料和空库存。缓存能排除全部候选时不打开出售页。
+`process_sales` 合并完工和到点的物品，按本次出售清单筛选具体星级和出售顺序，过滤在办用料和空库存。缓存能排除全部候选时不打开出售页。
 筛选优先信任当期行情，未命中缓存才主动读手记。首次进入时若出现昨日出货结算，
 核对收入图例、按钮位置和文字后关闭，再识别手记或出售页。
 出售按出货箱上限分批调用 `sell_max`。
@@ -265,14 +270,18 @@ assert result.slot_ids == plan.slots
 「一键日常」单独调度 `HomeIncubateTask`，默认逐桩领取，
 开启「自动孵蛋」才补蛋。闪亮奇珍另由 `ShinyTreasureTask` 执行。
 
-孵化桩按五列展示奇波蛋。`src/image/home_hatch.py` 通过巢右下角的麦秆定位，滚动后只读完整格子。
+`HatchCollector` 在每个孵化桩用一个截图循环领取。每帧优先关闭领取结果弹窗，
+回到稳定队列后重新查找整列篮子。即使错过弹窗，也能继续领取其他格。
+队列稳定且连续 1.5 秒看不到篮子才结束。只有看到结果并回到队列的次数才用于补蛋前的空位校验。
+
+孵化桩按五列展示奇波蛋。`src/image/home_hatch.py` 合并五列巢右下角的麦秆信号定位每一行，滚动后只读完整格子。
 本桩的蛋会移到列表前部并出现状态条或完成标记。其他桩的蛋仍在原位置，列表上可能没有标记。
 收完所有已完成奇波、打开孵化桩或刚开工后，左侧队列和蛋架都会播放滑入与渐显动画，且领完后至少空出本次领取数对应的槽位；
 `HatchCollector` 与 `HatchIncubator` 均等待队列折角到达稳态纵坐标，补蛋读取空位时还等待左侧槽位、蛋格位置和书页画面连续停稳，并忽略重排期间短暂出现的空白书页，遇到危机讨伐通知遮挡时在上限内顺延等待。
-任务会跳过本轮已放入的蛋，遇到无法从列表判断的蛋时查看右页。只有选中光圈、特殊标志设置、星结卡用量、
-「开始孵化」和空位数都符合预期，才允许点击开始。
-若弹窗关闭后仍是原来的蛋、原空位数和开工预览，间隔至少 1.5 秒再试。
-右页显示「取消孵化」时不会提交。
+有空位且右页显示「开始孵化」时，优先孵化当前蛋。关闭特殊蛋选项时，跳过右页带资质标签的蛋。
+需要换蛋时才按列表顺序查找候选格，跳过本桩已占用的格子和设置排除的特殊蛋。
+每次点击开始前都重新读取按钮，「取消孵化」和「完成孵化」都不会触发开工。
+若弹窗关闭后仍是原空位数、目标格依旧空闲且右页预览未变，间隔至少 1.5 秒再试。
 
 读取孵化队列时，每张有效截图先交给 `handle_confirm` 处理勾选和确认，再检查孵化桩。
 弹窗持续可见时按新帧重试，直到弹窗关闭或本轮超时。空帧、加载和危机讨伐通知只跳过当前帧。

@@ -20,11 +20,11 @@ from src.home.scheduler import (
 )
 from src.home.seed_shop import SeedShop
 from src.icons import Icons
-from src.tasks.daily.daily_feature import DailyFeature
-from src.tasks.onetime.home_dining_task import HomeDiningTask
 from src.tasks.account_session import task_terminal
+from src.tasks.daily.daily_feature import DailyFeature
 from src.tasks.daily.home_config import HOME_DEFAULTS, HomeSettings
 from src.tasks.home_production import ProductionJob, run_production
+from src.tasks.onetime.home_dining_task import HomeDiningTask
 from src.tasks.onetime.home_inventory_task import update_inventory
 
 
@@ -59,15 +59,22 @@ class HomeDailyTask(BaseGameTask):
         self.info_set(self.tr("已提交订单"), 0)
         board = OrderBoard(self)
         if settings.ordinary:
-            board.scan(ordinary=True, on_submit=lambda n: self.info_set(self.tr("已提交订单"), n))
+            board.scan(
+                ordinary=True,
+                refresh_ordinary=settings.refresh_ordinary,
+                on_submit=lambda n: self.info_set(self.tr("已提交订单"), n),
+            )
         # 普通单先交，再盘点一次，确保虚拟配方与后面的 MAX 没有重复占用原料。
         snapshot = update_inventory(self, terminal, issued, scanned, collected_at=collected_at)
         # 旧订单不参与本轮原料分配。看板读取和选单都成功后才替换，空看板也会撤销旧请求。
         owner = "home.orders"
         other = [r for r in snapshot["requests"] if r.get("owner") != owner]
-        orders = board.scan().orders
+        scan = board.scan()
+        if len(other) != len(snapshot["requests"]) and scan.skipped:
+            self.log_info(f"家园每日: 有 {scan.skipped} 张订单未识别，保留旧订单并继续后续步骤")
+            return
         try:
-            recipe = select_orders({**snapshot, "requests": other}, orders, settings.kiln)
+            recipe = select_orders({**snapshot, "requests": other}, scan.orders, settings.kiln)
         except OrderSelectionTimeout as exc:
             self.log_info(f"家园每日: 看板选单超时，保留旧订单并继续后续步骤: {exc}")
             return

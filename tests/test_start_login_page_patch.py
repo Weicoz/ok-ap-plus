@@ -12,6 +12,7 @@ from unittest.mock import Mock, patch
 
 import cv2
 import numpy as np
+import win32con
 from ok import og
 from ok.core import start_controller
 from ok.device.capture import BitBltCaptureMethod, WindowsGraphicsCaptureMethod
@@ -112,6 +113,7 @@ class TestStartLoginPagePatch(unittest.TestCase):
         self.stack.enter_context(patch.object(start_controller, "Handler"))
         self.stack.enter_context(patch.object(start_controller, "is_admin", return_value=True))
         self.stack.enter_context(patch.object(start_controller, "communicate", communicate))
+        self.stack.enter_context(patch("src.core.game_process.game_running", return_value=False))
         self.stack.enter_context(patch.object(os, "startfile"))
 
         exit_event = threading.Event()
@@ -125,7 +127,7 @@ class TestStartLoginPagePatch(unittest.TestCase):
             self.stack.enter_context(patch.object(controller, "check_device_error", return_value=None))
         return controller, device_manager, communicate, exit_event
 
-    def test_startup_reads_both_backends_without_activating_or_restoring_game(self):
+    def test_startup_reads_both_backends_without_activating_visible_game(self):
         login = _load_login_source_frame()
         for backend in (BitBltCaptureMethod, WindowsGraphicsCaptureMethod):
             with self.subTest(backend=backend):
@@ -146,14 +148,37 @@ class TestStartLoginPagePatch(unittest.TestCase):
                 self.assertIs(features.find_feature.call_args.args[0], login)
                 method.hwnd_window.bring_to_front.assert_not_called()
 
+    def test_startup_restores_minimized_window_before_checking_position(self):
+        method = Mock(spec=BitBltCaptureMethod)
+        window = method.hwnd_window = Mock(hwnd=73, top_hwnd=73, pos_valid=False)
+        method.connected.return_value = True
+        method.get_frame.return_value = np.zeros((1080, 1920, 3), np.uint8)
+        controller, _, _, _ = self._build_controller_env(
+            connected=True, capture_method=method, feature_set=Mock(), mock_ready=False
+        )
+        with (
+            patch("win32gui.IsWindow", return_value=True),
+            patch("win32gui.IsIconic", return_value=True) as iconic,
+            patch("win32gui.ShowWindow", side_effect=lambda *_: setattr(iconic, "return_value", False)) as show,
+            patch("ok.util.window.resize_window") as resize,
+        ):
+            window.do_update_window_size.side_effect = lambda: setattr(window, "pos_valid", True)
+            self.assertFalse(controller.check_device_error())
+        show.assert_called_once_with(73, win32con.SW_SHOWNOACTIVATE)
+        resize.assert_not_called()
+        method.get_frame.assert_called_once()
+
     def test_invalid_window_is_not_recentered_for_the_first_frame(self):
         method = Mock(spec=BitBltCaptureMethod)
-        method.hwnd_window = Mock(hwnd=73, pos_valid=False)
+        method.hwnd_window = Mock(hwnd=73, top_hwnd=73, pos_valid=False)
         method.connected.return_value = True
         controller, _, _, _ = self._build_controller_env(
             connected=True, capture_method=method, feature_set=Mock(), mock_ready=False
         )
-        with patch("ok.util.window.resize_window") as resize:
+        with (
+            patch("ok.util.window.resize_window") as resize,
+            patch("src.core.game_window.local_capture_hwnd", return_value=73),
+        ):
             self.assertTrue(controller.check_device_error())
         resize.assert_not_called()
         method.get_frame.assert_not_called()
@@ -265,6 +290,20 @@ class TestStartLoginPagePatch(unittest.TestCase):
         self.assertEqual(result, [True])
         executor.enqueue_onetime_task.assert_called_once_with(task)
         executor.start.assert_called_once_with()
+
+    def test_process_without_capture_is_attached_without_launch_or_forced_login(self):
+        method = Mock()
+        method.hwnd_window = None
+        controller, _, _, _ = self._build_controller_env(connected=False, capture_method=method, feature_set=Mock())
+        with (
+            patch("src.core.game_process.game_running", return_value=True),
+            patch.object(controller, "_wait_until_login_page") as login,
+            patch.object(os, "startfile") as launch,
+        ):
+            self.assertTrue(controller.start_device(initial_refresh_done=True))
+            launch.assert_not_called()
+            login.assert_not_called()
+            self.assertFalse(controller._last_start_launched)
 
     def test_already_connected_game_does_not_wait_for_page_login(self):
         splash_frame = np.zeros((1080, 1920, 3), dtype=np.uint8)
@@ -384,6 +423,43 @@ class TestStartLoginPagePatch(unittest.TestCase):
 
         self.ocr_lib.return_value.ocr.side_effect = cancel_during_ocr
         self.assertFalse(controller.start_device())
+        dm.interaction.click.assert_not_called()
+
+    def test_login_match_from_replaced_capture_requires_a_fresh_frame(self):
+        original, replacement = Mock(), Mock()
+        stale, fresh = object(), object()
+        replacement.connected.return_value = True
+        replacement.get_frame.return_value = fresh
+        controller, dm, _, _ = self._build_controller_env(connected=False, capture_method=original, feature_set=Mock())
+        checked = []
+
+        def match(frame, feature_set, page):
+            checked.append(frame)
+            if frame is stale:
+                dm.capture_method = replacement
+            return True
+
+        with (
+            patch.object(start_login_page_patch, "_find_resource_update_confirm", return_value=None),
+            patch.object(start_login_page_patch, "_is_page_login_visible", side_effect=match),
+        ):
+            self.assertTrue(start_login_page_patch._wait_until_login_page(controller, (original, stale)))
+        self.assertEqual(checked, [stale, fresh])
+        dm.interaction.click.assert_not_called()
+
+    def test_cancel_during_login_match_rejects_ready_frame(self):
+        method = Mock()
+        controller, dm, _, _ = self._build_controller_env(connected=False, capture_method=method, feature_set=Mock())
+
+        def match(frame, feature_set, page):
+            controller.cancel_start()
+            return True
+
+        with (
+            patch.object(start_login_page_patch, "_find_resource_update_confirm", return_value=None),
+            patch.object(start_login_page_patch, "_is_page_login_visible", side_effect=match),
+        ):
+            self.assertFalse(start_login_page_patch._wait_until_login_page(controller, (method, object())))
         dm.interaction.click.assert_not_called()
 
     def test_failed_update_click_retries_only_after_delay_and_fresh_recognition(self):
@@ -541,6 +617,53 @@ class TestStartLoginPagePatch(unittest.TestCase):
         ):
             self.assertFalse(controller.start_device())
             wait_login.assert_not_called()
+
+    def test_login_side_bars_require_both_dark_edges_and_visible_content(self):
+        check = start_login_page_patch._has_login_side_bars
+        self.assertFalse(check(None))
+        frame = np.zeros((1080, 1920, 3), np.uint8)
+        self.assertFalse(check(frame))
+        frame[:, 420:1500] = 160
+        self.assertTrue(check(frame))
+        frame[:, :420] = 160
+        self.assertFalse(check(frame))
+        self.assertFalse(check(frame[:, ::-1]))
+
+    def test_persistent_side_bars_warn_once_and_keep_waiting_for_login(self):
+        bars = np.zeros((720, 1280, 4), np.uint8)
+        bars[:, :, 3] = 255
+        bars[:, 280:1000, :3] = 120
+        blank = np.zeros_like(bars)
+        normal = np.full_like(bars, 120)
+        login = normal.copy()
+        method = Mock()
+        method.connected.return_value = True
+        controller, dm, _, _ = self._build_controller_env(connected=False, capture_method=method, feature_set=Mock())
+        clock = Mock()
+        frames = iter(
+            [(0, bars), (20, blank), (40, bars), (45, normal), (60, bars), (91, bars), (130, bars), (131, login)]
+        )
+
+        def capture(busy_wait):
+            now, frame = next(frames)
+            clock.monotonic.return_value = now
+            return frame
+
+        method.get_frame.side_effect = capture
+        with (
+            patch.object(start_login_page_patch, "time", clock),
+            patch.object(start_login_page_patch, "_find_resource_update_confirm", return_value=None),
+            patch.object(
+                start_login_page_patch, "_is_page_login_visible", side_effect=lambda f, *_a, **_kw: f is login
+            ),
+            patch.object(start_login_page_patch.logger, "warning") as warn,
+        ):
+            warning_times = []
+            warn.side_effect = lambda *_: warning_times.append(clock.monotonic())
+            self.assertTrue(start_login_page_patch._wait_until_login_page(controller))
+        self.assertEqual(warning_times, [91])
+        self.assertEqual(method.get_frame.call_count, 8)
+        dm.interaction.click.assert_not_called()
 
     def test_is_page_login_visible_respects_page_kwargs_and_relative_box(self):
         frame = np.zeros((1080, 1920, 3), dtype=np.uint8)

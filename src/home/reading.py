@@ -28,6 +28,17 @@ def ratio(text):
     return None
 
 
+def zero_owned_totals(text: str) -> tuple[int, ...]:
+    """库存条的斜杠可能漏读或被读成 1、I、l、|。0160 必须保留 60 和 160 两种解释。"""
+    text = clean(text)
+    totals = []
+    if match := re.fullmatch(r"0[1Il|]([1-9][0-9]{0,3})", text):
+        totals.append(int(match[1]))
+    if match := re.fullmatch(r"0([1-9][0-9]{0,3})", text):
+        totals.append(int(match[1]))
+    return tuple(totals)
+
+
 def recognize(task, strips):
     """The locations are known, so skip the text detector and batch the recognizer."""
     if not strips:

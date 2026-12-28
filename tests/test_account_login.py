@@ -17,13 +17,13 @@ class TestAccountLogin(unittest.TestCase):
         def detect(feature, *, frame, **kwargs):
             if frame == "logout" and feature == FeatureList.login_out:
                 return "logout"
-            if frame == "confirm" and feature == FeatureList.confirm_button_2:
-                return "confirm"
             if frame in ("switch", "selected", "ambiguous"):
                 return "login" if feature == FeatureList.login_in else "switch"
             return None
 
         task.find_one.side_effect = detect
+        task.confirm_dialog_action.side_effect = lambda frame: "confirm" if frame == "confirm" else None
+        task.handle_confirm.side_effect = lambda frame: frame == "confirm"
         task.box_of_screen.side_effect = lambda x, *_: x
 
         def read(match, box, frame):
@@ -40,8 +40,9 @@ class TestAccountLogin(unittest.TestCase):
         self.assertTrue(login_account(task, "13800001111"))
         self.assertEqual(
             task.click_at_box.call_args_list,
-            [call(name) for name in ("logout", "confirm", "switch", "row", "login") for _ in range(2)],
+            [call(name) for name in ("logout", "switch", "row", "login") for _ in range(2)],
         )
+        self.assertEqual(task.handle_confirm.call_args_list, [call("confirm"), call("confirm")])
         patterns = [c.kwargs["match"] for c in task.ocr.call_args_list]
         self.assertTrue(all(p is patterns[0] for p in patterns))
         self.assertRegex("138＊＊＊＊1111", patterns[0])

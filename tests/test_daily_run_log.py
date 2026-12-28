@@ -806,9 +806,9 @@ class TestDailyRunnerLedger(unittest.TestCase):
     def test_home_daily_prepare_production_job_settles_with_submission_timing(self):
         import time as time_module
 
+        from src.account.store import account_key
         from src.tasks.home_production import ProductionJob
         from src.tasks.onetime.home_daily_task import HomeDailyTask
-        from src.account.store import account_key
 
         home = HomeDailyTask(Mock(pause_start=None), Mock(tr=str))
         home.config = dict(home.default_config)

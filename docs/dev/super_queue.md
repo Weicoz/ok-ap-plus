@@ -27,6 +27,80 @@ Windows 计划任务（桌面入口生成 `-t cloud.window_route.SuperQueueTask`
 同一时刻只让一个成员操作游戏。下面的让位和回访都发生在同一次运行中。
 操作入口见[用户指南](../index.md#超级队列)。
 
+### 外部 AI Agent 抓闪
+
+[设置页](../../src/gui/agent_settings.py)将全局开关、程序路径、模型和档位保存到
+`user_data/configs/external_agent.json`。凭据沿用所选 CLI 的登录。路线和巡游各行使用
+`Member.options.auto_catch`，仅布尔值 `true` 生效。旧方案缺省关闭，管理页单独执行没有成员上下文。
+
+[协议适配](../../src/super_queue/shiny_agent/protocol.py)只在用户读取模型或查询所选模型的档位时做目录探测。
+Claude 使用 stream-json 的 initialize 控制消息，Codex 使用 app-server 的 model/list，
+agy、dsh 和 OpenCode 使用 ACP v1 的 session/new 和 session/set_config_option。
+探测不提交用户消息。每次调用使用临时工作目录，
+Windows 子进程挂起创建，加入关闭时清理整个进程树的 Job 后才执行。
+
+默认刷闪调度器捕获 `ShinyAlert`，巡游先记录当帧全部新发现。移动键释放后才进入
+[接管循环](../../src/super_queue/shiny_agent/encounter.py)。每次接管创建独立会话，注入[抓闪 Skill](../../src/super_queue/shiny_agent/skill.py)
+和仅本次有效的 [stdio MCP](../../src/super_queue/shiny_agent/mcp_server.py)。
+协议 I/O 在工作线程中等待。MCP 通过临时目录原子交付请求，
+由当前队列线程串行处理，避免把工作提交给正忙的执行器。没有开放监听端口。
+若 CLI 限制工作区 MCP，也可在同一会话通过 JSON 请求相同工具。
+
+工具包括 `get_skill`、`reference_icons`、`screenshot`、`play`、
+`report_capture`、`list_tasks`、`run_code` 和 `run_file`。
+[Python 工具](../../src/super_queue/shiny_agent/python_tools.py)复用 ok-script 的 CodeSession 命名空间和输出捕获，
+提供当前 `self`、`task`、`get_task(id)`、`executor`、`og` 和项目路径。允许导入项目代码、联网检索及运行外部文件。
+`user_data/shiny_agent/{memory,scripts,tests}` 跨会话保留。Python 与应用同权限，指令中的使用边界不提供沙箱隔离。
+接管期间，`SuperQueueTask` 将空帧交给 Agent 的画面循环跳过。退出时恢复原来的路线检查。
+`MemberSession.agent_control` 保留接管前的无进展计时，接管期间仍累计成员活跃时间，
+所有工具调用都不能重置 `stall_timeout`。
+进程树、工具执行及模型交互共用从接管开始计算的 30 分钟单调时钟截止时间。
+Python 可用 `remaining_seconds()` 查看剩余秒数。
+到期后独立计时器终止进程树，任务循环和 Python 脚本也会检查截止时间。阻塞的原生调用需自行设置超时。
+
+接管只允许星结及必要的移动、转镜和结果页确认，严禁战斗和换卡。只用玩家选中的卡槽，确认耗尽后停止投卡。
+项目输入层在当前执行上下文限制逻辑按键，阻止战斗入口、锁敌、文本输入、拖拽、滚轮和直接鼠标按下。
+投卡工具在同帧确认星结图标和光圈后才按下不带坐标的左键，避免桌面与云游戏镜头偏移。
+仅在确认有非野外弹窗时使用 `play("dismiss")`。
+云游戏镜头重居中时在内部临时放行 `alt`。松键始终可用，退出时恢复原输入范围。
+
+Agent 可在骑乘状态下直接瞄准，`play` 同时提供 `land`、`mount`、`look`、`dismiss`、
+`move`（含 `shift`，60–3000ms）、`turn`、`face`、`aim`、`exit`、`throw` 和 `burst`。
+`play("burst", ms=3000)` 在任务线程连续投卡，与辅助星结共用准星区域及光圈检测器。
+每帧检查星结界面，光圈出现就按节奏点击，退出星结立即停止。投卡期间无需等待模型回复。
+单次尝试仍可使用 `play("throw")`。星结模式下小地图隐藏，状态不再输出小地图方向或小地图徽标。
+
+截图和操作结果默认附图，保留比例，长边最多 1920 像素，总像素最多 1920×1080，
+采用 JPEG 质量 95、4:4:4 采样。
+frame_size 和 image_size 分别给出原帧和传输图片的宽高，标记沿用 960×540 基准。
+`show_image` 会将小裁图放大至长边 512，优先使用无损 PNG。
+单次 `run_code` 最多返回最后 4 张。
+MCP 工具调用按提交顺序串行执行，
+异常返回 `isError=true` 并在 `play` 失败时尽量附带最新画面。
+
+`play("turn_to", x=720, y=305)` 只转镜。调用 `play("aim")` 进入星结，等变焦稳定后在新图上选奇波身体。
+`play("aim_at", x=720, y=305, burst_ms=3000)` 转镜并在可投光圈出现时立即连投，
+连投时长为 1–3000ms。
+两个动作均以返回整图的左上角为原点。等比缩放后传 `image_size=[宽, 高]`，
+使用原帧坐标则传 `frame_size` 的值。
+新帧中只补剩余偏差，丢失目标或画面变化时根据返回图重新定位。`inputs_sent` 仅记录投卡输入次数。
+
+普通奇波通常只在左侧显示名字、等级、评分和天赋。退出星结后提示可能延迟出现，连抓时依次显示。
+`capture_notice` 仅提示本帧可能有获得条，不累计数量或判定品质。退卡提示和单个金色天赋都不能作为抓闪依据。
+特殊奇波一定显示捕获结果页，普通奇波偶尔也会显示。Agent 根据本次捕获界面上的本地化名称前缀、外观金边、额外彩色天赋或特殊标识判断。
+`reference_icons()` 按星彩、闪光、异色的顺序返回 384×384 深色不透明底的 PNG 预览。
+传入 original=true 可获取[透明 PNG 原图](../../assets/kibo/special/)，
+Python 中通过 `icon_paths` 按中文名称取路径。
+国服表版本 `36013498`，纹理版本 `35950337`。原始 Sprite 在 `Assets/Arts/UI/Page/PetBox/Radar/`，
+依次为 `tex_pet_icon_xuancai`、`tex_pet_icon_shanguang`、`tex_pet_icon_yise`。
+更新时用 `tools.game_cdn.GameResources` 读取 Sprite 所在资源包及 `Assets/ResourcesAssets/UI/Atlas/PetBox.spriteatlas`，
+将两者一起交给 `tools.game_assets.configure_unitypy().load`，按 Sprite 名导出 `image`，保留原生尺寸和透明通道。
+Agent 可用 `screenshot(keep=true)` 或 Python 的 `keep_screenshot(frame)` 指定通知配图。
+回到野外后通过 `report_capture(report)` 自述结果。
+宿主只接收报告，不分析捕获画面，不要求截图或物种名。收到报告立即清理进程、松键，记录一次进展并发送通知。
+超时或无成功报告时，刷闪路线仍抛出原发现事件，巡游保留记录并在当前子路线暂停接管。
+暂停、取消和「跳过当前」会中止接管；取消、跳过、窗口变更及松键失败向上层传播，跳过成员不会误触刷闪暂停或重跑子路线。恢复时从当前子路线起点重建导航，不继承旧飞行高度或战斗状态；云游戏成功抓闪后同步重置路线进度计时。
+
 ## 2. 用一次运行说明三种进出方式
 
 假设 10:01 已确认家园开工，预计 10:06 查背包，挂起阈值为 2 分钟。
@@ -155,7 +229,15 @@ Promise 是本次运行中的回访请求。`Run` 在内存中保存成员、下
 
 常驻任务期间，框架无法按常规轮询触发任务，外部一次性任务也可能一直排在后面。
 启动前检查已有任务、待启动任务、编辑作业与独占状态。运行期间在启动入口拦截冲突请求，明确提示「加入队列或停止当前运行」，避免排队后意外补跑。
-另需检查[自动冲刺](../../src/tasks/trigger/auto_sprint_task.py)等独立监听器的输入权限，交接时取消旧回调，保留用户原开关。
+「一键日常」和「超级队列」（含路线/巡游管理页经该宿主发起的单独运行）声明
+`suspend_trigger_tasks = True`，由
+[trigger_suspension_patch](../../src/patches/trigger_suspension_patch.py) 与
+[trigger_suspension](../../src/core/trigger_suspension.py) 在入队待执行及运行
+期间临时停用全部触发任务，并停止[自动冲刺](../../src/tasks/trigger/auto_sprint_task.py)、
+[自动战斗](../../src/tasks/trigger/auto_combat_task.py) E/R 监听与
+[辅助星结](../../src/tasks/trigger/star_link_assist_task.py) 后台轮询，期间界面开关
+同步关闭且不改写磁盘上的 `_enabled` 配置；正常结束、异常、手动停止或退出前自动恢复
+原开启状态（内层日常成员结束不会提前恢复外层队列的停用状态）。
 成员内部的战斗监控和睡眠检查仍按原有生命周期启停。
 
 ### 同步执行中如何收到让位请求
@@ -244,6 +326,10 @@ Promise 是本次运行中的回访请求。`Run` 在内存中保存成员、下
 | 更新背包库存 | 收取并扫描常规页和微粒，结算已观察到的产量，检查补货规则 |
 | 家园每日 | 开始收菜，按需买种子和调整小屋。将看板需求登记为虚拟配方，再按剩余材料为清单下单 |
 | 随队制作 | 按账号处理全部待办，按需收取、扫包、开工或调用看板消耗函数 |
+
+随队制作从主界面按 H，用进出提示判断当前场景。确认进入家园后，须看到加载画面和稳定主界面，再打开并核实家园终端。
+若提示离开家园，按 Esc 取消，直接在家园制作。短等待期间不切换场景。
+仅本次临时进入家园时，完成、缺料或让位前先退回主界面，再按 H 确认离开，等返回原地后交还操作权。
 
 队列直接或通过「一键日常」调用家园每日时，只下单并传递出售窗口。随队制作按完工或到点处理出售，取最近的唤醒时刻。
 窗口从交易站行情更新时刻倒推「提前出售分钟数」，默认 30 分钟，与方案时区无关。旧成员的固定时刻只在读取参数时换算，原方案保持不变。

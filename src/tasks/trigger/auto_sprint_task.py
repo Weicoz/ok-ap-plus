@@ -15,6 +15,7 @@ from pynput import keyboard
 from pynput.keyboard import Controller, Key
 
 from src.core.base_game_task import BaseGameTask
+from src.core.trigger_suspension import is_triggers_suspended
 from src.icons import Icons
 from src.interaction.game_interaction import keyboard_key
 from src.interaction.key_mapping import key_mapping
@@ -157,7 +158,7 @@ class _SprintInput:
                     hold.owned_shifts = set()
             # 长按 Shift 真正生效的那一刻，按需彻底关闭自动战斗。
             # 在锁外调用：force_disable 可能触发任务/监听器状态变更。
-            if first_step and self.task.disable_combat_on_hold():
+            if first_step and self.task.disable_combat_on_hold() and not is_triggers_suspended(self.task.executor):
                 disable_combat_on_sprint()
             # 原始 Shift 按下已透传。直接配平它，之后只由本次长按生成按键边沿。
             # 发键会回到 Win32 钩子，不能在持锁期间调用 Controller。
@@ -251,6 +252,7 @@ class AutoSprintTask(BaseGameTask, TriggerTask):
         hwnd = getattr(window, "hwnd", None)
         return bool(
             self.enabled
+            and not is_triggers_suspended(executor)
             and not self._destroyed
             and not self.paused
             and not executor.paused
@@ -264,7 +266,12 @@ class AutoSprintTask(BaseGameTask, TriggerTask):
 
     def _sync_input(self):
         with self._lifecycle_lock:
-            enabled = self.enabled and not self._destroyed and not self.executor.exit_event.is_set()
+            enabled = (
+                self.enabled
+                and not self._destroyed
+                and not self.executor.exit_event.is_set()
+                and not is_triggers_suspended(self.executor)
+            )
             if self._input:
                 if enabled and self._input.listener.is_alive():
                     return
@@ -282,6 +289,9 @@ class AutoSprintTask(BaseGameTask, TriggerTask):
                 self._input = sprint_input
 
     def run(self):
+        self._sync_input()
+
+    def on_trigger_suspension_changed(self, suspended: bool) -> None:
         self._sync_input()
 
     def on_create(self):

@@ -2,7 +2,7 @@ import math
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import Mock, patch
+from unittest.mock import Mock, call, patch
 
 import cv2
 import numpy as np
@@ -376,3 +376,29 @@ class TestMapDecisions(unittest.TestCase):
                 any(pattern in message if isinstance(pattern, str) else pattern.search(message) for pattern in matches),
                 message,
             )
+
+    def test_enter_map_home_uses_handle_confirm_for_checkbox_and_confirm(self):
+        home = next(area for area in map_catalog().values() if area.is_home)
+        task = Mock()
+        frames = ["hud", "ambiguous", "checkbox", "confirm", "loading"]
+        task.loop.return_value = iter(frames)
+        task.is_loading_screen.side_effect = lambda frame: frame == "loading"
+        task._map_hud.side_effect = lambda frame: frame == "hud"
+        task._map_text.side_effect = lambda frame, key, region: (
+            [object()] if key == "enter_home" and frame in ("ambiguous", "checkbox", "confirm") else []
+        )
+        task.confirm_dialog_action.side_effect = lambda frame: (
+            frame if frame in ("ambiguous", "checkbox", "confirm") else None
+        )
+        task.handle_confirm.return_value = True
+        view = object()
+        task._region_view.return_value = view
+
+        self.assertIs(MapMixin._enter_map_home(task, home), view)
+        task.send_key.assert_called_once_with("h", down_time=0.09, after_sleep=0.5)
+        self.assertEqual(
+            task.handle_confirm.call_args_list,
+            [call("checkbox", after_sleep=0.35), call("confirm", after_sleep=0.35)],
+        )
+        task._arrival_hud.assert_called_once_with()
+        task._open_player_map.assert_called_once_with()

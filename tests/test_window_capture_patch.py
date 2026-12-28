@@ -6,8 +6,10 @@ from unittest.mock import Mock, call, patch
 
 import numpy as np
 import ok
+import win32con
 from ok.device.capture_methods import bitblt, bitblt_utils, update
 from ok.device.capture_methods.windows_graphics import WindowsGraphicsCaptureMethod
+from ok.feature.Box import Box
 from ok.util import window
 
 from src.patches import window_capture_patch as capture
@@ -19,6 +21,78 @@ class TestWindowCapturePatch(unittest.TestCase):
         self.enterContext(patch.object(update, "windows_graphics_available"))
         self.enterContext(patch.object(bitblt, "capture_by_bitblt"))
         self.enterContext(patch.object(bitblt_utils, "capture_by_bitblt"))
+
+    def test_wgc_reopens_after_restore_for_probe_frame_region_and_gpu(self):
+        capture.install_window_capture_patch()
+        target = SimpleNamespace(
+            app_exit_event=Event(),
+            exists=True,
+            hwnd=73,
+            width=32,
+            height=32,
+            capture_target_signature=(73, 0, 32, 32),
+            do_update_window_size=Mock(),
+        )
+        pixels = np.full((32, 32, 3), 12, np.uint8)
+        box = Box(0, 0, 4, 4)
+        sessions = [Mock(closed=False, stale=False) for _ in range(5)]
+        for session in sessions:
+            session.wait.return_value = pixels
+        sessions[3].wait.return_value = pixels[:4, :4]
+        sessions[4].wait.return_value = [(0, 0)]
+        with (
+            patch.object(capture.win32gui, "IsWindow", return_value=True),
+            patch.object(capture.win32gui, "IsIconic", return_value=False) as iconic,
+            patch.object(capture.win32gui, "ShowWindow") as show,
+            patch.object(WindowsGraphicsCaptureMethod, "_open_session", side_effect=sessions),
+        ):
+            method = WindowsGraphicsCaptureMethod(target)
+            show.side_effect = lambda *_: setattr(iconic, "return_value", False)
+            iconic.return_value = True
+            self.assertIs(method.get_frame_for_probe(1), pixels)
+            iconic.return_value = True
+            self.assertIs(method.get_frame(), pixels)
+            iconic.return_value = True
+            self.assertIs(method.get_region(box, (32, 32)), sessions[3].wait.return_value)
+            iconic.return_value = True
+            self.assertEqual(method.recognize_gpu(templates=[(box, pixels[:4, :4])])[1][0].confidence, 1)
+            sessions[0].request.assert_not_called()
+            for session in sessions[:-1]:
+                session.close.assert_called_once_with()
+            self.assertTrue(method.connected())
+            self.assertEqual(show.call_args_list, [call(73, win32con.SW_SHOWNOACTIVATE)] * 4)
+            self.assertEqual(target.do_update_window_size.call_count, 4)
+            method.close()
+
+    def test_bitblt_waits_for_restore_before_using_updated_client_size(self):
+        capture.install_window_capture_patch()
+        target = SimpleNamespace(
+            hwnd=73,
+            width=0,
+            height=0,
+            real_x_offset=0,
+            real_y_offset=0,
+            real_width=0,
+            real_height=0,
+            window_width=34,
+            window_height=36,
+        )
+
+        def refresh():
+            target.width = target.height = 32
+
+        target.do_update_window_size = refresh
+        method = bitblt.BitBltCaptureMethod(target)
+        pixels = np.zeros((32, 32, 3), np.uint8)
+        with (
+            patch.object(capture.win32gui, "IsWindow", return_value=True),
+            patch.object(capture.win32gui, "IsIconic", side_effect=[True, True, False, False, False]),
+            patch.object(capture.win32gui, "ShowWindow") as show,
+            patch.object(bitblt, "capture_by_bitblt", return_value=pixels) as read,
+        ):
+            self.assertIs(method.do_get_frame(), pixels)
+        show.assert_called_once_with(73, win32con.SW_SHOWNOACTIVATE)
+        read.assert_called_once_with(method, 73, 32, 32, 1, 3, bitblt.render_full)
 
     def test_restore_only_resets_the_matching_wgc_session(self):
         target = SimpleNamespace(
@@ -108,9 +182,19 @@ class TestWindowCapturePatch(unittest.TestCase):
         gui.DeleteDC.assert_called_once_with(45)
         gui.DeleteObject.assert_called_once_with(32)
 
-    def test_minimized_or_incomplete_capture_does_not_return_pixels(self):
+    def test_minimized_overlay_is_restored_before_drawing(self):
+        gui, draw, read = self.mock_drawing()
+        gui.IsIconic.side_effect = [True, False]
+        read.return_value = 32
+        frame = bitblt_utils.capture_by_bitblt(None, 73, 4, 2, 0, 0, True)
+        self.assertEqual(frame.shape, (2, 4, 4))
+        gui.ShowWindow.assert_called_once_with(73, win32con.SW_SHOWNOACTIVATE)
+        draw.assert_called_once()
+
+    def test_failed_restore_or_incomplete_capture_does_not_return_pixels(self):
         gui, draw, read = self.mock_drawing()
         gui.IsIconic.return_value = True
+        gui.ShowWindow.side_effect = OSError("window disappeared")
         self.assertIsNone(bitblt.capture_by_bitblt(None, 73, 4, 2, 0, 0, True))
         draw.assert_not_called()
         gui.IsIconic.return_value = False

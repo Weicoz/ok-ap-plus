@@ -216,7 +216,7 @@ class SeedShopTests(unittest.TestCase):
     def test_old_hud_after_confirmation_never_starts_movement(self):
         t = self.task
         t.find_one = Mock(return_value=True)
-        t._map_text = Mock(return_value=True)
+        t._map_text = Mock(side_effect=lambda frame, key, region: frame == key)
         self.frames("enter_home", "old_hud", "old_hud")
         with self.assertRaisesRegex(WaitFailedException, "加载画面"):
             self.shop._open_shop()
@@ -267,11 +267,12 @@ class SeedShopTests(unittest.TestCase):
         self.send_key.side_effect = lambda key, **kwargs: events.append((self.now, key))
         self.shop._open_shop()
         self.shop._switch_home.assert_called_once_with()
-        self.assertEqual(events, [(2, "d"), (2, "w"), (3.5, "f")])
+        # 方向键实际保持满 WALK_SECONDS（0.5 秒按下，2.3 秒之后才算走完），不会被识别耗时吞掉。
+        self.assertEqual(events, [(2.5, "d"), (2.5, "w"), (3.5, "f")])
 
     def test_missing_prompt_restarts_from_spawn_and_rechecks_before_pressing_f(self):
         self.shop._switch_home = Mock(side_effect=[True, False, True])
-        self.walk_frames(*([self.walking] * 10), self.prompt, self.walking, self.prompt, self.empty)
+        self.walk_frames(*([self.walking] * 11), self.prompt, self.walking, self.prompt, self.empty)
         self.shop._open_shop()
         self.assertEqual(self.shop._switch_home.call_args_list, [call(), call(), call(entering_only=True)])
         # The second arrival already shows the prompt. Do not walk past the shop.

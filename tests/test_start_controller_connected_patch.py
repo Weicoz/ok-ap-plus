@@ -311,7 +311,7 @@ class TestStartControllerConnectedPatch(unittest.TestCase):
         login_frame = np.ones((1080, 1920, 3), dtype=np.uint8)
 
         capture_method = Mock(spec=BitBltCaptureMethod)
-        capture_method.hwnd_window = Mock(hwnd=999, top_hwnd=999, pos_valid=True, exists=True)
+        capture_method.hwnd_window = Mock(hwnd=999, top_hwnd=999, pos_valid=True, exists=False)
         capture_method.connected.return_value = True
         capture_method.get_frame.side_effect = [splash_frame, splash_frame, login_frame]
 
@@ -424,7 +424,7 @@ class TestStartControllerConnectedPatch(unittest.TestCase):
 
         login_frame = np.ones((1080, 1920, 3), dtype=np.uint8)
         capture_method = Mock(spec=BitBltCaptureMethod)
-        capture_method.hwnd_window = Mock(hwnd=555, top_hwnd=555, pos_valid=True, exists=True)
+        capture_method.hwnd_window = Mock(hwnd=555, top_hwnd=555, pos_valid=True, exists=False)
         capture_method.connected.return_value = True
         capture_method.get_frame.return_value = login_frame
 

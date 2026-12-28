@@ -31,12 +31,32 @@ from typing import Protocol, cast
 
 from ok import Logger
 
-from src.patches.window_capture_patch import refresh_capture_session
+from src.patches.window_capture_patch import (
+    capture_diagnostics,
+    fallback_to_bitblt_render_full,
+    is_wgc_capture_method,
+    refresh_capture_session,
+)
 
 logger = Logger.get_logger(__name__)
 
 _PATCH_INSTALLED = False
 NO_FRAME_REFRESH_STREAK = 2
+NO_FRAME_FALLBACK_STREAK = 4
+
+_EVIDENCE_DEFAULTS = {
+    "frame_none_streak": 0,
+    "frame_none_total": 0,
+    "frame_none_peak": 0,
+    "frame_ok_count": 0,
+    "refresh_calls": 0,
+    "refresh_successes": 0,
+    "fallback_calls": 0,
+    "fallback_successes": 0,
+    "last_frame_ok": False,
+    "stale_frame_cleared": False,
+    "last_reason": None,
+}
 
 
 class _PatchableExecutor(Protocol):
@@ -99,6 +119,49 @@ def _refresh_on_no_frame(executor) -> bool:
         return False
 
 
+def _fallback_on_no_frame(executor) -> bool:
+    exit_event = getattr(executor, "exit_event", None)
+    if exit_event is not None and exit_event.is_set():
+        return False
+    device_manager = getattr(executor, "device_manager", None)
+    method = getattr(device_manager, "capture_method", None) if device_manager is not None else None
+    if device_manager is None or method is None:
+        return False
+    try:
+        return fallback_to_bitblt_render_full(
+            method=method,
+            device_manager=device_manager,
+            reason="wgc_empty_frames",
+        )
+    except Exception as exc:
+        logger.warning(f"bounded BitBlt fallback skipped: {type(exc).__name__}")
+        return False
+
+
+def _fallback_eligible(executor) -> bool:
+    device_manager = getattr(executor, "device_manager", None)
+    method = getattr(device_manager, "capture_method", None) if device_manager is not None else None
+    return is_wgc_capture_method(method)
+
+
+def _evidence(executor) -> dict[str, object]:
+    evidence = getattr(executor, "_fork_capture_evidence", None)
+    if not isinstance(evidence, dict):
+        evidence = dict(_EVIDENCE_DEFAULTS)
+        executor._fork_capture_evidence = evidence
+    for key, value in _EVIDENCE_DEFAULTS.items():
+        evidence.setdefault(key, value)
+    return evidence
+
+
+def capture_failure_evidence(executor) -> dict[str, object]:
+    """Return bounded, redacted capture evidence retained across failure paths."""
+    evidence = dict(_evidence(executor))
+    evidence["executor_paused"] = bool(getattr(executor, "paused", False))
+    evidence["capture"] = capture_diagnostics(getattr(executor, "device_manager", None))
+    return evidence
+
+
 def _require_upstream_contract(TaskExecutor) -> None:
     required = (
         "blocked_by_pause",
@@ -155,15 +218,39 @@ def install_paused_frame_access_patch():
 
     @wraps(original_next_frame)
     def next_frame(self, time_out=6):
-        frame = original_next_frame(self, time_out)
+        evidence = _evidence(self)
+        try:
+            frame = original_next_frame(self, time_out)
+        except BaseException:
+            evidence["last_reason"] = "next_frame_exception"
+            raise
         if frame is None:
             streak = int(getattr(self, "_fork_frame_none_streak", 0)) + 1
             self._fork_frame_none_streak = streak
+            total = int(evidence["frame_none_total"]) + 1
+            evidence["frame_none_total"] = total
+            evidence["frame_none_peak"] = max(int(evidence["frame_none_peak"]), total)
+            evidence["frame_none_streak"] = streak
+            evidence["last_frame_ok"] = False
+            evidence["stale_frame_cleared"] = getattr(self, "_frame", None) is None
+            evidence["last_reason"] = "frame_unavailable"
             if streak >= NO_FRAME_REFRESH_STREAK:
                 self._fork_frame_none_streak = 0
-                _refresh_on_no_frame(self)
+                evidence["frame_none_streak"] = 0
+                evidence["refresh_calls"] = int(evidence["refresh_calls"]) + 1
+                if _refresh_on_no_frame(self):
+                    evidence["refresh_successes"] = int(evidence["refresh_successes"]) + 1
+            if total >= NO_FRAME_FALLBACK_STREAK and total % NO_FRAME_FALLBACK_STREAK == 0 and _fallback_eligible(self):
+                evidence["fallback_calls"] = int(evidence["fallback_calls"]) + 1
+                if _fallback_on_no_frame(self):
+                    evidence["fallback_successes"] = int(evidence["fallback_successes"]) + 1
         else:
             self._fork_frame_none_streak = 0
+            evidence["frame_none_streak"] = 0
+            evidence["frame_none_total"] = 0
+            evidence["frame_ok_count"] = int(evidence["frame_ok_count"]) + 1
+            evidence["last_frame_ok"] = True
+            evidence["last_reason"] = None
         return frame
 
     cast(_PatchableExecutor, TaskExecutor).blocked_by_pause = blocked_by_pause

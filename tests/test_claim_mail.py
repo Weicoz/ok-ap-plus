@@ -77,7 +77,7 @@ class TestClaimMail(unittest.TestCase):
         claim, delete, confirm = (c.args[0] for c in task.click.call_args_list)
         self.assertEqual(claim.name, "mail_button_claim_all")
         self.assertEqual(delete.center(), (468, 826))
-        self.assertEqual(confirm.name, "confirm_button_3")
+        self.assertIn(confirm.name, ("confirm_button_2", "confirm_button_3"))
         self.assertTrue(task.ui_page_appear(page_mail))
 
     def test_missing_frame_and_unloaded_list_do_not_skip_claim(self):

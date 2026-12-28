@@ -24,6 +24,7 @@ from src.combat.flash_defense import (
 from src.combat.flash_response import FlashSignal
 from src.core.base_game_task import BaseGameTask
 from src.core.config_migration import FLASH_MIGRATION_KEY, FLASH_MIGRATION_VERSION, migrate_flash_defense_config
+from src.core.trigger_suspension import is_triggers_suspended
 from src.icons import Icons
 from src.tasks.trigger.combat_disable_link import register_combat_task
 from src.tasks.trigger.star_link_state import is_star_link_visible
@@ -202,8 +203,8 @@ class AutoCombatTask(BaseGameTask, TriggerTask):
             if not self._skill_key_pressed:
                 return
             self._skill_key_pressed = False
-        if self._suppressed_by_sprint:
-            return  # Shift 闪避期间完全忽略 E/R，避免刚关闭就被战斗自己的技能键复活
+        if self._suppressed_by_sprint or is_triggers_suspended(getattr(self, "executor", None)):
+            return  # Shift 闪避或触发任务临时停用期间完全忽略 E/R，避免将自动战斗重新拉起
         if not self.enabled and not self._destroyed and not self.executor.exit_event.is_set():
             self.enable()
         self.combat.request_combat(FORCE_SECONDS)
@@ -260,6 +261,7 @@ class AutoCombatTask(BaseGameTask, TriggerTask):
         hwnd = getattr(window, "hwnd", None)
         return bool(
             self.force_on_key_enabled()
+            and not is_triggers_suspended(executor)
             and getattr(getattr(executor, "current_task", None), "owns_game", False) is not True
             and not self._suppressed_by_sprint  # Shift 闪避期间不记录按键
             and not is_star_link_visible()  # 星结界面时 E 交给星结开关，避免同一次按键触发两套逻辑
@@ -278,8 +280,14 @@ class AutoCombatTask(BaseGameTask, TriggerTask):
         if exit_event is None or not hasattr(exit_event, "bind_stop"):
             return
         with self._lifecycle_lock:
-            # 不把 self.enabled 当前提：任务禁用时同样要能收到 E/R 来强制启动。
-            enabled = self.force_on_key_enabled() and not self._destroyed and not exit_event.is_set()
+            # 不把 self.enabled 当前提：任务禁用时同样要能收到 E/R 来强制启动；
+            # 但一键日常/超级队列临时停用全部触发任务期间必须关闭监听。
+            enabled = (
+                self.force_on_key_enabled()
+                and not self._destroyed
+                and not exit_event.is_set()
+                and not is_triggers_suspended(getattr(self, "executor", None))
+            )
             if self._listener:
                 if enabled and self._listener.listener.is_alive():
                     return
@@ -330,6 +338,13 @@ class AutoCombatTask(BaseGameTask, TriggerTask):
         self._sync_listener()
         self._consume_skill_key()
         self.combat.combat_once(raise_if_not_found=False)
+
+    def on_trigger_suspension_changed(self, suspended: bool) -> None:
+        if suspended:
+            with self._skill_key_lock:
+                self._skill_key_pressed = False
+            self.combat.clear_force_combat()
+        self._sync_listener()
 
     def on_create(self):
         super().on_create()

@@ -4,17 +4,23 @@ import unittest
 from datetime import UTC, datetime, timedelta
 from itertools import product
 from pathlib import Path
+from typing import Any
 from unittest.mock import Mock, call, patch
 
 import cv2
 import numpy as np
+from ok import Box
+from ok.feature.FeatureSet import FeatureSet
 
+from src.config import config
+from src.core.base_game_task import BaseGameTask
+from src.data.feature_list import FeatureList
 from src.data.home_orders import BACKPACK_ITEMS, MARKET_EVENTS, MARKET_ICONS, SALE_PRICES
 from src.data.lang import get_lang_accessor
 from src.data.page import page_claim_popup, page_home, page_home_order, page_main, page_menu
 from src.home import market
 from src.home.reading import HomeReadError
-from src.home.sales import HomeSales, _cart, _confirmation, _Offer, _quantities, _Sale, _weekly
+from src.home.sales import HomeSales, _cart, _Offer, _quantities, _Sale, _weekly
 from src.image import home_sales as view
 from src.image.home_items import item_texture
 from tests.test_home_fixtures import FIXTURES, screen_executor
@@ -139,10 +145,15 @@ class HomeSalesTests(_Storage):
     @classmethod
     def setUpClass(cls):
         # 只保留实际参与识别的局部样本。把各状态下变动的区域还原到同一分辨率。
+        cls.features = FeatureSet(debug=False, coco_json="", **config["template_matching"])
         cls.unknown = np.zeros((1080, 1920, 3), np.uint8)
         cls.journal = _layer(cls.unknown, "journal", 711, 361)
         cls.report = _layer(_layer(cls.unknown, "report_legend", 431, 362), "report_button", 738, 846)
         cls.prompt = _layer(cls.unknown, "prompt", 518, 450)
+        rem = cv2.imread(str(Path(__file__).parent / "fixtures" / "home_hatch" / "remembered.png"))
+        assert rem is not None
+        cls.prompt_checked = cls.prompt.copy()
+        cls.prompt_checked[537 : 537 + rem.shape[0], 865 : 865 + rem.shape[1]] = rem
         cls.claim = cls.unknown.copy()
         cls.board = cls.unknown.copy()
         base = _layer(cls.unknown, "cards", 648, 191)
@@ -166,18 +177,38 @@ class HomeSalesTests(_Storage):
 
     def setUp(self):
         super().setUp()
-        self.task = Mock(executor=screen_executor(), current_account_id="", lang=get_lang_accessor("en_US"))
-        self.task.executor.device_manager.hwnd_window.exe_full_path = "AzurPromiliaJP.exe"
-        self.task.is_loading_screen.return_value = False
-        self.task._ui_page_appear_in_frame.side_effect = lambda page, frame: (
-            (page is page_claim_popup and frame is self.claim) or (page is page_home_order and frame is self.board)
+        executor = screen_executor()
+        executor.feature_set = self.features
+        executor.device_manager.hwnd_window.exe_full_path = "AzurPromiliaJP.exe"
+        self.task: Any = BaseGameTask(executor, Mock(tr=str))
+        self.task.lang = get_lang_accessor("en_US")
+        self.task.current_account_id = ""
+        self.task.is_loading_screen = Mock(return_value=False)
+        self.task._ui_page_appear_in_frame = Mock(
+            side_effect=lambda page, frame: (
+                (page is page_claim_popup and frame is self.claim) or (page is page_home_order and frame is self.board)
+            )
         )
+        self.task.handle_claim_popup = Mock(return_value=True)
+        self.task.ui_ensure = Mock()
+        self.task.scroll_relative = Mock()
+        self.task.send_key = Mock()
+        self.task.loop = Mock()
         self.sales = HomeSales(self.task)
         self.single = _Sale({9002901: 1}, 25, (0, 10_000_000), True)
         self.now = 0.0
-        self.task.active_time.side_effect = lambda: self.now
+        self.task.active_time = Mock(side_effect=lambda: self.now)
         self.inputs = []
-        self.task.click.side_effect = lambda x, y: self.inputs.append((round(x * 1920), round(y * 1080)))
+
+        def record_click(x, y=None, **kwargs):
+            if isinstance(x, Box):
+                self.inputs.append(x.name)
+            else:
+                assert y is not None
+                self.inputs.append((round(x * 1920), round(y * 1080)))
+            return True
+
+        self.task.click = Mock(side_effect=record_click)
 
     def replay(self, *frames):
         sequence = iter(frames)
@@ -242,10 +273,22 @@ class HomeSalesTests(_Storage):
         self.assertTrue(view.verify_icons(ingots, [353000]))
         self.assertFalse(view.verify_icons(ingots, [353002]))
         self.assertFalse(view.unchanged_icons(self.full, ingots))
-        self.assertEqual(_confirmation(self.task, self.prompt), "confirm_sale")
-        self.assertIsNone(_confirmation(self.task, self.unknown))
+        self.assertEqual(self.task.confirm_dialog_action(self.prompt), "checkbox")
+        self.assertEqual(self.task.confirm_dialog_action(self.prompt_checked), "confirm")
+        self.assertIsNone(self.task.confirm_dialog_action(self.unknown))
         self.assertEqual(_weekly(self.task, self.empty), (0, 10000000))
         self.assertEqual(_weekly(self.task, self.done), (25, 10000000))
+
+    def test_empty_cart_ignores_title_but_requires_the_entire_total(self):
+        empty = _layer(self.maximum, "zero_jp", 1531, 180)
+        self.assertTrue(_cart(self.task, empty, {}, 0))
+        # 装箱动画期间格子和总价可能分帧刷新。12180 的末位也是 0。
+        stale = empty.copy()
+        stale[180:234, 1531:1782] = self.max_pair[180:234, 1531:1782]
+        self.assertFalse(_cart(self.task, stale, {}, 0))
+        self.assertFalse(_cart(self.task, stale, {}, 180))
+        empty[180:234, 1531:1782] = 220
+        self.assertFalse(_cart(self.task, empty, {}, 0))
 
     def test_all_market_groups_require_three_exact_tags_in_any_order(self):
         for event in MARKET_EVENTS.values():
@@ -271,6 +314,16 @@ class HomeSalesTests(_Storage):
                 self.sales.open()
                 self.task.ui_ensure.assert_called_once_with(page_home)
                 self.assertEqual(self.inputs, [(91, 950)])
+
+    def test_open_from_home_clicks_fixed_entry_without_ocr_and_retries_swallowed_clicks(self):
+        home = self.unknown.copy()
+        self.task.ocr = Mock(side_effect=AssertionError("HomeSales.open must not use OCR on page_home"))
+        self.task._ui_page_appear_in_frame.side_effect = lambda page, frame: page is page_home and frame is home
+        self.replay(home, home, home, None, self.unknown, home, self.empty, self.empty)
+        self.assertIsNone(self.sales.open())
+        self.assertEqual(self.inputs, [(270, 860)] * 2)
+        self.task.ui_ensure.assert_not_called()
+        self.task.ocr.assert_not_called()
 
     def test_shipping_report_retries_until_the_journal_replaces_it(self):
         self.replay(
@@ -381,6 +434,7 @@ class HomeSalesTests(_Storage):
             self.max_pair,
             self.prompt,
             self.prompt,
+            self.prompt_checked,
             self.claim,
             self.claim,
             self.maximum,
@@ -393,7 +447,17 @@ class HomeSalesTests(_Storage):
         ):
             self.assertEqual(self.sales.sell_max(iter([9002901, 9000301, 9002901])), 12180)
         begin.assert_called_once_with("jp:", {9002901: 485, 9000301: 1}, 12180, weekly_before=0)
-        self.assertEqual(self.inputs, [(1814, 186), (855, 322), (855, 322), (1582, 875), (1253, 663)])
+        self.assertEqual(
+            self.inputs,
+            [
+                (1814, 186),
+                (855, 322),
+                (855, 322),
+                (1582, 875),
+                FeatureList.dialog_remember_uncheck.value,
+                FeatureList.confirm_button_2.value,
+            ],
+        )
         self.task.send_key.assert_not_called()
         self.assertEqual(market.cached_event("jp:"), MARKET_EVENTS[20001])
         market.check_pending("jp:")
@@ -620,8 +684,9 @@ class HomeSalesTests(_Storage):
             self.one,
             self.prompt,
             self.prompt,
-            self.prompt,
-            self.prompt,
+            self.prompt_checked,
+            self.prompt_checked,
+            self.prompt_checked,
             self.done,
             self.claim,
             self.claim,
@@ -631,7 +696,13 @@ class HomeSalesTests(_Storage):
             self.done,
         )
         self.assertEqual(self.sales.sell({9002901: 1}), 25)
-        self.assertEqual(self.inputs, [(855, 322), (1515, 732)] + [(1582, 875)] * 2 + [(1253, 663)] * 2)
+        self.assertEqual(
+            self.inputs,
+            [(855, 322), (1515, 732)]
+            + [(1582, 875)] * 2
+            + [FeatureList.dialog_remember_uncheck.value]
+            + [FeatureList.confirm_button_2.value] * 2,
+        )
         self.assertEqual(self.task.handle_claim_popup.call_count, 2)
         market.check_pending("jp:")
 

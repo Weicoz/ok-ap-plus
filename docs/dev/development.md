@@ -7,7 +7,7 @@
 Python 模块文件统一用 `snake_case.py`，`tests/` 中的测试文件用 `test_*.py`；
 类名保持 `PascalCase`。
 
-**框架版本锁定 `ok-script==3.0.27`**（`pyproject.toml` + `uv.lock` 为唯一来源）。
+**框架版本锁定 `ok-script==3.0.36`**（`pyproject.toml` + `uv.lock` 为唯一来源）。
 
 ### 目录职责
 
@@ -29,6 +29,7 @@ Python 模块文件统一用 `snake_case.py`，`tests/` 中的测试文件用 `t
 | `src/core/gathering.py` | 自动收集和路线收集共用的 F 提示定位、选中行图标与名称检查 |
 | `src/core/user_data.py` | 角色模板、战斗方案、路线及其调度配置、路线方案、子路线开关、账号覆盖、按键映射和日常汇总的持久化路径 |
 | `src/core/subroute_settings.py` | 在 `user_data/configs/subroute_settings.json` 中独立持久化路线与巡游的子路线启用状态，不修改路线或巡游目录文件；子路线变更或工坊更新后自动丢弃旧配置 |
+| `src/core/route_settings.py` | 在应用设置页注册「路线设置」全局选项（含默认开启的「自动调整世界等级」），无路线调度器循环依赖 |
 | `src/core/local_meta.py` | 路线与战斗方案共用的静态名称读取、临时 Python 包加载和清理 |
 | `src/core/trigger_suspension.py` | 按执行器管理触发任务的临时停用与恢复计数，配合 `src/patches/trigger_suspension_patch.py` 在一键日常和超级队列期间关闭触发开关及后台监听且不改写磁盘配置 |
 | `src/account/` | `store.py` 管理账号注册表与配置覆盖，`context.py` 生成账号快照，`override_mixin.py` 将快照绑定到当前执行的任务，`login.py` 负责游戏登录页的账号切换和核对 |
@@ -36,6 +37,7 @@ Python 模块文件统一用 `snake_case.py`，`tests/` 中的测试文件用 `t
 | `src/combat/` | `meta.py` 提供默认战斗方案，`registry.py` 管理本地方案、优先级列表与元数据校验。`Combat` 按优先级依次匹配实机队伍，管理战斗生命周期和切人。`CombatState` 保存全队状态，`BaseScheduler` 定义调度接口，`DefaultScheduler` 决定默认行动和轮换，`TeamManager` 与 `CharFactory` 识别和实例化队员 |
 | `src/image/team_portraits.py` | 客户区队伍槽位、出战标记和角色头像提取与匹配 |
 | `src/image/map_location.py`、`src/data/game_map.py` | 地形配准与箭头测向、地图目录、传送点及原图像素与世界 X/Z 的双向换算 |
+| `src/image/world_level.py` | 区域地图左上角世界等级胶囊、星脉难度切换页及锁定状态（环匹配与锁孔连通域）的单帧识别 |
 | `src/data/map_images.py` | 下载社区彩色地图、检查地形对齐并缓存，供巡游编辑器、报告和工坊封面使用 |
 | `src/image/combat_hud.py`、`src/image/element_marks.py` | 战斗与技能 HUD、首领架势状态、全队元素印记计数 |
 | `src/data/char_templates.py` | 内置角色头像加载、本机头像与绑定索引 |
@@ -232,9 +234,20 @@ view = self.open_region_map(101000)  # 保持弗利斯城邦的区域地图打�
 选定点位后运行，任务日志会显示实际到达的地图、X/Z 和朝向。
 
 可以分别捕获 `MapLockedError`（游戏明确提示区域未解锁）、`WaypointLockedError`（目标已核实，详情提示未解锁或只提供追踪）、
-`MapLocalizationError`（可见地形或箭头不足）。三者均继承 `MapUnavailableError`。
+`MapLocalizationError`（可见地形或箭头不足）、
+`WorldLevelUnavailableError`（请求的世界等级未解锁或当前区域不支持）。
+四者均继承 `MapUnavailableError`。
 入口缺失、按钮被遮挡、无法靠近路牌或落点核对失败时也会抛出
 `MapUnavailableError`。
+
+`MapMixin` 提供世界等级接口 `read_world_level(frame)`、`get_world_level()`、
+`set_world_level(level)`、`set_max_world_level()`、`set_min_world_level()`，
+以及 `teleport_to(..., world_level=...)` 和 `teleport_world_level(...)`。
+切换页按两格步长直接点击可见光球跳转（无需等待开屏上移动画），并通过光球环匹与锁孔拓扑区分未解锁档位。
+应用设置中的「路线设置 → 自动调整世界等级」默认开启。
+每次路线或巡游的子路线开始传送时，调度器会尝试将目标区域调至最低可用等级
+（如新芽山谷 1 级、弗利斯城邦 2 级，无世界等级区域跳过）。
+发现闪光奇波后，调度器在刷闪暂停或交接前尝试调至最高可用等级。调级失败时记录警告，继续原流程。
 
 ### 从更新 CDN 提取地图、角色头像和家园资产
 
@@ -499,9 +512,7 @@ uv run --locked python -m unittest discover -s tests -p "test_home*.py"
 
 终端「装备」页使用 `src/data/home_forging.py` 的
 `EQUIPMENT_TARGETS_BY_ID`、`EQUIPMENT_OPTION_GROUPS` 与 `FORGING_RECIPES`
-（不并入 `RECIPES_BY_BUILDING`，常规 `HomeInventory.scan()` 也不扫描装备页；
-递归级联下拉编辑器 `GroupedDropDownEditor` 仍保留在
-`src/patches/cascade_dropdown_patch.py` 供通用多级分组配置使用），
+（不并入 `RECIPES_BY_BUILDING`，常规 `HomeInventory.scan()` 也不扫描装备页），
 提供全部 132 件可锻造装备的部位与套装/品质联动筛选、拼音搜索和
 新增制作数量 `+N` 下单。
 终端「制作」和超级队列随队制作共用 `src/home/scheduler.py` 的 `run_once`。
@@ -1421,7 +1432,7 @@ def charge_after_normals(chiyo, audio, *, normal_hold, fast_hold):
   读取 `SystemRelativeTime`，从 100 ns 单位换算为与 `perf_counter` 一致的 QPC 秒数。
   `WindowsGraphicsCaptureMethod._do_get_frame` 在取帧锁内将时间戳与整帧配对，按调用线程保存。
   预览线程、区域读取和 GPU 识别不覆盖任务整帧的观测时间，整帧取帧失败时清除旧时间戳。
-  显式设置 `native` 或 `auto` 时沿用框架选择。ok-script 3.0.27 的原生 WGC 未提供
+  显式设置 `native` 或 `auto` 时沿用框架选择。ok-script 3.0.36 的原生 WGC 未提供
   帧时间戳，音游在此后端及其他无时间戳的后端使用截图耗时的中点估计。
 - 停用、暂停、失焦、退出、截图中断和异常均清理持键；清理直接调用交互层，避免框架
   `check_enabled()` 在停用后阻止 key-up。看门线程只负责终止输入，不截图也不按新键。
@@ -1804,6 +1815,11 @@ star_link_icon 存在? ──否──> 返回（不在星结界面，不干预�
 | 数值调优项 | **键名前加 `_`**，留在 `default_config` 但不渲染 | `_连续命中帧数`、`_条带存在阈值` |
 | 调试任务自己的阈值 | 正常显示（调阈值就是它的用途） | `V 下限`、`最大宽度` |
 
+自定义控件通过 `config_type[key]["editor_factory"]` 按字段注册。委托和传送点使用
+`GroupedDropDownEditor.from_form`，自动收集黑名单使用 `CollapsibleTextEditor.from_form`。
+工厂读写当前表单的 `form.config`，让账号覆盖和草稿各自保存。保留原有 `type` 和
+`options`，供无界面模式解析字段。
+
 ### 用 `_` 前缀隐藏调优项
 
 框架的渲染逻辑是 `if not key.startswith('_')`（`ok/ui/qt/tasks/config_form.py`），
@@ -2079,7 +2095,7 @@ uv run python main_debug.py    # Debug（更多日志、overlay、热重载）
 
 - 发布工作流按提交锁定 `pyappify-action v1.1.12`，`version` 指定启动器 `v2.0.1`，
   `app_version` 指定本次应用的 tag。Python 客户端由 `pyproject.toml` 和 `uv.lock`
-  锁定为 `pyappify[standalone]==1.0.29`。升级时一起检查这三处版本。
+  锁定为 `pyappify[standalone]==1.0.30`。升级时一起检查这三处版本。
 
 - 每个地区发布四个文件。传统 Git 安装包保留原文件名。
   China 和 Global 的 Git 安装版分别通过 CNB 和 GitHub 更新。

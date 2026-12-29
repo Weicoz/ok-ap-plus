@@ -84,8 +84,11 @@ _USER_PATH_RE = re.compile(
 _PHONE_RE = re.compile(r"(?<![\d])(?:1[3-9]\d{9})(?!\d)")
 _LONG_NUMBER_RE = re.compile(r"(?<!\d)\d{8,14}(?!\d)")
 _KNOWN_NON_UID_NUMBERS = frozenset({"11644473600"})  # Windows FILETIME epoch offset in child-session startup guard.
+# 排除 contextvars 的 `token = updating.set(...)` / `updating.reset(token)` 句柄，仅匹配凭据赋值原文。
 _SECRET_RE = re.compile(
-    r"(?i)(?<![A-Za-z])(?:token|password|passwd|secret|api[_-]?key)\s*[:=]\s*['\"]?[A-Za-z0-9._-]{6,}"
+    r"(?i)(?<![A-Za-z])(?:token|password|passwd|secret|api[_-]?key)\s*[:=]\s*['\"]?"
+    r"(?![\w.]+\.(?:set|reset)\()"
+    r"[A-Za-z0-9._-]{6,}"
 )
 _PEM_RE = re.compile("-----" + r"BEGIN (?:RSA |EC |OPENSSH |DSA )?PRIVATE " + "KEY-----")
 

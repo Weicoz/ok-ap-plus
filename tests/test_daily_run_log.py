@@ -803,37 +803,22 @@ class TestDailyRunnerLedger(unittest.TestCase):
         self.assertEqual(run_record["exit_code"], EXIT_FAILED)
         self.assertEqual(run_record["error_code"], "KEYBOARD_INTERRUPT")
 
-    def test_home_daily_prepare_production_job_settles_with_submission_timing(self):
+    def test_production_job_settles_with_submission_timing(self):
         import time as time_module
 
         from src.account.store import account_key
         from src.tasks.home_production import ProductionJob
-        from src.tasks.onetime.home_daily_task import HomeDailyTask
 
-        home = HomeDailyTask(Mock(pause_start=None), Mock(tr=str))
-        home.config = dict(home.default_config)
-        home.config["家园订单"] = True
         terminal = Mock()
         terminal.account = account_key(self.task.current_account_id)
-        snapshot = {"revision": 1, "requests": [], "batches": [], "stock": {}}
-        board = Mock()
-        board.scan.return_value = Mock(orders=[])
-        module = "src.tasks.onetime.home_daily_task."
 
         def slow_production_done(*_args, **_kwargs):
             time_module.sleep(0.2)
             return "done", None
 
-        with (
-            patch(module + "claim_home"),
-            patch(module + "task_terminal", return_value=terminal),
-            patch(module + "OrderBoard", return_value=board),
-            patch(module + "update_inventory", return_value=snapshot),
-            patch(module + "select_orders", return_value=None),
-            patch(module + "process_sales"),
-            patch.object(ProductionJob, "advance", side_effect=slow_production_done),
-        ):
-            runner = DailyTaskRunner(self.task, [("家园每日", home.prepare)])
+        job = ProductionJob(terminal)
+        with patch.object(ProductionJob, "advance", side_effect=slow_production_done):
+            runner = DailyTaskRunner(self.task, [("家园每日", lambda: job)])
             runner.run()
 
         self.assertTrue(runner.final_summary["status"] == "完成")

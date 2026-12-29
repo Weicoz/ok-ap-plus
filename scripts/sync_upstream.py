@@ -80,8 +80,8 @@ def resolve_repo_root(repo: Path | None) -> Path:
 
 
 def is_upstream_release_tag(tag: str) -> bool:
-    """Return True for upstream ``v*`` release tags, excluding ``*-plus.*`` tags."""
-    return tag.startswith("v") and "-plus." not in tag
+    """Return True for upstream ``v*`` release tags, excluding personal ``*-plus.*`` and ``*-plus-*`` tags."""
+    return tag.startswith("v") and "-plus." not in tag and "-plus-" not in tag
 
 
 def tag_sort_key(tag: str) -> tuple[int, int, int, int, str]:
@@ -99,7 +99,7 @@ def tag_sort_key(tag: str) -> tuple[int, int, int, int, str]:
 
 
 def list_remote_upstream_tags(repo_root: Path, remote: str) -> list[str]:
-    """Return upstream ``v*`` tags (excluding ``*-plus.*``) present on ``remote``."""
+    """Return upstream ``v*`` tags (excluding ``*-plus.*`` and ``*-plus-*``) present on ``remote``."""
     res = run_git(["ls-remote", "--tags", "--refs", remote, "refs/tags/v*"], cwd=repo_root)
     tags: list[str] = []
     for line in res.stdout.splitlines():
@@ -115,7 +115,7 @@ def list_remote_upstream_tags(repo_root: Path, remote: str) -> list[str]:
 
 
 def list_local_upstream_tags(repo_root: Path) -> list[str]:
-    """Return local ``v*`` tags (excluding ``*-plus.*``)."""
+    """Return local ``v*`` tags (excluding ``*-plus.*`` and ``*-plus-*``)."""
     res = run_git(["tag", "-l", "v*"], cwd=repo_root)
     tags = [t.strip() for t in res.stdout.splitlines() if t.strip() and is_upstream_release_tag(t.strip())]
     return sorted(set(tags), key=tag_sort_key)

@@ -30,6 +30,10 @@ from src.plus.ui_overlays import (
     ELEMENT_PARTICLE_CAP_MISS_RESET_FRAMES,
     ELEMENT_PARTICLE_CAP_OPERATOR,
     OVERLAY_CLICK_INTERVAL,
+    RESOURCE_UPDATE_CONFIRM_MAX_ATTEMPTS,
+    RESOURCE_UPDATE_CONFIRM_OPERATOR,
+    RESOURCE_UPDATE_CONFIRM_RETRY_INTERVAL,
+    RESOURCE_UPDATE_CONFIRM_TEMPLATE_OPERATOR,
     dismiss_element_particle_cap_overlay,
     dismiss_transient_overlay,
     transient_overlay_diagnostics,
@@ -719,6 +723,162 @@ class TestOverlayRealFrames(unittest.TestCase):
         with patch("src.home.harvest.find_levelup_popup", return_value=None):
             self.assertTrue(dismiss_transient_overlay(task, self.bright))
         self.assertEqual(task.click.call_count, 1)
+
+
+class _ResourceUpdateTask:
+    def __init__(
+        self,
+        *,
+        confirm=None,
+        ocr_text="需要更新408.17M的游戏资源",
+        ocr_error=None,
+        lang=None,
+        close_cross=None,
+    ):
+        self.executor = SimpleNamespace(feature_set=object())
+        self.safe_box = object()
+        self.now = 0.0
+        self.confirm = Box(1161, 659, 24, 21, name="confirm_button") if confirm is None else confirm
+        self.lang = get_lang_accessor("zh_CN") if lang is None else lang
+        self.ocr_text = ocr_text
+        self.ocr_error = ocr_error
+        self.box_of_screen = Mock(return_value="probe_box")
+        self.find_one = Mock(side_effect=self._find_one)
+        self.find_panel_close_button = Mock(return_value=close_cross)
+        self.ocr = Mock(side_effect=self._ocr)
+        self.click = Mock(return_value=True)
+        self.sleep = Mock()
+
+    def active_time(self):
+        return self.now
+
+    def _find_one(self, feature_name=None, **kwargs):
+        if feature_name == FeatureList.confirm_button:
+            return self.confirm
+        return None
+
+    def _ocr(self, *args, **kwargs):
+        if self.ocr_error is not None:
+            raise self.ocr_error
+        return [Box(800, 530, 400, 30, name=self.ocr_text)] if self.ocr_text else []
+
+
+class TestResourceUpdateConfirmOverlay(unittest.TestCase):
+    def setUp(self):
+        self.frame = SimpleNamespace(shape=(1080, 1920, 3))
+
+    def test_confirms_only_when_confirm_template_and_update_text_match(self):
+        task = _ResourceUpdateTask()
+        with patch("src.home.harvest.find_levelup_popup", return_value=None):
+            self.assertTrue(dismiss_transient_overlay(task, self.frame))
+        task.click.assert_called_once_with(task.confirm)
+        self.assertEqual(
+            transient_overlay_diagnostics(task),
+            {"overlay_hit": RESOURCE_UPDATE_CONFIRM_OPERATOR, "overlay_reason": "clicked"},
+        )
+
+    def test_other_confirm_dialog_text_never_clicks(self):
+        task = _ResourceUpdateTask(ocr_text="是否退出游戏？")
+        with (
+            patch("src.home.harvest.find_levelup_popup", return_value=None),
+            patch("src.plus.ui_overlays.logger"),
+        ):
+            self.assertFalse(dismiss_transient_overlay(task, self.frame))
+        task.click.assert_not_called()
+        diagnostic = transient_overlay_diagnostics(task)
+        self.assertEqual(diagnostic["overlay_hit"], RESOURCE_UPDATE_CONFIRM_TEMPLATE_OPERATOR)
+        self.assertEqual(diagnostic["overlay_reason"], "text_not_update")
+
+    def test_missing_patterns_and_ocr_errors_fail_closed(self):
+        empty_lang = SimpleNamespace(login=SimpleNamespace(matchers_for_all_locales=lambda key: []))
+        for task, reason in (
+            (_ResourceUpdateTask(lang=empty_lang), "missing_update_matchers"),
+            (_ResourceUpdateTask(ocr_error=RuntimeError("ocr down")), "ocr_error"),
+        ):
+            with self.subTest(reason=reason):
+                with (
+                    patch("src.home.harvest.find_levelup_popup", return_value=None),
+                    patch("src.plus.ui_overlays.logger"),
+                ):
+                    self.assertFalse(dismiss_transient_overlay(task, self.frame))
+                task.click.assert_not_called()
+                diagnostic = transient_overlay_diagnostics(task)
+                self.assertEqual(diagnostic["overlay_hit"], RESOURCE_UPDATE_CONFIRM_TEMPLATE_OPERATOR)
+                self.assertEqual(diagnostic["overlay_reason"], reason)
+
+    def test_persistent_popup_is_throttled_and_bounded(self):
+        task = _ResourceUpdateTask()
+        with (
+            patch("src.home.harvest.find_levelup_popup", return_value=None),
+            patch("src.plus.ui_overlays.logger"),
+        ):
+            for index in range(RESOURCE_UPDATE_CONFIRM_MAX_ATTEMPTS + 2):
+                task.now = index * (RESOURCE_UPDATE_CONFIRM_RETRY_INTERVAL + 0.1)
+                expected = index < RESOURCE_UPDATE_CONFIRM_MAX_ATTEMPTS
+                self.assertEqual(dismiss_transient_overlay(task, self.frame), expected)
+            self.assertEqual(task.click.call_count, RESOURCE_UPDATE_CONFIRM_MAX_ATTEMPTS)
+            self.assertEqual(transient_overlay_diagnostics(task)["overlay_reason"], "attempt_limit")
+            task.now += RESOURCE_UPDATE_CONFIRM_RETRY_INTERVAL
+            self.assertFalse(dismiss_transient_overlay(task, self.frame))
+            self.assertEqual(task.click.call_count, RESOURCE_UPDATE_CONFIRM_MAX_ATTEMPTS)
+
+
+class TestResourceUpdateConfirmRealFrame(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        # ty: ignore[invalid-argument-type]  ok-script 3.0.36 FeatureSet.__init__ 漏标 str | None
+        cls.templates = FeatureSet(debug=False, coco_json=None, **config["template_matching"])
+        popup = cv2.imread(str(ROOT / "tests/fixtures/login/resource_update.jpg"))
+        assert popup is not None
+        cls.frame = np.zeros((1080, 1920, 3), dtype=np.uint8)
+        cls.frame[420:700, 480:1440] = popup
+        cls.ocr = ONNXPaddleOcr(
+            logger=logging.getLogger(__name__), use_angle_cls=False, use_npu=False, use_openvino=True
+        )
+
+    def make_task(self, frame):
+        executor = Mock(
+            config=config,
+            locale="zh_CN",
+            pause_start=None,
+            text_fix={},
+            ocr_po_translation=None,
+            frame=frame,
+            feature_set=self.templates,
+        )
+        executor.method.width, executor.method.height = frame.shape[1], frame.shape[0]
+        executor.device_manager.supported_ratio = 16 / 9
+        executor.blocked_by_pause.return_value = False
+        executor.ocr_lib.return_value = self.ocr
+        task = HomeDailyTask(executor, Mock())
+        task.lang = get_lang_accessor("zh_CN")
+        task.active_time = lambda: 0.0
+        task.click = Mock(return_value=True)
+        task.sleep = Mock()
+        task.log_info = Mock()
+        task.logger = Mock()
+        return task
+
+    def test_real_update_popup_clicks_confirm(self):
+        task = self.make_task(self.frame)
+        with patch("src.home.harvest.find_levelup_popup", return_value=None):
+            self.assertTrue(dismiss_transient_overlay(task, self.frame))
+        task.click.assert_called_once()
+        clicked = task.click.call_args.args[0]
+        center_x, center_y = clicked.center()
+        self.assertAlmostEqual(center_x, 1173, delta=16)
+        self.assertAlmostEqual(center_y, 670, delta=14)
+        self.assertEqual(
+            transient_overlay_diagnostics(task),
+            {"overlay_hit": RESOURCE_UPDATE_CONFIRM_OPERATOR, "overlay_reason": "clicked"},
+        )
+
+    def test_blank_frame_never_clicks(self):
+        blank = np.zeros((1080, 1920, 3), dtype=np.uint8)
+        task = self.make_task(blank)
+        with patch("src.home.harvest.find_levelup_popup", return_value=None):
+            self.assertFalse(dismiss_transient_overlay(task, blank))
+        task.click.assert_not_called()
 
 
 class TestSeedShopSwitchHome(unittest.TestCase):

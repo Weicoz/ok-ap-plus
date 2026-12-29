@@ -38,17 +38,23 @@ class UIMixin(TaskMixinBase):
     def _ui_page_appear_in_frame(self, page: Page | str, frame=None) -> bool:
         target_page = Page.get(page)
         features = target_page.check_feature
-        if features is None:
-            return False
-        check_kwargs = dict(target_page.check_kwargs)
-        if target_page.relative_box is not None:
-            # find_one 的 box 使用像素坐标，需按当前画面尺寸转换。
-            check_kwargs["box"] = self.box_of_screen(*target_page.relative_box)
-        if frame is not None:
-            check_kwargs["frame"] = frame
-        if isinstance(features, (list, tuple)):
-            return any(self.find_one(feature, **check_kwargs) is not None for feature in features)
-        return self.find_one(features, **check_kwargs) is not None
+        if features is not None:
+            check_kwargs = dict(target_page.check_kwargs)
+            if target_page.relative_box is not None:
+                # find_one 的 box 使用像素坐标，需按当前画面尺寸转换。
+                check_kwargs["box"] = self.box_of_screen(*target_page.relative_box)
+            if frame is not None:
+                check_kwargs["frame"] = frame
+            if isinstance(features, (list, tuple)):
+                if any(self.find_one(feature, **check_kwargs) is not None for feature in features):
+                    return True
+            elif self.find_one(features, **check_kwargs) is not None:
+                return True
+        check_fn = getattr(target_page, "check_fn", None)
+        if callable(check_fn):
+            current = frame if frame is not None else getattr(self, "frame", None)
+            return current is not None and bool(check_fn(current))
+        return False
 
     def ui_page_appear(self, page: Page | str) -> bool:
         """检查当前帧是否匹配指定页面的特征。"""
@@ -86,7 +92,7 @@ class UIMixin(TaskMixinBase):
         for page in Page.iter_pages():
             if (
                 page.parent is not None
-                and page.check_feature is not None
+                and (page.check_feature is not None or callable(page.check_fn))
                 and self._ui_page_appear_in_frame(page, frame)
             ):
                 return page

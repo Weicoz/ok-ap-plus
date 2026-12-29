@@ -7,6 +7,7 @@ from typing import TYPE_CHECKING, ClassVar, TypedDict
 
 from src.data.feature_list import FeatureList
 from src.image.frame_processes import make_hsv_isolator
+from src.image.home_order_page import home_order_board_visible
 from src.image.hsv_config import HSVRange
 
 if TYPE_CHECKING:
@@ -116,7 +117,7 @@ class Page:
         """校验拓扑图的完整性与有效性，返回发现的潜在问题列表。"""
         issues: list[str] = []
         for name, page in cls.all_pages.items():
-            if page.check_feature is None:
+            if page.check_feature is None and not callable(page.check_fn):
                 issues.append(f"Page '{name}' has no check_feature.")
             if not page.links:
                 issues.append(f"Page '{name}' has no outgoing links.")
@@ -166,10 +167,12 @@ class Page:
         check_kwargs: PageCheckKwargs | None = None,
         name: str | None = None,
         relative_box: tuple[float, float, float, float] | None = None,
+        check_fn: Callable[[np.ndarray], bool] | None = None,
     ):
         self.check_feature = check_feature
         self.check_kwargs: PageCheckKwargs = check_kwargs if check_kwargs is not None else {}
         self.relative_box = relative_box
+        self.check_fn = check_fn
         self.links: dict[Page, PageAction] = {}
         self._pending_links: list[tuple[PageAction, Page | str, PageAction | None]] = []
         self.parent: Page | None = None
@@ -245,6 +248,16 @@ def _click_box(x, y, to_x, to_y):
     return lambda task: task.click(task.box_of_screen(x, y, to_x, to_y))
 
 
+def _click_feature_or_box(feature, x, y, to_x, to_y):
+    def action(task):
+        match = task.find_one(feature, box=task.box_of_screen(0.0, 0.0, 1.0, 1.0))
+        if match is not None:
+            return task.click(match)
+        return task.click(task.box_of_screen(x, y, to_x, to_y))
+
+    return action
+
+
 # 白色掩码会丢掉角色按钮的深色轮廓，4K 下容易漏检。按右上角标注位置匹配完整灰度图标。
 page_main = Page(FeatureList.char_button, check_kwargs={"use_gray_scale": True})
 
@@ -282,8 +295,18 @@ page_home_building_detail = Page(FeatureList.home_production_queue, check_kwargs
 )
 
 # page_home_order
-page_home_order = Page(FeatureList.home_order_sell)
-page_home.link(_click_box(0.7917, 0.8769, 0.8130, 0.9120), page_home_order, back_button=_send_key("esc"))
+# 2026-12-29 资源更新后旧「货品出售」模板未命中订单看板，补充标题模板与卡片行兜底。
+# 入口图标模板取自既有 1080p 整图；模板缺失时仅回退到旧归一化坐标，
+# 实机改版后的实际入口位置与卡片布局仍须经游戏新帧截图核对后确认。
+page_home_order = Page(
+    [FeatureList.home_order_sell, FeatureList.home_order_title],
+    check_fn=home_order_board_visible,
+)
+page_home.link(
+    _click_feature_or_box(FeatureList.home_order_entry, 0.7917, 0.8769, 0.8130, 0.9120),
+    page_home_order,
+    back_button=_send_key("esc"),
+)
 
 # page_home_shiny_treasure
 # 购买弹窗会压暗左侧分类光圈（置信度约 0.75），0.85 阈值同时排除弹窗与其他界面误匹配。

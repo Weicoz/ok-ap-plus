@@ -1,9 +1,12 @@
 import time
 import unittest
+from collections.abc import Callable
+from pathlib import Path
 from typing import cast
 from unittest.mock import MagicMock, patch
 
-from ok import WaitFailedException
+import cv2
+from ok import Box, WaitFailedException
 from ok.task.TaskExecutor import TaskExecutor
 
 from src.core.base_game_task import BaseGameTask
@@ -18,6 +21,8 @@ from src.data.page import (
     page_home_seed_storage,
     page_home_shiny_treasure,
 )
+
+ROOT = Path(__file__).resolve().parents[1]
 
 
 class MockTask(UIMixin):
@@ -411,6 +416,33 @@ class TestRegisteredPageGraph(unittest.TestCase):
             self.assertIn(page_home, subpage.links)
         self.assertIn(page_home_seed_storage, page_home_farm_hut.links)
         self.assertIn(page_home_farm_hut, page_home_seed_storage.links)
+
+    def test_home_order_board_structural_fallback_rejects_other_pages(self):
+        board = cv2.imread(str(ROOT / "ok_templates/screenshot_20261202_023352.png"))
+        active = cv2.imread(str(ROOT / "ok_templates/screenshot_20261129_171645.png"))
+        assert board is not None and active is not None
+        task = MockTask()
+        task.find_one = MagicMock(return_value=None)
+        self.assertTrue(task._ui_page_appear_in_frame(page_home_order, board))
+        self.assertTrue(task._ui_page_appear_in_frame(page_home_order, cv2.resize(board, (1280, 720))))
+        self.assertFalse(task._ui_page_appear_in_frame(page_home_order, active))
+
+    def test_home_order_entry_uses_template_then_legacy_box_fallback(self):
+        action = cast(Callable[[MockTask], object], page_home.links[page_home_order])
+        task = MockTask()
+        task.box_of_screen = MagicMock(return_value=Box(0, 0, 1, 1))
+        entry = Box(1508, 906, 74, 74, name="home_order_entry")
+        task.find_one = MagicMock(return_value=entry)
+        task.click = MagicMock(return_value=True)
+        self.assertTrue(action(task))
+        task.click.assert_called_once_with(entry)
+
+        fallback = Box(1520, 947, 41, 38, name="legacy")
+        task.find_one = MagicMock(return_value=None)
+        task.box_of_screen = MagicMock(side_effect=[Box(0, 0, 1, 1), fallback])
+        task.click = MagicMock(return_value=True)
+        self.assertTrue(action(task))
+        task.click.assert_called_once_with(fallback)
 
 
 if __name__ == "__main__":

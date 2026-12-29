@@ -9,7 +9,7 @@
 - INV-WGC-004：失败零输入（补丁层不调用任何点击/按键/移动/置前接口，不伪造帧）。
 - INV-WGC-005：脱敏闭合（日志仅记录异常类型名，源码无宿主用户路径/手机号/凭据原文）。
 - INV-UIFIX-001：资源更新确认弹窗三重约束、5 秒节流、三次上限与语言异常 Fail-Closed 零点击。
-- INV-UIFIX-002：订单看板行带聚合容忍跨列 y 抖动、分辨率归一，且 data.page 无顶层反向图像导入。
+- INV-UIFIX-002：订单看板行带内小容差 y 聚类容忍跨列抖动并拒绝同带跨排，分辨率归一，且 data.page 无顶层反向图像导入。
 """
 
 from __future__ import annotations
@@ -932,9 +932,21 @@ def check_inv_uifix_001() -> list[str]:
     return violations
 
 
+def _imports_module(node: ast.AST, target: str) -> bool:
+    """判断顶层导入语句是否直接或按别名导入指定模块及其子模块。"""
+    if isinstance(node, ast.ImportFrom):
+        module = node.module or ""
+        qualified = [f"{module}.{alias.name}" if module else alias.name for alias in node.names]
+        return any(name == target or name.startswith(f"{target}.") for name in qualified)
+    if isinstance(node, ast.Import):
+        return any(alias.name == target or alias.name.startswith(f"{target}.") for alias in node.names)
+    return False
+
+
 def check_inv_uifix_002() -> list[str]:
-    """订单看板行带聚合、分辨率归一与无顶层反向图像导入。"""
+    """订单看板行带内小容差 y 聚类、分辨率归一与无顶层反向图像导入。"""
     violations: list[str] = []
+    import cv2
     import numpy as np
 
     from src.image.home_items import reference_frame
@@ -943,12 +955,8 @@ def check_inv_uifix_002() -> list[str]:
 
     page_tree = ast.parse((REPO_ROOT / "src" / "data" / "page.py").read_text(encoding="utf-8"))
     for node in page_tree.body:
-        if isinstance(node, ast.ImportFrom) and (node.module or "").startswith("src.image.home_order_page"):
+        if _imports_module(node, "src.image.home_order_page"):
             violations.append("INV-UIFIX-002 data.page top-level reverse import of home_order_page")
-        if isinstance(node, ast.Import):
-            for alias in node.names:
-                if alias.name.startswith("src.image.home_order_page"):
-                    violations.append("INV-UIFIX-002 data.page top-level reverse import of home_order_page")
 
     frame = np.zeros((1080, 1920, 3), dtype=np.uint8)
     with patch(
@@ -957,6 +965,12 @@ def check_inv_uifix_002() -> list[str]:
     ):
         if not home_order_board_visible(frame):
             violations.append("INV-UIFIX-002 cross-column y jitter rejected")
+    with patch(
+        "src.image.home_order_page.board_row",
+        return_value=[Card(793, 323, 1, True), Card(1095, 320, 2, True)],
+    ):
+        if not home_order_board_visible(frame):
+            violations.append("INV-UIFIX-002 3px y jitter boundary rejected")
     with patch(
         "src.image.home_order_page.board_row",
         return_value=[Card(793, 322, 1, True), Card(793, 323, 2, True)],
@@ -969,27 +983,62 @@ def check_inv_uifix_002() -> list[str]:
     ):
         if home_order_board_visible(frame):
             violations.append("INV-UIFIX-002 split rows accepted")
+    with patch(
+        "src.image.home_order_page.board_row",
+        return_value=[Card(793, 323, 1, True), Card(1095, 313, 2, True)],
+    ):
+        if home_order_board_visible(frame):
+            violations.append("INV-UIFIX-002 over-tolerance y spread accepted")
+    with patch(
+        "src.image.home_order_page.board_row",
+        return_value=[Card(793, 304, 3, True), Card(1095, 269, 3, False)],
+    ):
+        if home_order_board_visible(frame):
+            violations.append("INV-UIFIX-002 same-band 35px spread accepted")
+
+    board_frame = cv2.imread(str(REPO_ROOT / "ok_templates" / "screenshot_20261202_023352.png"))
+    if board_frame is None:
+        violations.append("INV-UIFIX-002 real order board fixture missing")
+    elif not home_order_board_visible(board_frame):
+        violations.append("INV-UIFIX-002 real order board frame rejected")
+    world_frame = cv2.imread(str(REPO_ROOT / "ok_templates" / "3.png"))
+    if world_frame is None:
+        violations.append("INV-UIFIX-002 open world fixture missing")
+    elif home_order_board_visible(world_frame):
+        violations.append("INV-UIFIX-002 open world frame accepted as order board")
 
     rng = random.Random(122541)
     columns = (793, 1095, 1398, 1700)
+    outcomes: set[bool] = set()
     with patch("src.image.home_order_page.board_row") as board_row_mock:
-        for _ in range(120):
+        for _ in range(240):
+            low, high = rng.choice(_BOARD_ROW_Y_BANDS)
+            anchor_y = rng.randint(low, high)
             cards = []
             for _ in range(rng.randint(0, 6)):
                 x = rng.choice((*columns, 0, -10))
-                low, high = rng.choice(_BOARD_ROW_Y_BANDS)
-                cards.append(Card(x, rng.randint(low, high), rng.randint(1, 3), False))
+                if rng.random() < 0.55:
+                    y = min(max(anchor_y + rng.randint(-12, 12), low), high)
+                else:
+                    y = rng.randint(low, high)
+                cards.append(Card(x, y, rng.randint(1, 3), False))
             board_row_mock.return_value = cards
-            columns_by_band: dict[int, set[int]] = {}
-            for card in cards:
-                if card.x <= 0:
-                    continue
-                for index, (low, high) in enumerate(_BOARD_ROW_Y_BANDS):
-                    if low <= card.y <= high:
-                        columns_by_band.setdefault(index, set()).add(card.x)
-            expected = any(len(cols) >= 2 for cols in columns_by_band.values())
+            valid = [card for card in cards if card.x > 0]
+            expected = False
+            for band_low, band_high in _BOARD_ROW_Y_BANDS:
+                band_cards = [card for card in valid if band_low <= card.y <= band_high]
+                for anchor in band_cards:
+                    cluster_columns = {card.x for card in band_cards if abs(card.y - anchor.y) <= 5}
+                    if len(cluster_columns) >= 2:
+                        expected = True
+                        break
+                if expected:
+                    break
+            outcomes.add(expected)
             if home_order_board_visible(frame) != expected:
-                violations.append("INV-UIFIX-002 row band aggregation property wrong")
+                violations.append("INV-UIFIX-002 tolerance y clustering property wrong")
+    if outcomes != {True, False}:
+        violations.append("INV-UIFIX-002 random tolerance clustering did not cover both outcomes")
 
     for height, width, channels in ((720, 1280, 3), (1080, 1920, 3), (1440, 2560, 3), (900, 1600, 4)):
         normalized = reference_frame(np.zeros((height, width, channels), dtype=np.uint8))
@@ -1032,7 +1081,7 @@ def check_all_invariants() -> dict[str, object]:
             "INV-WGC-007: WGC empty-frame fallback to BitBlt_RenderFull is bounded, forward-only and failure-safe",
             "INV-WGC-008: failure evidence (paused/frame_none/fallback) is retained, redacted and zero-input",
             "INV-UIFIX-001: resource update confirm requires template+text+below-body position, 5s throttle, 3-attempt cap and fail-closed",
-            "INV-UIFIX-002: order board row-band aggregation tolerates y jitter, normalizes resolution and keeps data.page free of top-level image imports",
+            "INV-UIFIX-002: order board small-tolerance y clustering tolerates cross-column jitter, rejects same-band split rows, normalizes resolution and keeps data.page free of top-level image imports",
         ],
     }
 

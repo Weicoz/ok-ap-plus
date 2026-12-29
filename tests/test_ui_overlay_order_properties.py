@@ -27,6 +27,8 @@ from src.plus.ui_overlays import (
 )
 
 ROOT = Path(__file__).resolve().parents[1]
+# 期望模型按语义独立实现：行带只过滤候选，同带内按 ±5 px 邻域聚类并至少两列。
+_SAME_ROW_Y_TOLERANCE = 5
 
 _LANG_OK = get_lang_accessor("zh_CN")
 _LANGS = {
@@ -257,34 +259,41 @@ class TestResourceUpdateOverlayProperties(unittest.TestCase):
 
 
 class TestHomeOrderBoardProperties(unittest.TestCase):
-    """校验行带聚合容忍跨列 y 抖动，以及分辨率归一后的识别性质。"""
+    """校验小容差 y 聚类容忍跨列抖动、拒绝同带跨排，以及分辨率归一后的识别性质。"""
 
     def test_property_row_band_aggregation_240_random_card_sets(self):
         rng = random.Random(122536)
         frame = np.zeros((1080, 1920, 3), dtype=np.uint8)
         columns = (793, 1095, 1398, 1700)
+        outcomes: set[bool] = set()
         with patch("src.image.home_order_page.board_row") as board_row_mock:
             for _ in range(240):
+                low, high = rng.choice(_BOARD_ROW_Y_BANDS)
+                anchor_y = rng.randint(low, high)
                 cards = []
                 for _ in range(rng.randint(0, 7)):
                     x = rng.choice((*columns, 0, -10, 999))
-                    low, high = rng.choice(_BOARD_ROW_Y_BANDS)
-                    y = rng.randint(low, high)
+                    if rng.random() < 0.55:
+                        y = min(max(anchor_y + rng.randint(-12, 12), low), high)
+                    else:
+                        y = rng.randint(low, high)
                     cards.append(Card(x, y, rng.randint(1, 3), rng.choice((True, False))))
                 board_row_mock.return_value = cards
                 expected = self._band_columns_visible(cards)
+                outcomes.add(expected)
                 self.assertEqual(home_order_board_visible(frame), expected, msg=str(cards))
+        self.assertEqual(outcomes, {True, False})
 
     @staticmethod
     def _band_columns_visible(cards: list[Card]) -> bool:
-        columns_by_band: dict[int, set[int]] = {}
-        for card in cards:
-            if card.x <= 0:
-                continue
-            for index, (low, high) in enumerate(_BOARD_ROW_Y_BANDS):
-                if low <= card.y <= high:
-                    columns_by_band.setdefault(index, set()).add(card.x)
-        return any(len(columns) >= 2 for columns in columns_by_band.values())
+        valid = [card for card in cards if card.x > 0]
+        for low, high in _BOARD_ROW_Y_BANDS:
+            band_cards = [card for card in valid if low <= card.y <= high]
+            for anchor in band_cards:
+                columns = {card.x for card in band_cards if abs(card.y - anchor.y) <= _SAME_ROW_Y_TOLERANCE}
+                if len(columns) >= 2:
+                    return True
+        return False
 
     def test_minimal_counterexample_cross_column_y_jitter(self):
         frame = np.zeros((1080, 1920, 3), dtype=np.uint8)
@@ -294,12 +303,22 @@ class TestHomeOrderBoardProperties(unittest.TestCase):
         single_column = [Card(793, 322, 1, True), Card(793, 323, 2, True)]
         with patch("src.image.home_order_page.board_row", return_value=single_column):
             self.assertFalse(home_order_board_visible(frame))
+        boundary = [Card(793, 323, 1, True), Card(1095, 320, 2, True)]
+        with patch("src.image.home_order_page.board_row", return_value=boundary):
+            self.assertTrue(home_order_board_visible(frame))
+        over_tolerance = [Card(793, 323, 1, True), Card(1095, 313, 2, True)]
+        with patch("src.image.home_order_page.board_row", return_value=over_tolerance):
+            self.assertFalse(home_order_board_visible(frame))
+        same_band_far = [Card(793, 304, 3, True), Card(1095, 269, 3, False)]
+        with patch("src.image.home_order_page.board_row", return_value=same_band_far):
+            self.assertFalse(home_order_board_visible(frame))
 
     def test_property_board_recognition_is_resolution_invariant_60_scales(self):
         rng = random.Random(122537)
         board = cv2.imread(str(ROOT / "ok_templates/screenshot_20261202_023352.png"))
         other = cv2.imread(str(ROOT / "ok_templates/screenshot_20261129_171645.png"))
-        assert board is not None and other is not None
+        world = cv2.imread(str(ROOT / "ok_templates/3.png"))
+        assert board is not None and other is not None and world is not None
         for _ in range(60):
             height = rng.randint(700, 1600)
             width = height * 16 // 9
@@ -314,6 +333,9 @@ class TestHomeOrderBoardProperties(unittest.TestCase):
         for height in (720, 900, 1080, 1440):
             scaled_other = cv2.resize(other, (height * 16 // 9, height), interpolation=cv2.INTER_AREA)
             self.assertFalse(home_order_board_visible(scaled_other))
+            scaled_world = cv2.resize(world, (height * 16 // 9, height), interpolation=cv2.INTER_AREA)
+            self.assertFalse(home_order_board_visible(scaled_world))
+        self.assertFalse(home_order_board_visible(world))
         self.assertFalse(home_order_board_visible(None))
         self.assertFalse(home_order_board_visible(np.zeros((1080, 1920), dtype=np.uint8)))
 

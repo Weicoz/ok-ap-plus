@@ -130,9 +130,10 @@ Python 模块文件统一用 `snake_case.py`，`tests/` 中的测试文件用 `t
 同一弹窗仍在时，至少间隔 5 秒才重试确认。
 任务导航与 MCP 预检（`src/plus/ui_overlays.py`）也处理资源更新确认弹窗：只有
 `confirm_button` 模板、正文 `resource_update` 多语言模式和确认按钮位于正文下方同时成立时
-才点击`确定`，同一弹窗 5 秒节流、最多 3 次；缺少匹配文本、OCR 异常或达到上限时保持
-Fail-Closed，并记录 `resource_update_confirm` 与
-`resource_update_confirm_template` 诊断。
+才点击`确定`，同一弹窗 5 秒节流、最多 3 次。缺少匹配文本配置（`missing_update_matchers`）、
+OCR 异常、按钮位置无效或达到上限时保持 Fail-Closed 并记录 `resource_update_confirm` 与
+`resource_update_confirm_template` 诊断；正文与更新语义不匹配（`text_not_update`）时
+零点击且不进入 Fail-Closed 短路，继续检测既有弹窗，并记录同名字段诊断。
 
 本机启动检查、后台识别、路线录制和手动截图都允许窗口被遮挡。游戏最小化时，
 取帧前用 `SW_SHOWNOACTIVATE` 还原，确认窗口身份并刷新客户区尺寸，不抢占前台焦点。
@@ -204,7 +205,7 @@ Fail-Closed，并记录 `resource_update_confirm` 与
 加载结束后，连续未识别页面的时间超过 `page_not_found_tolerance` 才会触发
 `PageNotFoundError`。加载耗时仍计入导航总时限 `time_out`。
 `page_home_order` 同时接受 `home_order_sell`、`home_order_title` 模板与
-`home_order_board_visible` 的卡片行结构兜底（同一首排或下排至少两列徽章可见）。
+`home_order_board_visible` 的卡片行结构兜底（同一首排或下排的小容差 y 簇内至少两列徽章可见）。
 从家园中枢进入时优先匹配 `home_order_entry` 图标模板并点击其当前位置；
 模板缺失时才回退到原来的归一化坐标。该图标模板取自既有 1080p 整图，
 若实机改版调整了入口图标或牌面几何，须先用内置模板页在订单看板实机新帧截图核对并重新标注。

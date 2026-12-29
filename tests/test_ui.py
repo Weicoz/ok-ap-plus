@@ -426,12 +426,15 @@ class TestRegisteredPageGraph(unittest.TestCase):
     def test_home_order_board_structural_fallback_rejects_other_pages(self):
         board = cv2.imread(str(ROOT / "ok_templates/screenshot_20261202_023352.png"))
         active = cv2.imread(str(ROOT / "ok_templates/screenshot_20261129_171645.png"))
-        assert board is not None and active is not None
+        world = cv2.imread(str(ROOT / "ok_templates/3.png"))
+        assert board is not None and active is not None and world is not None
         task = MockTask()
         task.find_one = MagicMock(return_value=None)
         self.assertTrue(task._ui_page_appear_in_frame(page_home_order, board))
         self.assertTrue(task._ui_page_appear_in_frame(page_home_order, cv2.resize(board, (1280, 720))))
         self.assertFalse(task._ui_page_appear_in_frame(page_home_order, active))
+        self.assertFalse(task._ui_page_appear_in_frame(page_home_order, world))
+        self.assertFalse(home_order_board_visible(world))
 
     def test_home_order_page_registers_sell_and_title_features(self):
         features = page_home_order.check_feature
@@ -443,11 +446,14 @@ class TestRegisteredPageGraph(unittest.TestCase):
         frame = np.zeros((1080, 1920, 3), dtype=np.uint8)
         cases = (
             ([Card(793, 322, 1, True), Card(1095, 320, 2, True), Card(1398, 323, 3, False)], True),
+            ([Card(793, 323, 1, True), Card(1095, 320, 2, True)], True),
             ([Card(1095, 593, 2, True), Card(1398, 591, 2, True)], True),
             ([Card(793, 322, 1, True), Card(793, 323, 2, True)], False),
             ([Card(793, 322, 1, True), Card(1095, 593, 2, True)], False),
             ([Card(0, 322, 1, True), Card(793, 322, 2, True)], False),
             ([Card(793, 322, 1, True)], False),
+            ([Card(793, 323, 1, True), Card(1095, 313, 2, True)], False),
+            ([Card(793, 304, 3, True), Card(1095, 269, 3, False)], False),
         )
         with patch("src.image.home_order_page.board_row") as board_row_mock:
             for index, (cards, expected) in enumerate(cases):

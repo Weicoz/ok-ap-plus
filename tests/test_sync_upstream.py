@@ -196,6 +196,9 @@ class SyncUpstreamTestCase(unittest.TestCase):
         # Ensure upstream *-plus.* tag (if any ever existed) is excluded from tag push.
         _git(self.upstream_work, "tag", "v0.10.2-plus.99")
         _git(self.upstream_work, "push", "origin", "v0.10.2-plus.99")
+        # Ensure personal -plus-YYYYMMDD release tags are excluded from tag push too.
+        _git(self.upstream_work, "tag", "v0.10.2-plus-20261230")
+        _git(self.upstream_work, "push", "origin", "v0.10.2-plus-20261230")
 
         code, result = sync_upstream.sync_upstream(
             repo_root=self.work,
@@ -225,6 +228,12 @@ class SyncUpstreamTestCase(unittest.TestCase):
         self.assertIn("v0.10.2", origin_tags)
         self.assertIn("v0.10.1-plus.1", origin_tags)
         self.assertNotIn("v0.10.2-plus.99", origin_tags)
+        self.assertNotIn("v0.10.2-plus-20261230", origin_tags)
+
+    def test_is_upstream_release_tag_excludes_personal_plus_formats(self) -> None:
+        self.assertTrue(sync_upstream.is_upstream_release_tag("v0.12.5"))
+        self.assertFalse(sync_upstream.is_upstream_release_tag("v0.10.1-plus.1"))
+        self.assertFalse(sync_upstream.is_upstream_release_tag("v0.12.4-plus-20261229"))
 
     def test_sync_merge_strategy_and_push(self) -> None:
         _write_commit(self.work, {"scripts/my_ext.py": "# ext\n"}, "feat: local extension")

@@ -20,7 +20,7 @@
 ### 版本标签规范
 
 - 上游 release tag 保持原样同步（如 `v0.10.2`）。
-- 个人稳定发布标签统一采用 `<上游版本>-plus.<N>` 格式（如 `v0.10.2-plus.1`），与上游标签天然隔离。
+- 个人稳定发布标签统一采用 `<上游版本>-plus-YYYYMMDD` 格式（`Asia/Shanghai` 当日，如 `v0.11.3-plus-20261219`），与上游标签天然隔离；严禁强推覆盖已有 tag。
 
 ## 二、上游实时对齐机制
 
@@ -29,7 +29,7 @@
 工作流文件位于 [`.github/workflows/sync-upstream-main.yml`](../.github/workflows/sync-upstream-main.yml)：
 
 - **触发方式**：每 6 小时自动执行一次（`cron: "15 */6 * * *"`），同时支持在 Actions 页面手动触发 `workflow_dispatch`。
-- **同步范围**：仅 `--ff-only` 快进更新 `origin/main`，并同步上游新增的 `v*` 标签（自动排除 `*-plus.*`）。
+- **同步范围**：仅 `--ff-only` 快进更新 `origin/main`，并同步上游新增的 `v*` 标签（自动排除个人 `*-plus.*` 与 `*-plus-*` 标签）。
 - **安全边界**：绝不自动修改或强推 `plus` 与 `local-dev`，只在 Step Summary 中输出落后提交数、最新上游 tag 与潜在文件重叠清单。
 
 ### 2. 本地一键对齐脚本

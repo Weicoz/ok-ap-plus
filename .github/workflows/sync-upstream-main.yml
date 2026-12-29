@@ -59,12 +59,12 @@ jobs:
             main_status="up_to_date"
           fi
 
-          # Collect upstream release tags (v*, excluding *-plus.*) not yet on origin
+          # Collect upstream release tags (v*, excluding personal *-plus.* and *-plus-*) not yet on origin
           mapfile -t upstream_tags < <(
             git ls-remote --tags --refs upstream 'refs/tags/v*' \
               | awk '{print $2}' \
               | sed 's#^refs/tags/##' \
-              | grep -v -- '-plus\.' \
+              | grep -Ev -- '-plus[.-]' \
               | sort -V
           )
           mapfile -t origin_tags < <(

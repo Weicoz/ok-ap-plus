@@ -6,6 +6,13 @@ import numpy as np
 from src.image.combat_hud import hud_crop
 
 TAB_ROWS = (378, 490, 601)
+# 1.0.0.30「更多」新增云游戏，变为四图标横向等距排列（云游戏/帕米邮局/心愿清单/客服）。
+MORE_ICON_XS_4 = (664, 860, 1056, 1252)
+# 旧版「更多」三图标排列（帕米邮局/心愿清单/客服）。
+MORE_ICON_XS_3 = (763, 960, 1155)
+POST_BUTTON_Y = 587
+POST_BADGE_ROI_4 = (865, 530, 912, 581)
+POST_BADGE_ROI_3 = (768, 530, 815, 581)
 
 
 def _white(image, level=200):
@@ -30,16 +37,44 @@ def more_badge(frame):
     return any(_badges(frame, 966, 968, 1010, 1017))
 
 
-def more_visible(frame):
-    # 邮局、心愿清单、客服三个图标和底部蓝色返回键。
+def _more_back_visible(frame):
     back = hud_crop(frame, 934, 980, 986, 1025)
-    return cv2.countNonZero(cv2.inRange(back, (180, 150, 35), (255, 255, 185))) > 120 and all(
-        130 < _white(hud_crop(frame, x - 20, 560, x + 20, 609)) < 900 for x in (763, 960, 1155)
-    )
+    return cv2.countNonZero(cv2.inRange(back, (180, 150, 35), (255, 255, 185))) > 120
+
+
+def _more_layout(frame):
+    """返回「更多」子菜单图标数（1.0.0.30 为 4，旧版为 3），非「更多」画面返回 None。"""
+    if not _more_back_visible(frame):
+        return None
+    if all(130 < _white(hud_crop(frame, x - 20, 560, x + 20, 609)) < 900 for x in MORE_ICON_XS_4):
+        return 4
+    if all(130 < _white(hud_crop(frame, x - 20, 560, x + 20, 609)) < 900 for x in MORE_ICON_XS_3):
+        return 3
+    return None
+
+
+def more_visible(frame):
+    # 兼容 1.0.0.30 四图标（云游戏/邮局/心愿清单/客服）与旧版三图标布局及底部青色返回键。
+    return _more_layout(frame) is not None
+
+
+def post_button_center(frame):
+    """返回当前「更多」布局下帕米邮局按钮中心 (x, y)，非「更多」画面返回 None。"""
+    layout = _more_layout(frame)
+    if layout == 4:
+        return (MORE_ICON_XS_4[1], POST_BUTTON_Y)
+    if layout == 3:
+        return (MORE_ICON_XS_3[0], POST_BUTTON_Y)
+    return None
 
 
 def post_badge(frame):
-    return any(_badges(frame, 768, 530, 815, 581))
+    layout = _more_layout(frame)
+    if layout == 4:
+        return any(_badges(frame, *POST_BADGE_ROI_4))
+    if layout == 3:
+        return any(_badges(frame, *POST_BADGE_ROI_3))
+    return False
 
 
 def selected_tab(frame):

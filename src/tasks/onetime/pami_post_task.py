@@ -38,8 +38,8 @@ class PamiPostTask(BaseGameTask):
                 return None  # 信封尚未飞入，不能把空白过渡帧当成完成。
             return "clear", None
 
-        if ui.more_visible(frame):
-            return ("post", (763, 587)) if ui.post_badge(frame) else ("no_post", None)
+        if (post_center := ui.post_button_center(frame)) is not None:
+            return ("post", post_center) if ui.post_badge(frame) else ("no_post", None)
         if self._ui_page_appear_in_frame(page_menu, frame):
             return ("more", (960, 1021)) if ui.more_badge(frame) else ("no_more", None)
         if self._ui_page_appear_in_frame(page_main, frame):

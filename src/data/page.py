@@ -7,7 +7,6 @@ from typing import TYPE_CHECKING, ClassVar, TypedDict
 
 from src.data.feature_list import FeatureList
 from src.image.frame_processes import make_hsv_isolator
-from src.image.home_order_page import home_order_board_visible
 from src.image.hsv_config import HSVRange
 
 if TYPE_CHECKING:
@@ -258,6 +257,13 @@ def _click_feature_or_box(feature, x, y, to_x, to_y):
     return action
 
 
+def _home_order_board_visible(frame: np.ndarray) -> bool:
+    """延迟导入图像识别，避免 data.page 与 image.home_items 初始化时循环依赖。"""
+    from src.image.home_order_page import home_order_board_visible
+
+    return home_order_board_visible(frame)
+
+
 # 白色掩码会丢掉角色按钮的深色轮廓，4K 下容易漏检。按右上角标注位置匹配完整灰度图标。
 page_main = Page(FeatureList.char_button, check_kwargs={"use_gray_scale": True})
 
@@ -300,7 +306,7 @@ page_home_building_detail = Page(FeatureList.home_production_queue, check_kwargs
 # 实机改版后的实际入口位置与卡片布局仍须经游戏新帧截图核对后确认。
 page_home_order = Page(
     [FeatureList.home_order_sell, FeatureList.home_order_title],
-    check_fn=home_order_board_visible,
+    check_fn=_home_order_board_visible,
 )
 page_home.link(
     _click_feature_or_box(FeatureList.home_order_entry, 0.7917, 0.8769, 0.8130, 0.9120),

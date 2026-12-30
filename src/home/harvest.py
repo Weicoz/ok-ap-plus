@@ -57,6 +57,7 @@ def _plus_particle_cap_overlay_active(task) -> bool:
 
 def claim_home(task):
     """收获结果出现后才记为完成，徽标残留不能触发重复收获。"""
+    task.last_home_levelup_clicks = 0
     frame = task.next_frame()
     if not find_levelup_popup(task, frame):
         # 先核实建筑列表已退出，再按日常任务的节奏进入家园。
@@ -171,3 +172,5 @@ def claim_home(task):
             f"completed={len(completed)} pending={pending is not None}"
         )
         raise
+    finally:
+        task.last_home_levelup_clicks = levelup_clicks

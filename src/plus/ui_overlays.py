@@ -155,6 +155,15 @@ def _can_detect(task: _Dynamic, frame: _Dynamic) -> bool:
     return getattr(executor, "feature_set", None) is not None
 
 
+def _record_detection_skipped(task: _Dynamic, frame: _Dynamic) -> None:
+    shape = getattr(frame, "shape", None)
+    if frame is None or not isinstance(shape, tuple) or len(shape) < 2:
+        reason = "empty_or_invalid_frame"
+    else:
+        reason = "detector_unavailable"
+    _set_diagnostic(task, hit="none", reason=reason)
+
+
 def _label_matchers(task: _Dynamic, key: str) -> list[_Dynamic]:
     lang = getattr(task, "lang", None)
     if lang is None:
@@ -167,14 +176,21 @@ def _label_matchers(task: _Dynamic, key: str) -> list[_Dynamic]:
 
 
 def _resource_update_patterns(task: _Dynamic) -> list[_Dynamic]:
-    lang = getattr(task, "lang", None)
-    if lang is None:
-        lang = get_lang_accessor(task)
-    module = getattr(lang, "login", None)
-    matchers_for_all_locales = getattr(module, "matchers_for_all_locales", None)
-    if not callable(matchers_for_all_locales):
+    """读取资源更新正文匹配模式；语言配置缺失或异常时按空列表 Fail-Closed。"""
+    try:
+        lang = getattr(task, "lang", None)
+        if lang is None:
+            lang = get_lang_accessor(task)
+        module = getattr(lang, "login", None)
+        matchers_for_all_locales = getattr(module, "matchers_for_all_locales", None)
+        if not callable(matchers_for_all_locales):
+            return []
+        return list(matchers_for_all_locales("resource_update"))
+    except _CONTROL_EXCEPTIONS:
+        raise
+    except Exception as exc:
+        logger.debug(f"resource_update matcher lookup skipped: {type(exc).__name__}")
         return []
-    return list(matchers_for_all_locales("resource_update"))
 
 
 def _matches_label(name: _Dynamic, matchers: list[_Dynamic]) -> bool:
@@ -618,6 +634,7 @@ def _click_overlay_target(task: _Dynamic, name: str, target: _Dynamic) -> bool:
 def dismiss_element_particle_cap_overlay(task: _Dynamic, frame: _Dynamic) -> bool:
     """仅处理元素微粒上限警告框；确认双重约束后只点击取消，其它界面返回 False。"""
     if not _can_detect(task, frame):
+        _record_detection_skipped(task, frame)
         return False
     outcome = _handle_element_particle_cap_probe(task, frame, _probe_element_particle_cap(task, frame))
     if not isinstance(outcome, tuple):
@@ -629,6 +646,7 @@ def dismiss_element_particle_cap_overlay(task: _Dynamic, frame: _Dynamic) -> boo
 def dismiss_transient_overlay(task: _Dynamic, frame: _Dynamic) -> bool:
     """识别并安全关闭已知过渡/警告弹窗；仅在真实发起一次点击时返回 True。"""
     if not _can_detect(task, frame):
+        _record_detection_skipped(task, frame)
         return False
     detected = _detect_overlay(task, frame)
     if not isinstance(detected, tuple):

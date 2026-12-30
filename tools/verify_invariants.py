@@ -8,6 +8,8 @@
   真实用户暂停/非独占/owner 不匹配仍阻塞，且跨线程 sleep/next_frame 有界返回）。
 - INV-WGC-004：失败零输入（补丁层不调用任何点击/按键/移动/置前接口，不伪造帧）。
 - INV-WGC-005：脱敏闭合（日志仅记录异常类型名，源码无宿主用户路径/手机号/凭据原文）。
+- INV-UIFIX-001：资源更新确认弹窗三重约束、5 秒节流、三次上限与语言异常 Fail-Closed 零点击。
+- INV-UIFIX-002：订单看板行带内小容差 y 聚类容忍跨列抖动并拒绝同带跨排，分辨率归一，且 data.page 无顶层反向图像导入。
 """
 
 from __future__ import annotations
@@ -790,7 +792,7 @@ def check_inv_wgc_008() -> list[str]:
     ):
         if key not in evidence:
             violations.append(f"INV-WGC-008 evidence missing key: {key}")
-    capture = evidence.get("capture") or {}
+    capture = cast(dict[str, Any], evidence.get("capture") or {})
     for key in (
         "capture_backend",
         "capture_render_full",
@@ -813,6 +815,241 @@ def check_inv_wgc_008() -> list[str]:
     return violations
 
 
+def check_inv_uifix_001() -> list[str]:
+    """资源更新确认弹窗三重约束、节流、上限与语言异常 Fail-Closed。"""
+    violations: list[str] = []
+    from ok import Box
+
+    from src.data.feature_list import FeatureList
+    from src.data.lang import get_lang_accessor
+    from src.plus import ui_overlays
+
+    class _Task:
+        def __init__(self, confirm, *, template_hit=True, ocr_text="需要更新408.17M的游戏资源", lang=None):
+            self.executor = SimpleNamespace(feature_set=object())
+            self.safe_box = object()
+            self.template_hit = template_hit
+            self.confirm = confirm
+            self.ocr_text = ocr_text
+            self.lang = get_lang_accessor("zh_CN") if lang is None else lang
+            self.now = 0.0
+            self.clicks = []
+            self.sleep = Mock()
+            self.box_of_screen = Mock(return_value="probe_box")
+            self.find_one = Mock(side_effect=self._find_one)
+            self.find_panel_close_button = Mock(return_value=None)
+            self.ocr = Mock(side_effect=self._ocr)
+            self.click = Mock(side_effect=self._click)
+
+        def active_time(self):
+            return self.now
+
+        def _find_one(self, feature_name=None, **kwargs):
+            if self.template_hit and feature_name == FeatureList.confirm_button:
+                return self.confirm
+            return None
+
+        def _ocr(self, *args, **kwargs):
+            if isinstance(self.ocr_text, Exception):
+                raise self.ocr_text
+            return [Box(800, 520, 400, 30, name=self.ocr_text)]
+
+        def _click(self, target):
+            self.clicks.append(target)
+            return True
+
+    frame = SimpleNamespace(shape=(1080, 1920, 3))
+    body_bottom = 1080 * ui_overlays._RESOURCE_UPDATE_CONFIRM_BODY_REGION[3]
+    with (
+        patch("src.home.harvest.find_levelup_popup", return_value=None),
+        patch("src.plus.ui_overlays.logger"),
+    ):
+        above = _Task(Box(1161, 500, 24, 21, name="confirm_button"))
+        if above.confirm.center()[1] >= body_bottom:
+            violations.append("INV-UIFIX-001 test fixture button not above body bottom")
+        if ui_overlays.dismiss_transient_overlay(above, frame) or above.clicks:
+            violations.append("INV-UIFIX-001 confirm button above body bottom clicked")
+        if ui_overlays.transient_overlay_diagnostics(above).get("overlay_reason") != "button_position_invalid":
+            violations.append("INV-UIFIX-001 above-body button reason wrong")
+
+        miss = _Task(Box(1161, 659, 24, 21, name="confirm_button"), template_hit=False)
+        if ui_overlays.dismiss_transient_overlay(miss, frame) or miss.ocr.called or miss.clicks:
+            violations.append("INV-UIFIX-001 body-only match clicked or ran OCR")
+
+        mismatch = _Task(Box(1161, 659, 24, 21, name="confirm_button"), ocr_text="是否退出游戏？")
+        if ui_overlays.dismiss_transient_overlay(mismatch, frame) or mismatch.clicks:
+            violations.append("INV-UIFIX-001 mismatched dialog clicked")
+
+        broken_lang = SimpleNamespace(
+            login=SimpleNamespace(matchers_for_all_locales=Mock(side_effect=RuntimeError("lang unavailable")))
+        )
+        broken = _Task(Box(1161, 659, 24, 21, name="confirm_button"), lang=broken_lang)
+        if ui_overlays.dismiss_transient_overlay(broken, frame) or broken.clicks or broken.ocr.called:
+            violations.append("INV-UIFIX-001 lang failure did not fail closed")
+        if ui_overlays.transient_overlay_diagnostics(broken).get("overlay_reason") != "missing_update_matchers":
+            violations.append("INV-UIFIX-001 lang failure reason wrong")
+
+        throttled = _Task(Box(1161, 659, 24, 21, name="confirm_button"))
+        throttled.now = 10.0
+        if not ui_overlays.dismiss_transient_overlay(throttled, frame) or len(throttled.clicks) != 1:
+            violations.append("INV-UIFIX-001 first valid confirm not clicked")
+        throttled.now = 10.0 + ui_overlays.RESOURCE_UPDATE_CONFIRM_RETRY_INTERVAL - 0.1
+        if ui_overlays.dismiss_transient_overlay(throttled, frame) or len(throttled.clicks) != 1:
+            violations.append("INV-UIFIX-001 retry inside 5s throttle clicked")
+        if len(getattr(throttled, "_plus_resource_update_confirm_attempts", [])) != 1:
+            violations.append("INV-UIFIX-001 throttled retry recorded an attempt")
+        throttled.now = 10.0 + ui_overlays.RESOURCE_UPDATE_CONFIRM_RETRY_INTERVAL
+        if not ui_overlays.dismiss_transient_overlay(throttled, frame) or len(throttled.clicks) != 2:
+            violations.append("INV-UIFIX-001 retry after 5s not allowed")
+        for _ in range(2):
+            throttled.now += ui_overlays.RESOURCE_UPDATE_CONFIRM_RETRY_INTERVAL + 0.1
+            ui_overlays.dismiss_transient_overlay(throttled, frame)
+        if len(throttled.clicks) != ui_overlays.RESOURCE_UPDATE_CONFIRM_MAX_ATTEMPTS:
+            violations.append(f"INV-UIFIX-001 attempt cap wrong: {len(throttled.clicks)}")
+        throttled.now += ui_overlays.RESOURCE_UPDATE_CONFIRM_RETRY_INTERVAL + 0.1
+        if ui_overlays.dismiss_transient_overlay(throttled, frame) or len(throttled.clicks) != 3:
+            violations.append("INV-UIFIX-001 click after attempt limit")
+        if ui_overlays.transient_overlay_diagnostics(throttled).get("overlay_reason") != "attempt_limit":
+            violations.append("INV-UIFIX-001 attempt limit reason wrong")
+
+        rng = random.Random(122540)
+        for _ in range(120):
+            task = _Task(Box(1161, 659, 24, 21, name="confirm_button"))
+            click_times: list[float] = []
+            for _ in range(rng.randint(1, 8)):
+                task.now += rng.choice((0.0, rng.uniform(0.0, 4.99), 5.0, rng.uniform(5.0, 15.0)))
+                task.template_hit = rng.random() < 0.75
+                task.ocr_text = rng.choice(("需要更新408.17M的游戏资源", "是否退出游戏？", RuntimeError("ocr down")))
+                clicked = ui_overlays.dismiss_transient_overlay(task, frame)
+                if clicked:
+                    if not task.template_hit or task.ocr_text != "需要更新408.17M的游戏资源":
+                        violations.append("INV-UIFIX-001 click without triple constraints")
+                    if click_times and task.now - click_times[-1] < ui_overlays.RESOURCE_UPDATE_CONFIRM_RETRY_INTERVAL:
+                        violations.append("INV-UIFIX-001 5s throttle violated")
+                    click_times.append(task.now)
+                if len(task.clicks) > ui_overlays.RESOURCE_UPDATE_CONFIRM_MAX_ATTEMPTS:
+                    violations.append("INV-UIFIX-001 attempt limit exceeded")
+    return violations
+
+
+def _imports_module(node: ast.AST, target: str) -> bool:
+    """判断顶层导入语句是否直接或按别名导入指定模块及其子模块。"""
+    if isinstance(node, ast.ImportFrom):
+        module = node.module or ""
+        qualified = [f"{module}.{alias.name}" if module else alias.name for alias in node.names]
+        return any(name == target or name.startswith(f"{target}.") for name in qualified)
+    if isinstance(node, ast.Import):
+        return any(alias.name == target or alias.name.startswith(f"{target}.") for alias in node.names)
+    return False
+
+
+def check_inv_uifix_002() -> list[str]:
+    """订单看板行带内小容差 y 聚类、分辨率归一与无顶层反向图像导入。"""
+    violations: list[str] = []
+    import cv2
+    import numpy as np
+
+    from src.image.home_items import reference_frame
+    from src.image.home_order_board import Card
+    from src.image.home_order_page import _BOARD_ROW_Y_BANDS, home_order_board_visible
+
+    page_tree = ast.parse((REPO_ROOT / "src" / "data" / "page.py").read_text(encoding="utf-8"))
+    for node in page_tree.body:
+        if _imports_module(node, "src.image.home_order_page"):
+            violations.append("INV-UIFIX-002 data.page top-level reverse import of home_order_page")
+
+    frame = np.zeros((1080, 1920, 3), dtype=np.uint8)
+    with patch(
+        "src.image.home_order_page.board_row",
+        return_value=[Card(793, 322, 1, True), Card(1095, 320, 2, True), Card(1398, 323, 3, False)],
+    ):
+        if not home_order_board_visible(frame):
+            violations.append("INV-UIFIX-002 cross-column y jitter rejected")
+    with patch(
+        "src.image.home_order_page.board_row",
+        return_value=[Card(793, 323, 1, True), Card(1095, 320, 2, True)],
+    ):
+        if not home_order_board_visible(frame):
+            violations.append("INV-UIFIX-002 3px y jitter boundary rejected")
+    with patch(
+        "src.image.home_order_page.board_row",
+        return_value=[Card(793, 322, 1, True), Card(793, 323, 2, True)],
+    ):
+        if home_order_board_visible(frame):
+            violations.append("INV-UIFIX-002 single column accepted")
+    with patch(
+        "src.image.home_order_page.board_row",
+        return_value=[Card(793, 322, 1, True), Card(1095, 593, 2, True)],
+    ):
+        if home_order_board_visible(frame):
+            violations.append("INV-UIFIX-002 split rows accepted")
+    with patch(
+        "src.image.home_order_page.board_row",
+        return_value=[Card(793, 323, 1, True), Card(1095, 313, 2, True)],
+    ):
+        if home_order_board_visible(frame):
+            violations.append("INV-UIFIX-002 over-tolerance y spread accepted")
+    with patch(
+        "src.image.home_order_page.board_row",
+        return_value=[Card(793, 304, 3, True), Card(1095, 269, 3, False)],
+    ):
+        if home_order_board_visible(frame):
+            violations.append("INV-UIFIX-002 same-band 35px spread accepted")
+
+    board_frame = cv2.imread(str(REPO_ROOT / "ok_templates" / "screenshot_20261202_023352.png"))
+    if board_frame is None:
+        violations.append("INV-UIFIX-002 real order board fixture missing")
+    elif not home_order_board_visible(board_frame):
+        violations.append("INV-UIFIX-002 real order board frame rejected")
+    world_frame = cv2.imread(str(REPO_ROOT / "ok_templates" / "3.png"))
+    if world_frame is None:
+        violations.append("INV-UIFIX-002 open world fixture missing")
+    elif home_order_board_visible(world_frame):
+        violations.append("INV-UIFIX-002 open world frame accepted as order board")
+
+    rng = random.Random(122541)
+    columns = (793, 1095, 1398, 1700)
+    outcomes: set[bool] = set()
+    with patch("src.image.home_order_page.board_row") as board_row_mock:
+        for _ in range(240):
+            low, high = rng.choice(_BOARD_ROW_Y_BANDS)
+            anchor_y = rng.randint(low, high)
+            cards = []
+            for _ in range(rng.randint(0, 6)):
+                x = rng.choice((*columns, 0, -10))
+                if rng.random() < 0.55:
+                    y = min(max(anchor_y + rng.randint(-12, 12), low), high)
+                else:
+                    y = rng.randint(low, high)
+                cards.append(Card(x, y, rng.randint(1, 3), False))
+            board_row_mock.return_value = cards
+            valid = [card for card in cards if card.x > 0]
+            expected = False
+            for band_low, band_high in _BOARD_ROW_Y_BANDS:
+                band_cards = [card for card in valid if band_low <= card.y <= band_high]
+                for anchor in band_cards:
+                    cluster_columns = {card.x for card in band_cards if abs(card.y - anchor.y) <= 5}
+                    if len(cluster_columns) >= 2:
+                        expected = True
+                        break
+                if expected:
+                    break
+            outcomes.add(expected)
+            if home_order_board_visible(frame) != expected:
+                violations.append("INV-UIFIX-002 tolerance y clustering property wrong")
+    if outcomes != {True, False}:
+        violations.append("INV-UIFIX-002 random tolerance clustering did not cover both outcomes")
+
+    for height, width, channels in ((720, 1280, 3), (1080, 1920, 3), (1440, 2560, 3), (900, 1600, 4)):
+        normalized = reference_frame(np.zeros((height, width, channels), dtype=np.uint8))
+        if normalized.shape != (1080, 1920, 3):
+            violations.append(f"INV-UIFIX-002 reference frame shape wrong: {normalized.shape}")
+    for invalid in (None, np.zeros((1080, 1920), dtype=np.uint8), np.zeros((40, 80, 3), dtype=np.uint8)):
+        if home_order_board_visible(invalid):
+            violations.append("INV-UIFIX-002 invalid frame accepted as order board")
+    return violations
+
+
 def check_all_invariants() -> dict[str, object]:
     from src.patches import paused_frame_access_patch
 
@@ -826,6 +1063,8 @@ def check_all_invariants() -> dict[str, object]:
         "INV-WGC-006": check_inv_wgc_006(),
         "INV-WGC-007": check_inv_wgc_007(),
         "INV-WGC-008": check_inv_wgc_008(),
+        "INV-UIFIX-001": check_inv_uifix_001(),
+        "INV-UIFIX-002": check_inv_uifix_002(),
     }
     total = sum(len(items) for items in checks.values())
     return {
@@ -841,6 +1080,8 @@ def check_all_invariants() -> dict[str, object]:
             "INV-WGC-006: Windows launch defaults to canonical DX11 flags with explicit opt-out and BitBlt_RenderFull preferred",
             "INV-WGC-007: WGC empty-frame fallback to BitBlt_RenderFull is bounded, forward-only and failure-safe",
             "INV-WGC-008: failure evidence (paused/frame_none/fallback) is retained, redacted and zero-input",
+            "INV-UIFIX-001: resource update confirm requires template+text+below-body position, 5s throttle, 3-attempt cap and fail-closed",
+            "INV-UIFIX-002: order board small-tolerance y clustering tolerates cross-column jitter, rejects same-band split rows, normalizes resolution and keeps data.page free of top-level image imports",
         ],
     }
 

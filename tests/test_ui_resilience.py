@@ -289,6 +289,18 @@ class TestTransientOverlay(unittest.TestCase):
             self.assertFalse(dismiss_transient_overlay(self.task, self.frame))
         self.task.click.assert_not_called()
 
+    def test_missing_frame_records_explicit_diagnostic(self):
+        self.assertFalse(dismiss_transient_overlay(self.task, None))
+        self.assertEqual(
+            transient_overlay_diagnostics(self.task),
+            {"overlay_hit": "none", "overlay_reason": "empty_or_invalid_frame"},
+        )
+        self.assertFalse(dismiss_transient_overlay(self.task, SimpleNamespace(shape=("bad",))))
+        self.assertEqual(transient_overlay_diagnostics(self.task)["overlay_reason"], "empty_or_invalid_frame")
+        self.task.executor.feature_set = None
+        self.assertFalse(dismiss_transient_overlay(self.task, SimpleNamespace(shape=(1080, 1920, 3))))
+        self.assertEqual(transient_overlay_diagnostics(self.task)["overlay_reason"], "detector_unavailable")
+
     def test_throttled_sleep_propagates_control_signals(self):
         with patch("src.home.harvest.find_levelup_popup", return_value=object()):
             self.assertTrue(dismiss_transient_overlay(self.task, self.frame))
@@ -734,10 +746,12 @@ class _ResourceUpdateTask:
         ocr_error=None,
         lang=None,
         close_cross=None,
+        template_hit=True,
     ):
         self.executor = SimpleNamespace(feature_set=object())
         self.safe_box = object()
         self.now = 0.0
+        self.template_hit = template_hit
         self.confirm = Box(1161, 659, 24, 21, name="confirm_button") if confirm is None else confirm
         self.lang = get_lang_accessor("zh_CN") if lang is None else lang
         self.ocr_text = ocr_text
@@ -748,12 +762,14 @@ class _ResourceUpdateTask:
         self.ocr = Mock(side_effect=self._ocr)
         self.click = Mock(return_value=True)
         self.sleep = Mock()
+        self._plus_resource_update_confirm_attempts: list[float] = []
+        self._plus_resource_update_confirm_misses = 0
 
     def active_time(self):
         return self.now
 
     def _find_one(self, feature_name=None, **kwargs):
-        if feature_name == FeatureList.confirm_button:
+        if self.template_hit and feature_name == FeatureList.confirm_button:
             return self.confirm
         return None
 
@@ -821,6 +837,72 @@ class TestResourceUpdateConfirmOverlay(unittest.TestCase):
             task.now += RESOURCE_UPDATE_CONFIRM_RETRY_INTERVAL
             self.assertFalse(dismiss_transient_overlay(task, self.frame))
             self.assertEqual(task.click.call_count, RESOURCE_UPDATE_CONFIRM_MAX_ATTEMPTS)
+
+    def test_confirm_button_above_body_bottom_fails_closed_with_zero_clicks(self):
+        # 帧高 1080 的正文区底边为 615.6；按钮中心位于其上时必须零点击并记录位置无效。
+        task = _ResourceUpdateTask(confirm=Box(1161, 500, 24, 21, name="confirm_button"))
+        with (
+            patch("src.home.harvest.find_levelup_popup", return_value=None),
+            patch("src.plus.ui_overlays.logger") as logger,
+        ):
+            self.assertFalse(dismiss_transient_overlay(task, self.frame))
+        task.click.assert_not_called()
+        diagnostic = transient_overlay_diagnostics(task)
+        self.assertEqual(diagnostic["overlay_hit"], RESOURCE_UPDATE_CONFIRM_TEMPLATE_OPERATOR)
+        self.assertEqual(diagnostic["overlay_reason"], "button_position_invalid")
+        warning = logger.warning.call_args.args[0]
+        self.assertIn(f"operator={RESOURCE_UPDATE_CONFIRM_OPERATOR}", warning)
+        self.assertIn("reason=button_position_invalid", warning)
+
+    def test_retry_within_five_seconds_is_throttled_without_new_attempt(self):
+        task = _ResourceUpdateTask()
+        with (
+            patch("src.home.harvest.find_levelup_popup", return_value=None),
+            patch("src.plus.ui_overlays.logger"),
+        ):
+            task.now = 10.0
+            self.assertTrue(dismiss_transient_overlay(task, self.frame))
+            attempts = list(task._plus_resource_update_confirm_attempts)
+            self.assertEqual(attempts, [10.0])
+            task.now = 10.0 + RESOURCE_UPDATE_CONFIRM_RETRY_INTERVAL - 0.1
+            self.assertFalse(dismiss_transient_overlay(task, self.frame))
+            self.assertEqual(task.click.call_count, 1)
+            self.assertEqual(task._plus_resource_update_confirm_attempts, attempts)
+            self.assertEqual(transient_overlay_diagnostics(task)["overlay_reason"], "throttled")
+            task.sleep.assert_called_with(0.05)
+            task.now = 10.0 + RESOURCE_UPDATE_CONFIRM_RETRY_INTERVAL
+            self.assertTrue(dismiss_transient_overlay(task, self.frame))
+            self.assertEqual(task.click.call_count, 2)
+            self.assertEqual(task._plus_resource_update_confirm_attempts, [10.0, 15.0])
+
+    def test_update_text_without_template_hits_never_clicks(self):
+        task = _ResourceUpdateTask(template_hit=False)
+        with (
+            patch("src.home.harvest.find_levelup_popup", return_value=None),
+            patch("src.plus.ui_overlays.logger"),
+        ):
+            self.assertFalse(dismiss_transient_overlay(task, self.frame))
+        task.ocr.assert_not_called()
+        task.click.assert_not_called()
+        self.assertEqual(transient_overlay_diagnostics(task)["overlay_hit"], "none")
+
+    def test_lang_lookup_failure_fails_closed_with_zero_clicks(self):
+        class _BrokenLogin:
+            @property
+            def matchers_for_all_locales(self):
+                raise RuntimeError("lang unavailable")
+
+        task = _ResourceUpdateTask(lang=SimpleNamespace(login=_BrokenLogin()))
+        with (
+            patch("src.home.harvest.find_levelup_popup", return_value=None),
+            patch("src.plus.ui_overlays.logger"),
+        ):
+            self.assertFalse(dismiss_transient_overlay(task, self.frame))
+        task.ocr.assert_not_called()
+        task.click.assert_not_called()
+        diagnostic = transient_overlay_diagnostics(task)
+        self.assertEqual(diagnostic["overlay_hit"], RESOURCE_UPDATE_CONFIRM_TEMPLATE_OPERATOR)
+        self.assertEqual(diagnostic["overlay_reason"], "missing_update_matchers")
 
 
 class TestResourceUpdateConfirmRealFrame(unittest.TestCase):

@@ -226,6 +226,16 @@ def boss_health_width(frame):
     return int(np.count_nonzero(filled.mean(axis=0) > 0.5)) or None
 
 
+def boss_has_dark_emblem(frame) -> bool:
+    # 名称居中，属性徽记的横坐标随名称长度变化。暗属性是紫底、中央有白色星月的圆徽。
+    row = cv2.cvtColor(hud_crop(frame, 715, 60, 930, 81), cv2.COLOR_BGR2HSV)
+    purple = _in_range(row, (123, 55, 165), (138, 175, 255))
+    white = _in_range(row, (0, 0, 205), (179, 60, 255))
+    disc = cv2.blur(purple, (21, 21), borderType=cv2.BORDER_CONSTANT)[10]
+    glyph = cv2.blur(white, (11, 13), borderType=cv2.BORDER_CONSTANT)[11]
+    return bool(np.any((disc > 0.45 * 255) & (glyph > 0.20 * 255)))
+
+
 def read_boss_state(frame) -> BossState:
     bar = _boss_bar(frame)
     if bar is None:
@@ -273,12 +283,21 @@ def skill_ready(frame, key):
         return np.count_nonzero(ring[_RING_Y, _RING_X].min(axis=1) > 166) >= 23
 
     # E 没有充能环。白顶帽提取深色描边内的细笔画，读到个位数时也能与明亮的技能图案分开。
-    brightness = hud_crop(frame, *_SKILL_E_TIMER_BOX).min(axis=2)
+    icon = hud_crop(frame, *_SKILL_E_TIMER_BOX)
+    brightness = icon.min(axis=2)
     strokes = cv2.morphologyEx(brightness, cv2.MORPH_TOPHAT, _DIGIT_KERNEL)
     # 小尺寸客户区重新采样后细笔画对比度下降，保留更亮的笔画中心。
     contrast, white = (40, 175) if frame.shape[0] < 1080 else (60, 155)
-    digits = ((strokes > contrast) & (brightness > white)).astype(np.uint8)
-    return not any(
-        9 <= x <= 25 and 9 <= y <= 14 and 3 <= w <= 14 and 13 <= h <= 19
-        for x, y, w, h, _ in cv2.connectedComponentsWithStats(digits)[2][1:]
-    )
+    # 亮色技能图案穿过数字时会与笔画连成一片。第二次只取白色笔芯，
+    # 低分辨率重采样会降低亮度，此时改用通道色差排除图标。
+    for retry in (False, True):
+        mask = brightness > white
+        if retry:
+            mask = (
+                (brightness > 155) & (icon.max(axis=2) - brightness < 10) if frame.shape[0] < 1080 else brightness > 195
+            )
+        digits = ((strokes > contrast) & mask).astype(np.uint8)
+        for x, y, w, h, _ in cv2.connectedComponentsWithStats(digits)[2][1:]:
+            if 9 <= x <= 25 and 9 <= y <= 14 and 3 <= w <= 14 and 13 <= h <= 19:
+                return False
+    return True

@@ -7,13 +7,16 @@ from unittest.mock import Mock, call, patch
 
 import cv2
 import numpy as np
+from ok.task.exceptions import TaskDisabledException
 
 from src.config import config
+from src.core.base_game_task import BaseGameTask
 from src.data.home_buildings import HOME_DIR, HomeBuilding
 from src.data.home_orders import (
     BACKPACK_ITEMS,
     FOOD_PRIORITIES,
     ITEM_RECIPES,
+    ORDER_CATALOG,
     ORDER_DEMANDS,
     PARTICLE_IDS,
     PARTICLE_TAB,
@@ -26,7 +29,7 @@ from src.home.inventory import COMPASS_NAMES, PARTICLE_DISMISS_POS, HomeInventor
 from src.home.orders.board import BoardScan, OrderBoard
 from src.home.planner import plan, preview_request
 from src.home.production import ProductionPanel
-from src.home.reading import HomeReadError, ratio, zero_owned_totals
+from src.home.reading import HomeReadError, ratio, unmet_order_totals
 from src.home.scheduler import select_orders
 from src.home.workshop import Workshop
 from src.image.home_inventory import (
@@ -48,8 +51,9 @@ from src.image.home_recipes import (
     material_slot_selected,
     product_grade,
 )
+from src.image.raid_notice import raid_notice_visible
 from src.tasks.onetime.home_daily_task import HomeDailyTask
-from tests.test_home_fixtures import fixture_frame, screen_executor
+from tests.test_home_fixtures import FIXTURES, fixture_frame, screen_executor
 
 
 class OrderPlanningTests(unittest.TestCase):
@@ -95,6 +99,137 @@ class OrderPlanningTests(unittest.TestCase):
         self.assertEqual(recipe.ingredients, ((350000, 3), (350000, 3)))
         self.assertEqual(snapshot["requests"], [])
 
+    def test_catalog_groups_duplicate_clients_without_merging_tiers_or_quantities(self):
+        rows = json.loads((HOME_DIR / "orders/orders.json").read_text(encoding="utf-8"))["orders"]
+        by_variant = {}
+        for key, (tier, requirements) in rows.items():
+            variant = tier, tuple((i, n) for i, n in requirements)
+            by_variant[variant] = min(int(key), by_variant.get(variant, int(key)))
+        self.assertEqual({(order.tier, order.materials): key for key, order in ORDER_CATALOG.items()}, by_variant)
+        self.assertEqual(len(ORDER_CATALOG), len(by_variant))
+        self.assertTrue(all(order.coins > 0 and order.name for order in ORDER_CATALOG.values()))
+        self.assertEqual(ORDER_CATALOG[1000001].name, ORDER_CATALOG[1101041].name)
+        self.assertEqual([ORDER_CATALOG[i].tier for i in (1000001, 1101041)], [1, 3])
+        self.assertEqual([ORDER_CATALOG[i].coins for i in (1103065, 1104045)], [15000, 18000])
+
+
+class OrderBlacklistTests(unittest.TestCase):
+    def board(self, frame, *keys, refresh=True):
+        task = Mock(executor=screen_executor())
+        task.active_time.side_effect = range(0, 200, 2)
+        cards = board_row(frame)
+        board = OrderBoard(task, blacklist=keys, refresh_blacklist=refresh)
+        board._row = Mock(return_value=(frame, cards))
+        board._read_count = Mock(return_value=len(cards))
+        board._count = Mock(return_value=len(cards))
+        board._refresh_count = Mock()
+        return board
+
+    def test_dual_material_order_uses_the_requested_amount_not_just_the_name(self):
+        image = fixture_frame("mixed_board.jpg", 618, 79)
+        for height in (720, 1080, 1440):
+            frame = reference_frame(cv2.resize(image, (height * 16 // 9, height)))
+            _, card, *_ = board_row(frame)
+            self.assertTrue(self.board(frame, 1103065)._blacklisted(frame, card))
+            self.assertFalse(self.board(frame, 1104045)._blacklisted(frame, card))
+        japanese = fixture_frame("ja_board.jpg", 615, 77)
+        card = board_row(japanese)[0]
+        self.assertTrue(self.board(japanese, 1101008)._blacklisted(japanese, card))
+        self.assertFalse(self.board(japanese, 1102008)._blacklisted(japanese, card))
+
+    def test_scaled_submit_text_is_not_an_extra_advanced_order(self):
+        source = fixture_frame("ready_badge.webp", 1600, 300)
+        for height in (720, 900, 1080, 1440, 2160):
+            with self.subTest(height=height):
+                frame = reference_frame(cv2.resize(source, (height * 16 // 9, height)))
+                self.assertEqual([(c.x, c.tier, c.ready) for c in board_row(frame)], [(1700, 2, True)])
+
+    def test_disabled_refresh_excludes_ready_and_missing_orders_without_marking_a_partial_scan(self):
+        frame = fixture_frame("second_row.jpg", 618, 79)
+        board = self.board(frame, 1104062, 1104051, refresh=False)
+        self.assertEqual(board.scan(), BoardScan([Order(313002, 73)], 0))
+        board.task.loop.assert_not_called()
+        board.task.click.assert_not_called()
+
+    def test_blacklist_takes_priority_over_refresh_for_missing_ordinary_orders(self):
+        missing = fixture_frame("mixed_board.jpg", 618, 79)
+        board = self.board(missing, 1103065, refresh=False)
+        board.task.loop.return_value = [missing, missing]
+        self.assertEqual(board.scan(ordinary=True, refresh_ordinary=True), BoardScan([], 0))
+        board._refresh_count.assert_not_called()
+        board.task.click.assert_not_called()
+
+    def test_non_blacklisted_ready_ordinary_card_is_still_delivered(self):
+        frame = fixture_frame("ready_cards.jpg", 625, 430)
+        for refresh in (False, True):
+            with self.subTest(refresh=refresh):
+                board = self.board(frame, 1103038, refresh=refresh)
+                board._refresh_count.return_value = 0
+                board.task.loop.return_value = [frame, frame]
+                board._count.side_effect = [2, 2, 2, 2, 1] if refresh else [2, 2, 1]
+                self.assertEqual(board.scan(ordinary=True), BoardScan([], 1))
+                board.task.click.assert_called_once_with(*board_row(frame)[1].button)
+
+    def test_ordinary_refresh_can_replace_a_ready_order_without_enabling_delivery(self):
+        frame = fixture_frame("ready_cards.jpg", 625, 430)
+        new = frame.copy()
+        new[:, 645:947] = frame[:, 947:1249]
+        board = self.board(frame, 1103038)
+        board._refresh_count.side_effect = [1, 1, 0, 0]
+        board.task.loop.return_value = [frame, frame, new, new]
+        self.assertEqual(board.scan(), BoardScan([], 0))
+        board.task.click.assert_called_once_with(*board_row(frame)[0].refresh_button)
+
+    def test_refresh_retries_unchanged_ready_card_then_plans_the_replacement(self):
+        frame = fixture_frame("second_row.jpg", 618, 79)
+        unknown = np.zeros_like(frame)
+        new = frame.copy()
+        new[:, 1247:1549] = frame[:, 642:944]
+        board = self.board(frame, 1104051)
+        board.task._ui_page_appear_in_frame.side_effect = lambda page, image: image is not unknown
+        # 连续吞两次，随后新卡先于刷新计数出现。旧帧短暂回闪时不能重发。
+        board.task.loop.return_value = [None, unknown] + [frame] * 6 + [new, frame, new, new]
+        board._refresh_count.side_effect = [3] * 8 + [2, 2]
+        self.assertEqual(board.scan(), BoardScan([Order(313002, 73), Order(1200019, 60), Order(313002, 73)], 0))
+        self.assertEqual(board.task.click.call_args_list, [call(*board_row(frame)[2].refresh_button)] * 3)
+
+    def test_repeated_blacklisted_card_uses_remaining_refreshes_then_skips_only_blocked_cards(self):
+        frame = fixture_frame("mixed_board.jpg", 618, 79)
+        board = self.board(frame, 1103061, 1103062)
+        board.task.loop.return_value = [frame] * 6
+        board._refresh_count.side_effect = [2, 2, 1, 1, 0, 0]
+        self.assertEqual(board.scan(), BoardScan([Order(1200025, 28)], 0))
+        self.assertEqual(board.task.click.call_args_list, [call(*board_row(frame)[0].refresh_button)] * 2)
+        board.task.loop.assert_called_once()
+
+
+def _backpack_task(menu, frames):
+    task = Mock()
+    task.active_time.return_value = 0.0
+    timeline = iter(frames)
+
+    def capture():
+        at, frame = next(timeline)
+        task.active_time.return_value = at
+        if isinstance(frame, Exception):
+            raise frame
+        return frame
+
+    task.loop.side_effect = lambda *args, **kwargs: BaseGameTask.loop(task, *args, **kwargs)
+    task.loop_with_raid_notice = BaseGameTask.loop_with_raid_notice.__get__(task)
+    task.next_frame.side_effect = capture
+    task.is_loading_screen.return_value = False
+    task._ui_page_appear_in_frame.side_effect = lambda page, frame: frame is menu
+    return task
+
+
+def _with_raid_notice(frame):
+    covered = frame.copy()
+    notice = cv2.imread(str(FIXTURES / "inventory_raid_notice.png"))
+    assert notice is not None
+    covered[504:663, :423] = notice
+    return covered
+
 
 class BoardAndInventoryTests(unittest.TestCase):
     def test_ingredient_rows_and_chance_are_independent_of_the_output_stars(self):
@@ -123,47 +258,157 @@ class BoardAndInventoryTests(unittest.TestCase):
                     self.assertEqual([ingredient_grade(scaled, i) for i in range(4)], list(map(int, grades)))
                     self.assertEqual(product_grade(scaled), product)
 
-    def test_backpack_retries_missed_click_only_on_a_fresh_menu_frame(self):
-        task = Mock()
-        menu = object()
+    def test_backpack_raid_timer_on_dark_sidebar_is_distinct_from_activity_text(self):
         inventory = fixture_frame("inventory.jpg", 167, 160)
-        task.loop.return_value = [menu, menu, None, menu, inventory]
-        task._ui_page_appear_in_frame.side_effect = lambda page, frame: frame is menu
-        task.active_time.side_effect = [0, 0.25, 0.5, 1.2, 1.45]
+        covered = _with_raid_notice(inventory)
+        for height in (720, 900, 1080, 1440, 2160):
+            with self.subTest(height=height):
+                size = (height * 16 // 9, height)
+                self.assertTrue(raid_notice_visible(cv2.resize(covered, size, interpolation=cv2.INTER_AREA)))
+                self.assertFalse(raid_notice_visible(cv2.resize(inventory, size, interpolation=cv2.INTER_AREA)))
+        for name in ("screenshot_20260925_133317.png", "screenshot_20261129_171645.png"):
+            with self.subTest(activity=name):
+                self.assertFalse(raid_notice_visible(cv2.imread(f"ok_templates/{name}")))
+
+    def test_backpack_waits_out_raid_notice_before_confirming_or_retrying_entry(self):
+        menu = np.zeros((1080, 1920, 3), np.uint8)
+        inventory = fixture_frame("inventory.jpg", 167, 160)
+        covered = _with_raid_notice(inventory)
+        # 模拟入口点击已生效和连续被吞。通知消失后只有菜单仍在才允许补点。
+        for retries in ([], [(12.2, menu), (13.1, menu)]):
+            with self.subTest(retries=len(retries)):
+                task = _backpack_task(
+                    menu, [(0, menu), (1, covered), (6, covered), (12, covered), *retries, (13.5, inventory)]
+                )
+                self.assertEqual(HomeInventory(task)._open(), 33)
+                self.assertEqual(task.click.call_args_list, [call(0.598, 0.902, after_sleep=0.25)] * (1 + len(retries)))
+                task.send_key.assert_not_called()
+
+    def test_raid_notice_breaks_backpack_grid_stability_and_blocks_tab_clicks(self):
+        inventory = fixture_frame("inventory.jpg", 167, 160)
+        covered = _with_raid_notice(inventory)
+        task = _backpack_task(
+            None, [(0, inventory), (0.1, covered), (0.4, covered), (4, covered), (8, inventory), (8.2, inventory)]
+        )
+        image = HomeInventory(task)._tab_frame(33, select=True)
+        self.assertEqual(cv2.norm(image, inventory), 0)
+        self.assertEqual(task.next_frame.call_count, 6)
+        task.click.assert_not_called()
+
+        unknown = np.full_like(inventory, 255)
+        task = _backpack_task(None, [(0, covered), (1, covered), (1.2, unknown), (2, TaskDisabledException())])
+        with self.assertRaises(TaskDisabledException):
+            HomeInventory(task)._equipment_frame(1, select=True)
+        task.click.assert_not_called()
+
+    def test_backpack_raid_wait_is_bounded_and_does_not_send_escape(self):
+        covered = _with_raid_notice(fixture_frame("inventory.jpg", 167, 160))
+        task = _backpack_task(None, [(second, covered) for second in range(96)])
+        with self.assertRaisesRegex(HomeReadError, "Could not close backpack"):
+            HomeInventory(task)._close_backpack()
+        self.assertEqual(task.active_time(), 95)
+        task.click.assert_not_called()
+        task.send_key.assert_not_called()
+
+    def test_backpack_raid_during_scroll_preserves_the_next_page_and_counts(self):
+        first = fixture_frame("inventory.jpg", 167, 160)
+        last = fixture_frame("materials_end.jpg", 167, 160)
+        covered = _with_raid_notice(last)
+        menu = np.zeros_like(first)
+        task = _backpack_task(
+            menu,
+            [
+                (0, first),
+                (0.1, first),
+                (0.3, first),
+                (0.4, last),
+                *((second, covered) for second in range(1, 51)),
+                (51, last),
+                (51.2, last),
+                (52, covered),
+                (52.5, np.full_like(first, 255)),
+                (53, last),
+                (54, menu),
+            ],
+        )
+        with patch("src.home.inventory.recognize", side_effect=[["12"], ["34"]]):
+            self.assertEqual(HomeInventory(task).scan([300000, 351000]), {300000: 12, 351000: 34})
+        task.scroll_relative.assert_called_once()
+        task.click.assert_not_called()
+        task.send_key.assert_called_once_with("esc", after_sleep=0.4)
+        self.assertEqual(task.active_time(), 54)
+
+    def test_backpack_retries_missed_click_only_on_a_fresh_menu_frame(self):
+        menu = np.zeros((1080, 1920, 3), np.uint8)
+        inventory = fixture_frame("inventory.jpg", 167, 160)
+        task = _backpack_task(menu, [(0, menu), (0.5, menu), (0.8, None), (1.2, menu), (1.5, inventory)])
         self.assertEqual(HomeInventory(task)._open(), 33)
         self.assertEqual([c.args for c in task.click.call_args_list], [(0.598, 0.902)] * 2)
 
     def test_backpack_does_not_click_through_an_unknown_page_or_report_zero_stock(self):
-        task = Mock()
-        task.loop.return_value = [object(), None, object(), object()]
-        task._ui_page_appear_in_frame.side_effect = [True, False, False]
-        task.active_time.return_value = 10
-        with (
-            patch("src.home.inventory.reference_frame"),
-            patch("src.home.inventory.active_tab", return_value=None),
-            self.assertRaises(HomeReadError),
-        ):
+        blank = np.zeros((1080, 1920, 3), np.uint8)
+        menu = blank.copy()
+        task = _backpack_task(menu, [(0, menu), (0.5, None), (1, blank), (4, blank), (7, None)])
+        with self.assertRaisesRegex(HomeReadError, "Backpack did not open"):
             HomeInventory(task).scan([300000])
         task.click.assert_called_once()
         task.send_key.assert_not_called()
+
+    def test_backpack_confirms_late_transition_without_clicking_again(self):
+        menu = np.zeros((1080, 1920, 3), np.uint8)
+        inventory = fixture_frame("inventory.jpg", 167, 160)
+        task = _backpack_task(menu, [(4.5, menu), (5.4, menu), (5.6, None), (6.0, inventory)])
+        self.assertEqual(HomeInventory(task)._open(), 33)
+        task.click.assert_called_once_with(0.598, 0.902, after_sleep=0.25)
+
+    def test_backpack_confirmation_propagates_cancellation(self):
+        menu = np.zeros((1080, 1920, 3), np.uint8)
+        task = _backpack_task(menu, [(4.5, menu), (5.0, None), (5.5, TaskDisabledException())])
+        with self.assertRaises(TaskDisabledException):
+            HomeInventory(task)._open()
+        task.click.assert_called_once_with(0.598, 0.902, after_sleep=0.25)
+
+    def test_backpack_takes_precedence_over_residual_menu_marker(self):
+        inventory = fixture_frame("inventory.jpg", 167, 160)
+        task = _backpack_task(inventory, [(0, inventory)])
+        self.assertEqual(HomeInventory(task)._open(), 33)
+        task.click.assert_not_called()
+
+    def test_bright_highlights_outside_backpack_are_not_a_tab(self):
+        task = _backpack_task(None, [(0, np.full((1080, 1920, 3), 255, np.uint8)), (7, None)])
+        with self.assertRaisesRegex(HomeReadError, "Backpack did not open"):
+            HomeInventory(task)._open()
+        task.click.assert_not_called()
+
+    def test_equipment_backpack_also_finishes_opening(self):
+        frame = np.zeros((1080, 1920, 3), np.uint8)
+        frame[453:473, 179:199] = 255
+        frame[179:199, 427:447] = 255
+        task = _backpack_task(None, [(0, frame)])
+        self.assertIsNone(HomeInventory(task)._open())
+        task.click.assert_not_called()
+
+    def test_backpack_timeout_does_not_click_in_the_confirmation_window(self):
+        menu = np.zeros((1080, 1920, 3), np.uint8)
+        task = _backpack_task(menu, [(5.0, menu), (6.5, menu), (7.0, None)])
+        with self.assertRaisesRegex(HomeReadError, "Backpack did not open"):
+            HomeInventory(task)._open()
+        self.assertEqual(task.next_frame.call_count, 3)
+        task.click.assert_not_called()
 
     def test_backpack_repeated_animation_frame_is_not_a_settled_grid(self):
         final = fixture_frame("inventory.jpg", 167, 160)
         sliding = final.copy()
         sliding[241:912] = final[235:906]
-        task = Mock()
-        task.loop.return_value = [sliding, sliding, final, final, final]
-        task.active_time.side_effect = [0, 0.04, 0.10, 0.20, 0.30]
+        task = _backpack_task(None, [(0, sliding), (0.04, sliding), (0.10, final), (0.20, final), (0.30, final)])
         image = HomeInventory(task)._tab_frame(33)
         self.assertEqual(cv2.norm(image, final), 0)
-        self.assertEqual(task.active_time.call_count, 5)
+        self.assertEqual(task.next_frame.call_count, 5)
         task.click.assert_not_called()
 
     def test_backpack_retries_a_dropped_tab_click_from_the_previous_category(self):
         frame = fixture_frame("inventory.jpg", 167, 160)
-        task = Mock()
-        task.loop.return_value = [frame] * 6
-        task.active_time.side_effect = [0, 0.3, 0.8, 1, 1.3, 1.5]
+        task = _backpack_task(None, [(at, frame) for at in (0, 0.3, 0.8, 1, 1.3, 1.5)])
         with patch("src.home.inventory.active_tab", side_effect=[31, 31, None, 31, 33, 33]):
             HomeInventory(task)._tab_frame(33, select=True)
         self.assertEqual([c.args for c in task.click.call_args_list], [(879 / 1920, 190 / 1080)] * 2)
@@ -337,7 +582,7 @@ class BoardAndInventoryTests(unittest.TestCase):
         board._count = Mock(return_value=4)
         board._refresh_count = Mock(side_effect=[3, 3, 3, 3, 3, 2, 2])
         card = board_row(missing)[1]
-        self.assertTrue(board._refresh_until_ready(card, 4))
+        self.assertTrue(board._refresh_card(card, 4, refresh_ordinary=True)[1].ready)
         task.click.assert_called_once_with(*card.refresh_button)
 
     def test_refresh_skips_unknown_frames_and_never_clicks_when_already_ready(self):
@@ -351,7 +596,7 @@ class BoardAndInventoryTests(unittest.TestCase):
         task._ui_page_appear_in_frame.side_effect = [False, False, True, True, True, True]
         board._count = Mock(return_value=4)
         board._refresh_count = Mock(return_value=None)
-        self.assertTrue(board._refresh_until_ready(card, 4))
+        self.assertTrue(board._refresh_card(card, 4, refresh_ordinary=True)[1].ready)
         task.click.assert_not_called()
 
     def test_refresh_opt_in_and_unconfirmed_timeout(self):
@@ -418,6 +663,7 @@ class BoardAndInventoryTests(unittest.TestCase):
             (Order(351000, 280), "?"),
             (Order(351000, 280), "0/280"),
             (Order(351000, 280), "01280"),
+            (Order(351000, 280), "2801280"),
             (Order(313002, 280), "280/280"),
         ):
             task = Mock()
@@ -497,6 +743,26 @@ class BoardAndInventoryTests(unittest.TestCase):
             self.assertEqual(board._submit(card, 2, None), (True, None))
             self.assertEqual(task.click.call_count, expected)
 
+    def test_order_replacement_between_count_reads_still_ends_retries(self):
+        frame = fixture_frame("ready_cards.jpg", 625, 430)
+        card = board_row(frame)[0]
+        replacement = frame.copy()
+        materials = card.materials(replacement)
+        materials[:] = 255 - materials
+        task = Mock()
+        board = OrderBoard(task)
+
+        def frames():
+            for now, image in ((0, frame), (0.02, frame), (0.04, replacement), (0.06, frame), (1.6, frame), (2, frame)):
+                task.active_time.return_value = now
+                yield image
+
+        task.loop.return_value = frames()
+        board._count = Mock(side_effect=[2, 2, 2, 1])
+        self.assertEqual(board._submit(card, 2, None), (True, None))
+        self.assertEqual(board._count.call_count, 4)
+        task.click.assert_called_once_with(*card.button)
+
     def test_a_stuck_wheel_cannot_duplicate_four_orders(self):
         task = Mock()
         image = fixture_frame("mixed_board.jpg", 618, 79)
@@ -532,7 +798,23 @@ class BoardAndInventoryTests(unittest.TestCase):
 
 
 class OrderQuantityTests(unittest.TestCase):
-    def test_zero_owned_candidates_do_not_change_normal_ratios(self):
+    def test_misread_slash_with_stock_keeps_both_souvenir_orders(self):
+        frame = fixture_frame("second_row.jpg", 618, 79)
+        _, gold, _, _ = board_row(frame)
+        board = OrderBoard(Mock())
+        board._read_count = Mock(return_value=2)
+        board._row = Mock(return_value=(frame, [gold, gold]))
+        with patch("src.home.orders.board.recognize", return_value=["7160", "7160"]):
+            self.assertEqual(board.scan(), BoardScan([Order(1200019, 60), Order(1200019, 60)], 0))
+        board.task.click.assert_not_called()
+
+    def test_misread_slash_with_stock_on_other_products(self):
+        frame = fixture_frame("ja_second_row.webp", 618, 430)
+        with patch("src.home.orders.board.recognize", return_value=["1123", "1051280"]):
+            orders = list(OrderBoard(Mock())._orders(frame, board_row(frame)))
+        self.assertEqual(orders, [Order(1200005, 23), Order(351000, 280)])
+
+    def test_unmet_order_candidates_do_not_change_normal_ratios(self):
         for text, expected in (
             ("0/60", ("0", 60)),
             ("１２／６０", ("12", 60)),
@@ -541,9 +823,9 @@ class OrderQuantityTests(unittest.TestCase):
         ):
             with self.subTest(text=text):
                 self.assertEqual(ratio(text), expected)
-                self.assertEqual(zero_owned_totals(text), ())
+                self.assertEqual(unmet_order_totals(text), ())
 
-    def test_only_zero_owned_strips_allow_a_missing_or_misread_slash(self):
+    def test_missing_or_misread_slash_only_produces_unmet_totals(self):
         for text, expected in (
             ("060", (60,)),
             ("0800", (800,)),
@@ -554,29 +836,40 @@ class OrderQuantityTests(unittest.TestCase):
             ("0I60", (60,)),
             ("0l60", (60,)),
             ("0|60", (60,)),
+            ("７ １６０", (60, 160)),
+            ("1I60", (60,)),
+            ("12l60", (60,)),
+            ("59|60", (60,)),
+            ("715", (15,)),
+            ("1115", (15, 115)),
+            ("60I60", ()),
+            ("61l60", ()),
         ):
             with self.subTest(text=text):
                 self.assertIsNone(ratio(text))
-                self.assertEqual(zero_owned_totals(text), expected)
-        for text in ("", "0", "000", "0060", "160", "1I60", "0/0", "0/", "/60", "0/abc", "0I060", "0||60"):
+                self.assertEqual(unmet_order_totals(text), expected)
+        for text in ("", "0", "000", "0060", "160", "760", "0/0", "0/", "/60", "0/abc", "0I060", "0||60"):
             with self.subTest(text=text):
-                self.assertEqual(zero_owned_totals(text), ())
+                self.assertEqual(unmet_order_totals(text), ())
 
     def test_missing_slash_uses_tier_and_real_icons_only_on_unmet_cards(self):
         frame = fixture_frame("second_row.jpg", 618, 79)
         _, gold, purple, _ = board_row(frame)
         board = OrderBoard(Mock())
-        with patch("src.home.orders.board.recognize", return_value=["0160", "0160"]):
-            self.assertEqual(
-                list(board._orders(frame, [gold, replace(purple, ready=False)])),
-                [Order(1200019, 60), Order(351000, 160)],
-            )
+        for label in ("0160", "7160"):
+            with self.subTest(label=label), patch("src.home.orders.board.recognize", return_value=[label, label]):
+                self.assertEqual(
+                    list(board._orders(frame, [gold, replace(purple, ready=False)])),
+                    [Order(1200019, 60), Order(351000, 160)],
+                )
         with patch("src.home.orders.board.recognize", return_value=["015"]):
             self.assertEqual(list(board._orders(frame, [gold])), [Order(1200019, 15)])
         for card, label, reason in (
             (purple, "0160", "ready"),
+            (purple, "7160", "ready"),
             (purple, "0/160", "ready"),
             (gold, "60/60", "ready"),
+            (gold, "60160", "demand"),
             (gold, "160", "quantity"),
             (gold, "1.5K/60", "non-integer"),
             (gold, "0/160", "demand"),
@@ -614,7 +907,7 @@ class OrderQuantityTests(unittest.TestCase):
         board = OrderBoard(Mock())
         icon = BACKPACK_ITEMS[1200017].icon
         with patch("src.image.home_order_board.item_score", side_effect=lambda area, path: float(path == icon)):
-            for text, expected in (("015", 15), ("05", 5), ("0/5", 5), ("0/15", 15)):
+            for text, expected in (("015", 15), ("315", 15), ("3I5", 5), ("05", 5), ("0/5", 5), ("0/15", 15)):
                 with self.subTest(text=text), patch("src.home.orders.board.recognize", return_value=[text]):
                     self.assertEqual(list(board._orders(frame, [card])), [Order(1200017, expected)])
             self.assertEqual(card.match_order(frame, (15, 5)), Order(1200017, 15))
@@ -743,6 +1036,7 @@ class ScheduleTests(unittest.TestCase):
         other = f.copy()
         other[650:850] = 0
         task = Mock()
+        task.active_time.return_value = 0.0
         task.loop.return_value = range(2)
         bag = HomeInventory(task)
         bag._tab_frame = Mock(return_value=other)
@@ -847,12 +1141,27 @@ class ScheduleTests(unittest.TestCase):
             cv2.imread("ok_templates/home_hatch_list.png"),
         ]
         self.assertTrue(all(img is not None for img in non_bag))
-        task = Mock()
-        task.loop.return_value = non_bag
-        task.active_time.side_effect = [0.0, 1.0]
+        task = _backpack_task(None, [(0, non_bag[0]), (1, non_bag[1]), (6, None)])
         with self.assertRaises(HomeReadError):
             HomeInventory(task)._read_particles(set(PARTICLE_IDS), Counter())
         task.click.assert_not_called()
+        task.move_relative.assert_not_called()
+
+    def test_raid_notice_interrupts_particle_read_and_dismissal(self):
+        bag = fixture_frame("inventory.jpg", 167, 160)
+        popup = fixture_frame("particles_popup.png", 1010, 100)
+        covered = _with_raid_notice(popup)
+        task = _backpack_task(
+            None,
+            [(0, popup), (1, covered), (5, covered), (9, popup), (9.2, popup), (10, covered), (11, bag)],
+        )
+        stock = Counter()
+        with patch("src.home.inventory.recognize", return_value=["123/23000"]) as read:
+            HomeInventory(task)._read_particles({700}, stock)
+        read.assert_called_once()
+        self.assertEqual(stock, {700: 123})
+        task.click.assert_not_called()
+        task.move_relative.assert_not_called()
 
     def test_particle_scan_retries_swallowed_click_settles_and_dismisses(self):
         bag_closed = fixture_frame("inventory.jpg", 167, 160)
@@ -860,35 +1169,31 @@ class ScheduleTests(unittest.TestCase):
         animating = popup.copy()
         animating[150:650, 1040:1580] = (animating[150:650, 1040:1580].astype(np.float32) * 0.85).astype(np.uint8)
         unknown = np.zeros((1080, 1920, 3), np.uint8)
-        menu = object()
+        menu = np.zeros_like(unknown)
 
-        task = Mock()
-        # _open loop, _read_particles loop (swallowed click -> unknown -> retry click -> animating ->
-        # unstable/OCR retry -> settled read), _dismiss_particles_popup loop (4 open frames -> closed),
-        # _close_backpack loop.
-        task.loop.side_effect = [
-            [menu, bag_closed],
-            [bag_closed, None, unknown, bag_closed, animating, popup, popup, popup, popup],
-            [popup, popup, popup, popup, bag_closed],
-            [bag_closed, menu],
-        ]
-        task._ui_page_appear_in_frame.side_effect = lambda page, frame: frame is menu
-        task.active_time.side_effect = [
-            0.0,  # _open menu >= next_click
-            0.0,  # _open menu next_click update
-            0.0,  # _read_particles: closed -> click #1
-            0.3,  # unknown -> no click
-            0.8,  # closed -> click #2 (retry after throttle)
-            1.0,  # animating -> baseline set
-            1.1,  # popup -> baseline reset
-            1.3,  # popup settled -> OCR fails once -> baseline reset
-            1.4,  # popup -> baseline set
-            1.6,  # popup settled -> OCR succeeds
-            1.7,  # _dismiss #1 -> move
-            2.2,  # _dismiss #2 -> retry move
-            2.7,  # _dismiss #3 -> retry move
-            3.2,  # _dismiss #4 -> retry move
-        ]
+        task = _backpack_task(
+            menu,
+            [
+                (0, menu),
+                (0, bag_closed),
+                (0, bag_closed),  # First click is swallowed.
+                (0.1, None),
+                (0.3, unknown),
+                (0.8, bag_closed),
+                (1.0, animating),
+                (1.1, popup),
+                (1.3, popup),  # OCR fails once.
+                (1.4, popup),
+                (1.6, popup),
+                (1.7, popup),  # Move the cursor until the popup closes.
+                (2.2, popup),
+                (2.7, popup),
+                (3.2, popup),
+                (3.4, bag_closed),
+                (3.5, bag_closed),
+                (4, menu),
+            ],
+        )
         ocr_bad = ["17113/23000"] * 8 + [""]
         ocr_good = [
             "17113/23000",
@@ -938,16 +1243,13 @@ class ScheduleTests(unittest.TestCase):
         unknown = np.zeros((1080, 1920, 3), np.uint8)
 
         # Unknown/blank frames must neither complete dismissal early nor trigger blind cursor moves.
-        blank_then_open = Mock()
-        blank_then_open.loop.return_value = [unknown, popup, unknown, bag_closed]
-        blank_then_open.active_time.side_effect = [0.0]
+        blank_then_open = _backpack_task(None, [(0, unknown), (0.1, popup), (0.2, unknown), (0.4, bag_closed)])
         HomeInventory(blank_then_open)._dismiss_particles_popup()
         blank_then_open.move_relative.assert_called_once_with(
             PARTICLE_DISMISS_POS[0] / 1920, PARTICLE_DISMISS_POS[1] / 1080
         )
 
-        only_unknown = Mock()
-        only_unknown.loop.return_value = [unknown, unknown]
+        only_unknown = _backpack_task(None, [(0, unknown), (1, unknown), (3, None)])
         with self.assertRaises(HomeReadError):
             HomeInventory(only_unknown)._dismiss_particles_popup()
         only_unknown.move_relative.assert_not_called()
@@ -956,18 +1258,14 @@ class ScheduleTests(unittest.TestCase):
         session = Mock()
         session.call.return_value = True
         cloud = CloudInteraction(SimpleNamespace(session=session, connected=lambda: True), None)
-        cloud_task = Mock()
+        cloud_task = _backpack_task(None, [(0, popup), (0.5, popup), (1, popup), (1.5, popup), (2, bag_closed)])
         cloud_task.move_relative.side_effect = lambda rx, ry: cloud.move(int(rx * 1920), int(ry * 1080))
-        cloud_task.loop.return_value = [popup, popup, popup, popup, bag_closed]
-        cloud_task.active_time.side_effect = [0.0, 0.5, 1.0, 1.5]
         HomeInventory(cloud_task)._dismiss_particles_popup()
         moved = [c.kwargs for c in session.call.call_args_list if c.kwargs.get("type") == "mouseMoved"]
         self.assertEqual(len(moved), 4)
 
         # Timeout still moves cursor away in finally so the popup is never left open.
-        timeout_task = Mock()
-        timeout_task.loop.return_value = [popup, popup]
-        timeout_task.active_time.side_effect = [0.0, 0.25]
+        timeout_task = _backpack_task(None, [(0, popup), (0.25, popup), (6, None)])
         with (
             patch("src.home.inventory.recognize", return_value=[""]),
             self.assertRaises(HomeReadError),

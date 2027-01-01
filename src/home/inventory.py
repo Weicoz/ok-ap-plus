@@ -1,12 +1,14 @@
 """Bulk backpack reads shared by home orders, terminal planning, and equipment counting."""
 
 from collections import Counter
-from collections.abc import Callable, Iterable, Mapping
+from collections.abc import Callable, Iterable, Iterator, Mapping
 from contextlib import suppress
 
 import cv2
 from cv2.typing import MatLike
 
+from src.core.base_game_task import RAID_NOTICE_MAX_EXTENSION
+from src.core.detector.ocr_detector import OcrPoll
 from src.data.home_orders import BACKPACK_ITEMS, PARTICLE_IDS, PARTICLE_TAB
 from src.data.home_tabs import TabKey, bag_tab_items, equip_tab_items
 from src.data.page import page_menu
@@ -32,6 +34,7 @@ from src.image.home_inventory import (
 )
 from src.image.home_items import reference_frame
 from src.image.stability import RegionSettle
+from src.interaction.mouse import InputFocusError, cursor_position
 
 COMPASS_NAMES = {1830001: "praise_compass", 1830002: "fertility_compass"}
 PARTICLE_DISMISS_POS = (1912, 1072)
@@ -41,42 +44,98 @@ SCROLL_CHUNK_TICKS = 4
 SCROLL_CHUNK_SLEEP = 0.06
 SCROLL_BOUNCE_MIN_RATIO = 0.12
 SCROLL_MIN_WAIT = 0.36
+POINTER_IDLE_SECONDS = 0.5
+POINTER_IDLE_TIMEOUT = 10.0
 
 
 class HomeInventory:
     def __init__(self, task) -> None:
         self.task = task
         self._last_scroll_bounced = False
+        self._scroll_error: InputFocusError | None = None
+        self._notice_seconds = 0.0
+
+    def _scan_time(self) -> float:
+        """打开入口和整页扫描的外层时限也要扣除通知遮挡时间。"""
+        return self.task.active_time() - self._notice_seconds
+
+    def _frames(self, timeout: float) -> Iterator[MatLike | None]:
+        """通知遮住分类栏和物品格。传递空帧，让调用方丢弃遮挡前的停稳判据。"""
+        blocked_since = None
+        for frame, blocked in self.task.loop_with_raid_notice(timeout):
+            if blocked:
+                if blocked_since is None:
+                    blocked_since = self.task.active_time()
+                yield None
+                continue
+            if blocked_since is not None:
+                self._notice_seconds += self.task.active_time() - blocked_since
+                blocked_since = None
+            yield None if frame is None or self.task.is_loading_screen(frame) else frame
+
+    def _pages(self, timeout: float) -> Iterator[int]:
+        deadline = self._scan_time() + timeout
+        pages = self.task.loop(timeout + RAID_NOTICE_MAX_EXTENSION, yield_frame=False, raise_if_time_out=False)
+        for page, _ in enumerate(pages):
+            if self._scan_time() >= deadline:
+                return
+            yield page
 
     def _scroll_page(self, ticks: int, *, after_sleep: float) -> None:
-        self.task.scroll_relative(
-            0.42,
-            0.65,
-            -ticks,
-            after_sleep=after_sleep,
-            step=SCROLL_CHUNK_TICKS,
-            step_sleep=SCROLL_CHUNK_SLEEP,
-        )
+        self._scroll_error = None
+        try:
+            self.task.scroll_relative(
+                0.42,
+                0.65,
+                -ticks,
+                after_sleep=after_sleep,
+                step=SCROLL_CHUNK_TICKS,
+                step_sleep=SCROLL_CHUNK_SLEEP,
+            )
+        except InputFocusError as exc:
+            # 用户可能已动过列表，恢复后不补滚。调用方重读画面，未移动时会按次数上限重试。
+            self._wait_pointer_idle(exc)
+            self._scroll_error = exc
+
+    def _require_continuous(self, overlaps: bool) -> None:
+        """滚动中断后列表可能被用户移动。不能证明与上一页连续时抛出原错误，避免漏计或重复累计。"""
+        if self._scroll_error is not None and not overlaps:
+            raise self._scroll_error
+
+    def _wait_pointer_idle(self, error: InputFocusError) -> None:
+        """等用户停下鼠标且画面仍在背包。无法确认时由恢复流程抛出原错误。"""
+        last: tuple[int, int] | None = None
+        since = 0.0
+
+        def ready(frame: MatLike) -> bool:
+            nonlocal last, since
+            position, now = cursor_position(), self.task.active_time()
+            if position is None or position != last:
+                last, since = position, now
+                return False
+            return now - since >= POINTER_IDLE_SECONDS and backpack_visible(reference_frame(frame))
+
+        self.task.recover_input_focus(error, ready, time_out=POINTER_IDLE_TIMEOUT)
 
     def _open(self) -> int | None:
         if not self.task.ui_ensure(page_menu):
             raise HomeReadError("Game menu did not open")
-        # The icon appears before the menu accepts input when leaving home.
-        # Only click again if the same entry is still visible in a fresh frame.
+        # The menu can appear before it accepts input. Give a late click two
+        # more seconds to settle, without extending the window for new clicks.
+        click_deadline = self._scan_time() + 5
         next_click = 0.0
-        for frame in self.task.loop(5, raise_if_time_out=False):
+        for frame in self._frames(7):
             if frame is None:
                 continue
-            if self.task._ui_page_appear_in_frame(page_menu, frame):
-                if self.task.active_time() >= next_click:
-                    self.task.click(0.598, 0.902, after_sleep=0.25)
-                    next_click = self.task.active_time() + 0.75
-            else:
-                ref = reference_frame(frame)
-                if (tab := active_tab(ref)) is not None:
-                    return tab
-                if active_equip_tab(ref) is not None:
-                    return None
+            ref = reference_frame(frame)
+            if backpack_visible(ref):
+                return active_tab(ref)  # None on the equipment page.
+            if (
+                self.task._ui_page_appear_in_frame(page_menu, frame)
+                and next_click <= self._scan_time() < click_deadline
+            ):
+                self.task.click(0.598, 0.902, after_sleep=0.25)
+                next_click = self._scan_time() + 0.75
             self.task.sleep(0.05)
         raise HomeReadError("Backpack did not open")
 
@@ -112,14 +171,14 @@ class HomeInventory:
             if before_sample is not None
             else None
         )
-        for frame in self.task.loop(timeout, raise_if_time_out=False):
-            if frame is None:
+        for frame in self._frames(timeout):
+            image = reference_frame(frame) if frame is not None else None
+            if image is None or not backpack_visible(image):
                 if settle is not None:
                     settle.reset_baseline()
                 else:
                     baseline = None
                 continue
-            image = reference_frame(frame)
             current = detect_active(image)
             other = detect_other(image) if current is None else None
             now = self.task.active_time()
@@ -197,11 +256,12 @@ class HomeInventory:
         )
 
     def _inspect(self, cell, tab):
-        for frame in self.task.loop(4, raise_if_time_out=False):
+        poll = OcrPoll()
+        for frame in self._frames(4):
             if frame is None:
                 continue
             image = reference_frame(frame)
-            if active_tab(image) != tab:
+            if not backpack_visible(image) or active_tab(image) != tab:
                 continue
             current = next(
                 (c for c in grid(image, tab)[0] if c.items == cell.items and c.x == cell.x and abs(c.y - cell.y) <= 3),
@@ -211,6 +271,8 @@ class HomeInventory:
                 continue
             if not current.selected(image):
                 self.task.click(current.x / 1920, (current.y + 47) / 1080, after_sleep=0.35)
+                continue
+            if not poll.due(self.task.active_time()):
                 continue
             key = cell.items[0]
             if len(cell.items) > 1:
@@ -233,14 +295,17 @@ class HomeInventory:
 
     def _read_tab(self, tab, image, wanted, stock):
         previous = None
+        seen: set[tuple[int, ...]] = set()
         ticks = 0
         misses = 0
         self._last_scroll_bounced = False
-        for page, _ in enumerate(self.task.loop(45, yield_frame=False, raise_if_time_out=False)):
+        self._scroll_error = None
+        for page in self._pages(45):
             signature = cv2.resize(image[235:919, 260:1320], (144, 90), interpolation=cv2.INTER_AREA)
             if previous is not None and cv2.absdiff(previous, signature).mean() < 1.5:
                 misses += 1
-                if self._last_scroll_bounced:
+                # 中断期间的回弹可能来自用户，不能当作已到底部。
+                if self._last_scroll_bounced and self._scroll_error is None:
                     return
                 if misses >= 3:
                     raise HomeReadError(f"Backpack tab {tab} did not move")
@@ -252,6 +317,9 @@ class HomeInventory:
             misses = 0
             previous = signature
             cells, ticks = grid(image, tab)
+            shown = {cell.items for cell in cells if len(cell.items) == 1}
+            self._require_continuous(not seen.isdisjoint(shown))
+            seen = shown
             pending = [c for c in cells if not wanted.isdisjoint(c.items)]
             counts = recognize(self.task, [cell.number(image) for cell in pending])
             for cell, text in zip(pending, counts, strict=True):
@@ -284,11 +352,13 @@ class HomeInventory:
         ticks = 0
         misses = 0
         self._last_scroll_bounced = False
-        for page, _ in enumerate(self.task.loop(60, yield_frame=False, raise_if_time_out=False)):
+        self._scroll_error = None
+        for page in self._pages(60):
             sig = equip_viewport_signature(image)
             if prev_sig is not None and cv2.absdiff(prev_sig, sig).mean() < 1.5:
                 misses += 1
-                if self._last_scroll_bounced:
+                # 中断期间的回弹可能来自用户，不能当作已到底部。
+                if self._last_scroll_bounced and self._scroll_error is None:
                     return totals
                 if misses >= 3:
                     raise HomeReadError(f"Equipment slot {slot} did not move")
@@ -298,6 +368,8 @@ class HomeInventory:
                 image = self._equipment_frame(slot, before_sample=before_sample)
                 continue
             misses = 0
+            # 相同装备会占满多行，外观重叠不能证明连续，中断后位置变了就停止。
+            self._require_continuous(False)
             rows = equip_rows(image)
             if not rows:
                 return totals
@@ -325,7 +397,7 @@ class HomeInventory:
 
     def _dismiss_particles_popup(self) -> None:
         next_move = 0.0
-        for frame in self.task.loop(3, raise_if_time_out=False):
+        for frame in self._frames(3):
             if frame is None:
                 continue
             image = reference_frame(frame)
@@ -357,10 +429,10 @@ class HomeInventory:
         next_click = 0.0
         baseline: MatLike | None = None
         stable_since = 0.0
-        dismissed = False
+        needs_dismiss = False
         last_stage = "no_frame"
         try:
-            for frame in self.task.loop(6, raise_if_time_out=False):
+            for frame in self._frames(6):
                 if frame is None:
                     baseline = None
                     continue
@@ -372,6 +444,7 @@ class HomeInventory:
                     last_stage = "popup_not_visible"
                     if backpack_visible(image) and now >= next_click:
                         pill_x, pill_y = particle_pill_pos(image) or PARTICLE_PILL
+                        needs_dismiss = True
                         self.task.click(
                             pill_x / 1920,
                             pill_y / 1080,
@@ -381,6 +454,7 @@ class HomeInventory:
                         next_click = now + 0.75
                     self.task.sleep(0.05)
                     continue
+                needs_dismiss = True
                 sample = image[106:660:8, left : left + 590 : 8]
                 if baseline is None or cv2.absdiff(baseline, sample).mean() >= 1.0:
                     baseline = sample.copy()
@@ -409,23 +483,22 @@ class HomeInventory:
                         stock[key] = quantity
                 self.task.log_debug(f"Backpack elemental particles: {len(slots)} visible, {len(counts)} read")
                 self._dismiss_particles_popup()
-                dismissed = True
+                needs_dismiss = False
                 return
             self.task.log_warning(f"Elemental particles popup did not become readable ({last_stage})")
             raise HomeReadError("Elemental particles popup did not become readable")
         finally:
-            if not dismissed:
+            if needs_dismiss:
                 with suppress(Exception):
                     self.task.move_relative(PARTICLE_DISMISS_POS[0] / 1920, PARTICLE_DISMISS_POS[1] / 1080)
 
     def _close_backpack(self) -> None:
-        for frame in self.task.loop(5, raise_if_time_out=False):
+        for frame in self._frames(5):
             if frame is None:
                 continue
             if self.task._ui_page_appear_in_frame(page_menu, frame):
                 return
-            image = reference_frame(frame)
-            if active_tab(image) is not None or active_equip_tab(image) is not None:
+            if backpack_visible(frame):
                 self.task.send_key("esc", after_sleep=0.4)
         raise HomeReadError("Could not close backpack")
 

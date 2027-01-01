@@ -193,6 +193,30 @@ class SyncGameUpdateTests(unittest.TestCase):
             self.assertTrue(any("prefer_low_quality" in e for e in errors))
             self.assertTrue(any("prefer_high_quality" in e for e in errors))
 
+    def test_survey_preflight_only_allows_planned_label_updates(self):
+        labels = {"retry": {"zh_TW": {"string": "舊按鈕"}}, "tier": {"zh_TW": {"string": "影IV"}}}
+        samples = {"abyss_survey": {"retry": ["重新挑戰本間"], "tier": ["塑流圜影V"]}}
+        with tempfile.TemporaryDirectory() as tmp, patch.object(tool.sync_game_text, "LANG", Path(tmp)):
+            path = Path(tmp) / "abyss_survey.json"
+            path.write_text(json.dumps(labels), encoding="utf-8")
+            self.assertEqual(len(tool._collect_ocr_errors(samples, {}, "zh_TW")), 2)
+            (error,) = tool._collect_ocr_errors(samples, {}, "zh_TW", write_text=True)
+            self.assertIn("abyss_survey.tier", error)
+            self.assertEqual(json.loads(path.read_bytes()), labels)
+
+    def test_raid_preflight_allows_stage_updates_only_when_writing_text(self):
+        labels = {"stage_old": {"zh_CN": {"string": "下架副本"}}, "title": {"zh_CN": {"string": "旧标题"}}}
+        samples = {"crisis_raid": {"stage_10101": ["新副本"], "title": ["危机讨伐"]}}
+        with tempfile.TemporaryDirectory() as tmp, patch.object(tool.sync_game_text, "LANG", Path(tmp)):
+            path = Path(tmp) / "crisis_raid.json"
+            path.write_text(json.dumps(labels), encoding="utf-8")
+            self.assertTrue(tool._collect_ocr_errors(samples, {}, "zh_CN"))
+            self.assertEqual(tool._collect_ocr_errors(samples, {}, "zh_CN", write_text=True), [])
+            self.assertEqual(json.loads(path.read_bytes()), labels)
+            labels["title"]["zh_CN"] = {"pattern": ".*"}
+            path.write_text(json.dumps(labels), encoding="utf-8")
+            self.assertTrue(tool._collect_ocr_errors(samples, {}, "zh_CN", write_text=True))
+
     def test_main_blocks_write_when_ocr_preflight_fails(self):
         failed = [
             tool.ServerPreflight(

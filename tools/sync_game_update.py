@@ -2,7 +2,7 @@
 
 默认只读预检，不修改仓库文件；确认清单校验和 OCR 规则全部通过后，加 ``--write``
 再按依赖顺序更新锁定版本、国服资产（家园、规划器预计算、地图、头像）、三服文本、
-奇波进化表与 i18n 编译产物。
+奇波图鉴和进化表与 i18n 编译产物。
 """
 
 from __future__ import annotations
@@ -77,6 +77,7 @@ class ServerPreflight:
     changed_examples: dict[str, tuple[list[str] | None, list[str]]]
     ocr_errors: tuple[str, ...]
     evolution_changes: int
+    survey_changes: int = 0
     cn_summary: dict[str, object] | None = None
 
 
@@ -269,20 +270,34 @@ def _collect_ocr_errors(
     examples: Mapping[str, Mapping[str, Sequence[str]]],
     exclusions: Mapping[str, Mapping[str, Sequence[str]]],
     locale: str,
+    *,
+    write_text: bool = False,
 ) -> list[str]:
     errors: list[str] = []
     for module, entries in examples.items():
         labels = json.loads((sync_game_text.LANG / f"{module}.json").read_text(encoding="utf-8"))
-        if module == "map_names" and labels.keys() != entries.keys():
-            errors.append(f"{locale} map_names 键集合不一致：{sorted(labels.keys() ^ entries.keys())}")
+        commission = module in sync_game_text.COMMISSION_LABELS
+        if (module == "map_names" or (commission and not write_text)) and labels.keys() != entries.keys():
+            errors.append(f"{locale} {module} 键集合不一致：{sorted(labels.keys() ^ entries.keys())}")
         for key, samples in entries.items():
-            if key not in labels:
+            if commission and write_text:
+                # 与 check_ocr 的写入规则一致，允许委托目录增删关卡，但不能覆盖手写正则。
+                node = labels.get(key, {}).get(locale, {"string": ""})
+                if set(node) != {"string"} or len(samples) != 1:
+                    errors.append(f"{locale} OCR {module}.{key} 需要单条纯文本")
+                    continue
+                node = {"string": samples[0]}
+            elif key not in labels:
                 errors.append(f"{locale} 缺少 OCR 键 {module}.{key}")
                 continue
-            node = labels[key][locale]
+            else:
+                node = labels[key][locale]
             if not samples:
                 errors.append(f"{locale} OCR {module}.{key} 缺少样本")
                 continue
+            # 只有即将写入文本时才按生成后的标签预检，手写短词和正则仍须匹配新原文。
+            if write_text and sync_game_text.generated_survey_string(module, key, node) and len(samples) == 1:
+                node = {"string": samples[0]}
             matcher = build_matcher(node)
             for sample in samples:
                 if not sample.strip() or not sync_game_text._matches(matcher, sample, module, key):
@@ -291,6 +306,13 @@ def _collect_ocr_errors(
                 if sync_game_text._matches(matcher, sample, module, key):
                     errors.append(f"{locale} {module}.{key} 误匹配反例 {sample!r}（当前规则 {node}）")
     return errors
+
+
+def _count_survey_changes(game: sync_game_text.GameText) -> int:
+    path = ROOT / "assets" / "kibo" / f"survey_{game.server}.json"
+    previous = dict(json.loads(path.read_bytes())) if path.is_file() else {}
+    current = dict(sync_game_text.survey_rows(game))
+    return sum(previous.get(k) != current.get(k) for k in previous.keys() | current.keys())
 
 
 def _count_kibo_evolution_changes(game: sync_game_text.GameText) -> int:
@@ -374,6 +396,7 @@ def preflight_updates(
     *,
     cache: Path = CACHE,
     check_cn_assets: bool = True,
+    write_text: bool = False,
 ) -> list[ServerPreflight]:
     """下载并校验目标区服清单，汇总文本、OCR 规则、进化表与国服资产差异，不写任何仓库文件。"""
     cn_spec = targets["cn"]
@@ -419,7 +442,7 @@ def preflight_updates(
                 if prev_samples != samples:
                     changed_examples[f"{module}.{key}"] = (prev_samples, samples)
 
-        ocr_errors = tuple(_collect_ocr_errors(examples, exclusions, locale))
+        ocr_errors = tuple(_collect_ocr_errors(examples, exclusions, locale, write_text=write_text))
         evolution_changes = _count_kibo_evolution_changes(game)
         cn_summary = _preview_cn_assets(resources) if server == "cn" and check_cn_assets else None
         reports.append(
@@ -432,6 +455,7 @@ def preflight_updates(
                 changed_examples=changed_examples,
                 ocr_errors=ocr_errors,
                 evolution_changes=evolution_changes,
+                survey_changes=_count_survey_changes(game),
                 cn_summary=cn_summary,
             )
         )
@@ -448,7 +472,7 @@ def print_preflight_report(reports: Sequence[ServerPreflight]) -> None:
         print(f"\n[{item.server.upper()}] {arrow}  来源={item.spec.source}  纹理清单资产={item.manifest_assets}")
         print(
             f"  译名变化: {len(item.changed_names)} | OCR 样本变化: {len(item.changed_examples)} | "
-            f"OCR 规则失败: {len(item.ocr_errors)} | 奇波进化变化: {item.evolution_changes}"
+            f"OCR 规则失败: {len(item.ocr_errors)} | 奇波图鉴变化: {item.survey_changes} | 奇波进化变化: {item.evolution_changes}"
         )
         for source, (old, new) in list(item.changed_names.items())[:20]:
             print(f"    译名 {source}: {old!r} → {new!r}")
@@ -579,7 +603,9 @@ def main(argv: Sequence[str] | None = None) -> int:
     )
 
     check_cn_assets = "cn" in servers and bool(set(steps) & set(CN_ASSET_STEPS))
-    reports = preflight_updates(servers, targets, cache=args.cache, check_cn_assets=check_cn_assets)
+    reports = preflight_updates(
+        servers, targets, cache=args.cache, check_cn_assets=check_cn_assets, write_text=args.write and "text" in steps
+    )
     print_preflight_report(reports)
 
     all_errors = [err for item in reports for err in item.ocr_errors]

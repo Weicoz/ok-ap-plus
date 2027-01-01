@@ -17,6 +17,7 @@ from ok.core.start_controller import StartController
 from ok.feature.FeatureSet import FeatureSet
 from ok.task.exceptions import CaptureBusyException, CaptureException, FinishedException
 from ok.ui.qt.kit.theme import Theme, theme
+from ok.ui.qt.settings.config_section import ConfigSection
 from ok.ui.qt.tasks.ScheduleTaskTab import CreateScheduleTaskDialog, ScheduleTaskTab
 from PySide6.QtCore import QEvent, QPoint, Qt
 from PySide6.QtGui import QKeyEvent
@@ -117,7 +118,7 @@ class ProductionVisitCase(QueueFixture):
         host._map_hud = lambda frame: frame == "hud"
         host.is_loading_screen = lambda frame: frame == "loading"
         host.confirm_dialog_action = lambda frame: "confirm" if frame.endswith("_home") or frame == "other" else None
-        host._map_text = lambda frame, key, region: frame == key or frame == "both_home"
+        host._map_labels = lambda frame, region, *keys: tuple(frame == key or frame == "both_home" for key in keys)
         host.handle_confirm = lambda frame: self.actions.append(frame) or True
         host.ui_goto = Mock(side_effect=lambda page, **kw: self.actions.append(page) or True)
         host._load(Plan(threshold=10))
@@ -2084,6 +2085,20 @@ class GuiCase(QueueFixture):
         name, index = created.call_args.args[:2]
         self.assertEqual((name, index), ("超级队列", 3))
         self.assertEqual(ScheduleTaskTab._task_identifier(index), "src.tasks.onetime.super_queue_task.SuperQueueTask")
+
+    def test_account_editor_releases_discarded_cards(self):
+        accounts.sync_account_list_text("first\nsecond")
+        tab = AccountConfigTab()
+        self.addCleanup(self.close_tab, tab)
+        tab.executor = self.executor
+        with patch("src.gui.account_config_tab._EDITOR_CARD_CACHE_MAX", 1):
+            tab.sync_from_source()
+            tab.account_selector.setCurrentIndex(1)
+            tab.clear_current_task_override()
+            tab.clear_current_account_overrides()
+
+        self.qt_app.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+        self.assertEqual(tab.findChildren(ConfigSection), [tab.current_editor_card])
 
     def test_account_editor_only_persists_changes_for_the_edited_account(self):
         accounts.sync_account_list_text("first\nsecond")

@@ -578,6 +578,8 @@ class Combat:
         now = self.task.active_time()
         self.chars = chars
         self.state.reset_team(count)
+        for char in chars:
+            char.reset_behavior()
         self.state.end_reason = ""
         self.state.started_at = now
         self.state.set_current(index, now)
@@ -911,6 +913,8 @@ class Combat:
                     continue
                 if abort_on_unexpected_switch and current is not None and observed is not current:
                     return observed
+                if self.slot_state(target).knocked_out:
+                    raise PreemptBlockedError(f"Cannot switch to knocked-out {target.name}")
                 if target.wait_switch():
                     self.sleep(self.switch_poll_interval)
                     continue

@@ -1,4 +1,10 @@
 {
+  "{count} 家园币": {
+    "zh_TW": "{count} 家園幣",
+    "en_US": "{count} Home Coins",
+    "ja_JP": "農園コイン ×{count}",
+    "ko_KR": "홈 코인 {count}개"
+  },
   "一键收集家园并扫描背包，按补货规则下单。": {
     "zh_TW": "一鍵收集家園並掃描揹包，按補貨規則下單。",
     "en_US": "Collect home items, scan the backpack and place restock orders.",
@@ -28,6 +34,12 @@
     "en_US": "Close the game when more than this many minutes remain until the next check. Works with normal windows, child sessions, and cloud gaming.",
     "ja_JP": "次回確認までの残り時間がこの分数を超えるとゲームを終了します。通常ウィンドウ、子セッション、クラウドゲームに対応します。",
     "ko_KR": "다음 확인까지 남은 시간이 이 분을 초과하면 게임을 종료합니다. 일반 창, 하위 세션 및 클라우드 게임을 모두 지원합니다."
+  },
+  "中级": {
+    "zh_TW": "中級",
+    "en_US": "Intermediate",
+    "ja_JP": "中級",
+    "ko_KR": "중급"
   },
   "买种子": {
     "zh_TW": "買種子",
@@ -191,6 +203,12 @@
     "ja_JP": "育成素材",
     "ko_KR": "육성 재료"
   },
+  "冷香蜡烛": {
+    "zh_TW": "冷香蠟燭",
+    "en_US": "Cool Aroma Candle",
+    "ja_JP": "冷香キャンドル",
+    "ko_KR": "향초"
+  },
   "出售": {
     "zh_TW": "出售",
     "en_US": "Sell",
@@ -274,6 +292,12 @@
     "en_US": "Refresh orders with missing materials",
     "ja_JP": "素材が足りない注文を更新する",
     "ko_KR": "재료가 부족한 주문 갱신"
+  },
+  "刷新黑名单订单": {
+    "zh_TW": "重新整理黑名單訂單",
+    "en_US": "Refresh blacklisted orders",
+    "ja_JP": "ブラックリストの注文を更新する",
+    "ko_KR": "블랙리스트 주문 갱신"
   },
   "剩余": {
     "zh_TW": "剩餘",
@@ -569,6 +593,12 @@
     "ja_JP": "手動",
     "ko_KR": "수동"
   },
+  "手捧花束": {
+    "zh_TW": "手捧花束",
+    "en_US": "Handheld Bouquet",
+    "ja_JP": "ブーケ",
+    "ko_KR": "꽃다발"
+  },
   "按实际入包数量完成请求。制作时会消耗家园订单所列物品并交单。": {
     "zh_TW": "依實際入包數量完成請求。製作時會消耗家園訂單所列物品並交單。",
     "en_US": "Progress counts items received in the backpack. Crafting also consumes the items listed in home orders and submits them.",
@@ -629,6 +659,12 @@
     "ja_JP": "装備またはセットを検索",
     "ko_KR": "장비 또는 세트 검색"
   },
+  "搜索订单名或所需材料": {
+    "zh_TW": "搜尋訂單名稱或所需材料",
+    "en_US": "Search by order name or material",
+    "ja_JP": "注文名または必要な素材で検索",
+    "ko_KR": "주문명 또는 필요 재료 검색"
+  },
   "收藏品": {
     "zh_TW": "收藏品",
     "en_US": "Collectibles",
@@ -682,6 +718,12 @@
     "en_US": "Could not read the building queue",
     "ja_JP": "施設のキューを読み取れません",
     "ko_KR": "건물 대기열을 읽을 수 없음"
+  },
+  "普通": {
+    "zh_TW": "普通",
+    "en_US": "Normal",
+    "ja_JP": "普通",
+    "ko_KR": "일반"
   },
   "普通订单缺料时反复刷新，材料齐备就提交。刷新次数用完后跳过缺料订单。": {
     "zh_TW": "普通訂單缺料時反覆重新整理，材料齊備就提交。次數用完後跳過缺料訂單。",
@@ -827,6 +869,12 @@
     "ja_JP": "依頼元",
     "ko_KR": "출처"
   },
+  "桌上游戏组合": {
+    "zh_TW": "桌上遊戲組合",
+    "en_US": "Tabletop Game Set",
+    "ja_JP": "卓上ゲームセット",
+    "ko_KR": "보드게임 세트"
+  },
   "正在执行生产计划…": {
     "zh_TW": "正在執行生產計劃…",
     "en_US": "Carrying out the crafting plan…",
@@ -863,6 +911,12 @@
     "ja_JP": "1回の訪問で空き枠に応じて最大4回まで予約され、バッグに入った装備だけが依頼に反映されます。",
     "ko_KR": "방문마다 빈 슬롯에 맞춰 최대 4회까지 예약되며, 가방에 들어온 장비만 요청에 반영됩니다."
   },
+  "水晶饰品套装": {
+    "zh_TW": "水晶飾品套裝",
+    "en_US": "Crystal Accessory Set",
+    "ja_JP": "水晶の装飾セット",
+    "ko_KR": "수정 장신구 세트"
+  },
   "汇总背包中各星级的产物，按「库存 ÷ 比例」由缺到足轮选最多 12 格种子（更缺且数量不少于当前项的优先入选），再按更缺、同种数量多、同量高星排序配置。": {
     "zh_TW": "加總背包中各星級的產物，依「庫存 ÷ 比例」由缺到足輪選最多 12 格種子（更缺且數量不少於目前項的優先入選），再依更缺、同種數量多、同量高星排序配置。",
     "en_US": "Count all crop grades in the backpack and pick up to 12 seed stacks in scarcity order (stock ÷ ratio), prioritizing scarcer stacks with at least as many seeds; then place them by scarcity, stack count, and star grade.",
@@ -881,11 +935,23 @@
     "ja_JP": "該当する装備がありません",
     "ko_KR": "일치하는 장비가 없습니다"
   },
+  "没有匹配的订单": {
+    "zh_TW": "沒有符合的訂單",
+    "en_US": "No matching orders",
+    "ja_JP": "該当する注文がありません",
+    "ko_KR": "일치하는 주문 없음"
+  },
   "添加物品": {
     "zh_TW": "新增物品",
     "en_US": "Add item",
     "ja_JP": "アイテム追加",
     "ko_KR": "아이템 추가"
+  },
+  "添加订单": {
+    "zh_TW": "新增訂單",
+    "en_US": "Add order",
+    "ja_JP": "注文を追加",
+    "ko_KR": "주문 추가"
   },
   "游戏已重新启动并回到主界面，继续执行回访。": {
     "zh_TW": "遊戲已重新啟動並回到主畫面，繼續執行回訪。",
@@ -899,17 +965,35 @@
     "ja_JP": "ゲーム内の操作は反映されましたが、台帳が変更されました。在庫と製作依頼を確認してから続行してください。",
     "ko_KR": "게임 내 작업이 반영되었지만 장부가 변경되었습니다. 재고와 제작 요청을 확인한 후 계속하세요."
   },
+  "满盛果篮": {
+    "zh_TW": "滿盛水果籃",
+    "en_US": "Brimming Fruit Basket",
+    "ja_JP": "山盛り果物かご",
+    "ko_KR": "과일 바구니"
+  },
   "点击失败，已停止购买。": {
     "zh_TW": "點擊失敗，已停止購買。",
     "en_US": "Click failed. Purchasing stopped.",
     "ja_JP": "クリックに失敗したため、購入を停止しました。",
     "ko_KR": "클릭에 실패하여 구매를 중단했습니다."
   },
+  "烤肉饭兑换券": {
+    "zh_TW": "烤肉飯兌換券",
+    "en_US": "Grilled Meat Rice Voucher",
+    "ja_JP": "炙り肉丼の引換券",
+    "ko_KR": "고기덮밥 교환권"
+  },
   "物品": {
     "zh_TW": "物品",
     "en_US": "Item",
     "ja_JP": "アイテム",
     "ko_KR": "아이템"
+  },
+  "特制花草茶": {
+    "zh_TW": "特製花草茶",
+    "en_US": "Special Herbal Tea",
+    "ja_JP": "特製ハーブティー",
+    "ko_KR": "특제 허브차"
   },
   "生产数量": {
     "zh_TW": "生產數量",
@@ -946,6 +1030,12 @@
     "en_US": "White",
     "ja_JP": "白色",
     "ko_KR": "흰색"
+  },
+  "皮革手帐本": {
+    "zh_TW": "皮革手帳本",
+    "en_US": "Leather Journal",
+    "ja_JP": "皮革の手帳",
+    "ko_KR": "가죽 수첩"
   },
   "目前仅支持收取": {
     "zh_TW": "目前僅支援收取。",
@@ -1011,6 +1101,12 @@
     "ja_JP": "紫武器",
     "ko_KR": "보라색 무기"
   },
+  "红宝虫手帕": {
+    "zh_TW": "紅寶蟲手帕",
+    "en_US": "Rubybug Handkerchief",
+    "ja_JP": "ルビッツのハンカチ",
+    "ko_KR": "루비벌레 손수건"
+  },
   "终端": {
     "zh_TW": "終端",
     "en_US": "Terminal",
@@ -1068,6 +1164,12 @@
     "en_US": "Auto-restock",
     "ja_JP": "自動補充",
     "ko_KR": "자동 보충"
+  },
+  "苗鸡玩偶": {
+    "zh_TW": "苗雞玩偶",
+    "en_US": "Sprout Chick Plushie",
+    "ja_JP": "キャベッコのぬいぐるみ",
+    "ko_KR": "병아리 인형"
   },
   "药剂": {
     "zh_TW": "藥劑",
@@ -1129,6 +1231,12 @@
     "ja_JP": "一部の納品を確認できませんでした。掲示板と端末の依頼を確認してください。",
     "ko_KR": "일부 납품이 확인되지 않았습니다. 게시판과 단말기 요청을 확인하세요."
   },
+  "订单黑名单": {
+    "zh_TW": "訂單黑名單",
+    "en_US": "Order blacklist",
+    "ja_JP": "注文ブラックリスト",
+    "ko_KR": "주문 블랙리스트"
+  },
   "设备管理器不可用，无法重新启动游戏。": {
     "zh_TW": "裝置管理員不可用，無法重新啟動遊戲。",
     "en_US": "Device manager is unavailable; cannot relaunch the game.",
@@ -1182,6 +1290,36 @@
     "en_US": "Farm hut",
     "ja_JP": "耕作小屋の調整",
     "ko_KR": "경작 오두막 설정"
+  },
+  "购买奇波养成": {
+    "zh_TW": "購買奇波養成",
+    "en_US": "Buy Kibo Growth Items",
+    "ja_JP": "キボ育成素材を購入",
+    "ko_KR": "키보 육성 상품 구매"
+  },
+  "购买奇波蛋": {
+    "zh_TW": "購買奇波蛋",
+    "en_US": "Buy Kibo Eggs",
+    "ja_JP": "キボの卵を購入",
+    "ko_KR": "키보 알 구매"
+  },
+  "购买幻彩星结卡": {
+    "zh_TW": "購買幻彩星結卡",
+    "en_US": "Buy Rainbow Starlink Cards",
+    "ja_JP": "虹色の星結カードを購入",
+    "ko_KR": "무지개 스타링크 카드 구매"
+  },
+  "购买礼物": {
+    "zh_TW": "購買禮物",
+    "en_US": "Buy Gifts",
+    "ja_JP": "ギフトを購入",
+    "ko_KR": "선물 구매"
+  },
+  "购买角色养成": {
+    "zh_TW": "購買角色養成",
+    "en_US": "Buy Character Growth Items",
+    "ja_JP": "キャラ育成素材を購入",
+    "ko_KR": "캐릭터 육성 상품 구매"
   },
   "距离下次回访超过设定时间时关闭游戏，到点后重新拉起游戏继续执行。": {
     "zh_TW": "距離下次回訪超過設定時間時關閉遊戲，到點後重新啟動遊戲繼續執行。",
@@ -1332,5 +1470,17 @@
     "en_US": "Primary recipe",
     "ja_JP": "優先レシピ",
     "ko_KR": "우선 레시피"
+  },
+  "高级": {
+    "zh_TW": "高級",
+    "en_US": "Advanced",
+    "ja_JP": "上級",
+    "ko_KR": "고급"
+  },
+  "黑名单订单不提交、不补产。开启后消耗看板刷新次数换单，次数用完后跳过。": {
+    "zh_TW": "黑名單訂單不提交、不補產。開啟後會消耗看板的重新整理次數更換訂單，次數用完後跳過。",
+    "en_US": "Blacklisted orders are excluded from delivery and crafting. When enabled, the board uses available refreshes to replace them, then skips any that remain.",
+    "ja_JP": "ブラックリストの注文は納品・補充製作の対象外です。オンにすると掲示板の更新回数を使って注文を入れ替え、残り回数がなくなるとスキップします。",
+    "ko_KR": "블랙리스트 주문은 납품하거나 추가 제작하지 않습니다. 이 옵션을 켜면 게시판의 갱신 횟수를 사용해 주문을 교체하고, 횟수를 모두 쓰면 건너뜁니다."
   }
 }

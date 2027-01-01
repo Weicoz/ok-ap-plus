@@ -10,6 +10,7 @@ from ok.feature.FeatureSet import FeatureSet
 
 from src.config import config
 from src.data.feature_list import FeatureList
+from src.data.page import page_shop
 from src.tasks.onetime.claim_daily_task import ClaimDailyTask
 
 SHOP = {FeatureList.shop_check, FeatureList.shop_click_1_check}
@@ -54,7 +55,7 @@ class TestClaimShop(unittest.TestCase):
 
     def replay(self, scenes, click_results=None, after_escape=None):
         task = object.__new__(ClaimDailyTask)
-        task.ui_ensure = Mock(return_value=True)
+        task.ui_goto = Mock(return_value=True)
         task.box_of_screen = Mock(side_effect=lambda *coords: relative_box(1920, 1080, *coords))
         now = 0.0
         task.active_time = lambda: now
@@ -85,6 +86,7 @@ class TestClaimShop(unittest.TestCase):
         task.is_loading_screen = Mock(side_effect=lambda frame: "loading" in features)
         task.send_key = Mock(side_effect=close_detail)
         task.claim_shop()
+        task.ui_goto.assert_called_once_with(page_shop, page_not_found_tolerance=10)
         return task
 
     def test_free_card_then_free_detail_clicked_once_each(self):
@@ -118,6 +120,17 @@ class TestClaimShop(unittest.TestCase):
         draw_button(listing, CARD, YELLOW, BROWN, 4)
         draw_button(detail, CONFIRM, YELLOW, BROWN, 4)
         return [(SHOP, listing), (SHOP, listing), (set(), detail)]
+
+    def test_slow_detail_after_card_click_is_not_left_open(self):
+        listing, detail = self.shop.copy(), self.empty.copy()
+        draw_button(listing, CARD, YELLOW, BROWN, 4)
+        draw_button(detail, CONFIRM, YELLOW, BROWN, 4)
+        # The card dims for two seconds before the dialog appears.
+        scenes = [(SHOP, listing), (SHOP, listing), *[(SHOP, self.shop)] * 8, (set(), detail)]
+        scenes += [({FeatureList.claim_popup}, self.empty), (SHOP, self.shop)]
+        task = self.replay(scenes)
+        self.assertEqual(task.click.call_count, 3)
+        task.send_key.assert_not_called()
 
     def test_stuck_free_confirmation_retries_then_recovers(self):
         for destination in (SHOP, {FeatureList.char_button}):

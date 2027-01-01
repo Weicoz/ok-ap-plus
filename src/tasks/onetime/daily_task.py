@@ -1,17 +1,23 @@
 """一键日常的任务清单、账号配置和汇总报告入口。"""
 
+from ok import TaskDisabledException
+
 from src.core.base_game_task import BaseGameTask
 from src.core.config_migration import migrate_home_daily
 from src.core.trigger_suspension import suspend_trigger_tasks
 from src.core.user_data import REPORTS_DIR
+from src.data.page import page_main
 from src.home.hatch import HatchClaimFailed
 from src.icons import Icons
+from src.image.home_inventory import backpack_visible
 from src.tasks.daily.account_mixin import AccountMixin
 from src.tasks.daily.daily_feature import DailyFeature
 from src.tasks.daily.daily_summary import create_task_summary_report, open_local_path_with_default_app
 from src.tasks.daily.daily_task_runner import DailyTaskRunner
 from src.tasks.onetime.claim_daily_task import ClaimDailyTask
 from src.tasks.onetime.commission_daily_task import CommissionDailyTask
+from src.tasks.onetime.crisis_raid_task import CrisisRaidFailed, CrisisRaidTask
+from src.tasks.onetime.gift_task import GiftTask
 from src.tasks.onetime.home_daily_task import HomeDailyTask
 from src.tasks.onetime.home_incubate_task import HomeIncubateTask
 from src.tasks.onetime.home_inventory_task import HomeInventoryTask, HomeProductionTask
@@ -54,6 +60,8 @@ class DailyTask(AccountMixin, BaseGameTask):
         self.home_daily = DailyFeature(self, HomeDailyTask, switch_key="家园每日", run_method="prepare")
         self.incubate = DailyFeature(self, HomeIncubateTask, switch_key="孵化奇波")
         self.commission_daily = DailyFeature(self, CommissionDailyTask, switch_key="委托每日")
+        self.crisis_raid = DailyFeature(self, CrisisRaidTask, switch_key="危机讨伐")
+        self.gift = DailyFeature(self, GiftTask, switch_key="自动送礼")
         self.claim_daily = DailyFeature(self, ClaimDailyTask, switch_key="每日收菜")
         self.home_inventory = DailyFeature(self, HomeInventoryTask, switch_key="更新背包库存", run_method="prepare")
         self.home_production = DailyFeature(self, HomeProductionTask, switch_key="等待制作出售", run_method="prepare")
@@ -69,6 +77,8 @@ class DailyTask(AccountMixin, BaseGameTask):
                 "家园每日": True,
                 "孵化奇波": True,
                 "委托每日": False,
+                "危机讨伐": False,
+                "自动送礼": False,
                 "每日收菜": False,
                 "更新背包库存": False,
                 "等待制作出售": True,
@@ -81,6 +91,8 @@ class DailyTask(AccountMixin, BaseGameTask):
                 "家园每日": self.tr("先收菜，再按「家园每日」页的设置执行。"),
                 "孵化奇波": self.tr("领取已孵化的奇波。开启自动孵蛋后，按顺序用星结卡补满空位。"),
                 "委托每日": "执行委托每日：消耗体力刷选定的每日委托（需先解锁自动战斗）",
+                "危机讨伐": self.tr("按「危机讨伐」页的设置，先刷惊喜副本，再刷常驻副本，消耗对应钥石领取奖励。"),
+                "自动送礼": self.tr("按「自动送礼」页的名单、次数上限和喜好设置送礼。"),
                 "每日收菜": "执行每日收菜：邮件、惊喜盒子、日常/周常活跃、大月卡",
                 "更新背包库存": self.tr("一键收集家园并扫描背包，按补货规则下单。"),
                 "等待制作出售": self.tr("处理当前账号的终端待办，等待制作完成并按家园每日设置出售。"),
@@ -110,6 +122,34 @@ class DailyTask(AccountMixin, BaseGameTask):
             self.ensure_main(time_out=30)
             return False
 
+    def _run_crisis_raid(self):
+        try:
+            return self.crisis_raid.run()
+        except CrisisRaidFailed as exc:
+            # 已确认退出副本。结算或退出超时仍由执行器中止本轮。
+            if self.daily_runner is not None:
+                self.daily_runner.set_task_failure(str(exc))
+            return False
+
+    def _recover_farm(self, error: Exception) -> None:
+        """保留现场，只沿已识别的退出路径返回，不代替失败的操作确认弹窗。"""
+        assert self.daily_runner is not None
+        self.screenshot("DailyTask_FarmHutFailed")
+        self.daily_runner.set_task_failure(f"{self.tr('调整耕作小屋')} ({error})", screenshot_taken=True)
+
+        def close_panel(task, frame):
+            if close := task.find_panel_close_button(frame):
+                task.click(close)
+            elif backpack_visible(frame):
+                task.send_key("esc")
+            else:
+                return False
+            return True
+
+        ctx = vars(self).get("queue_context")
+        if not self.ui_goto(page_main, time_out=30, on_unknown=ctx.recover_page if ctx else close_panel):
+            raise TaskDisabledException()
+
     def _run_home_step(self, feature):
         assert self.daily_runner is not None
         runner = self.daily_runner
@@ -120,7 +160,7 @@ class DailyTask(AccountMixin, BaseGameTask):
             return feature.run(scanned=runner.home_scanned, **options)
         if feature is self.home_inventory:
             return feature.run(issued=runner.home_issued, scanned=runner.home_scanned, **options)
-        return feature.run(issued=runner.home_issued, **options)
+        return feature.run(issued=runner.home_issued, recover_farm=self._recover_farm, **options)
 
     def build_task_plan(self):
         """声明日常任务执行清单。
@@ -131,9 +171,10 @@ class DailyTask(AccountMixin, BaseGameTask):
         return [
             (self.home_daily.switch_key, lambda: self._run_home_step(self.home_daily)),
             (self.incubate.switch_key, self._run_incubation),
-            # 委托每日在前：战斗会推进日常/周常活跃与大月卡任务进度
+            # 先完成委托、讨伐与送礼，再统一领取活跃和任务奖励。
             self.commission_daily.plan_item(),
-            # 把委托战斗产生的活跃度、任务进度一并领走
+            (self.crisis_raid.switch_key, self._run_crisis_raid),
+            self.gift.plan_item(),
             self.claim_daily.plan_item(),
             (self.home_inventory.switch_key, lambda: self._run_home_step(self.home_inventory)),
             (self.home_production.switch_key, lambda: self._run_home_step(self.home_production)),

@@ -34,13 +34,14 @@ Python 模块文件统一用 `snake_case.py`，`tests/` 中的测试文件用 `t
 | `src/core/local_meta.py` | 路线与战斗方案共用的静态名称读取、临时 Python 包加载和清理 |
 | `src/core/trigger_suspension.py` | 按执行器管理触发任务的临时停用与恢复计数，配合 `src/patches/trigger_suspension_patch.py` 在一键日常和超级队列期间关闭触发开关及后台监听且不改写磁盘配置 |
 | `src/account/` | `store.py` 管理账号注册表与配置覆盖，`context.py` 生成账号快照，`override_mixin.py` 将快照绑定到当前执行的任务，`login.py` 负责游戏登录页的账号切换和核对 |
-| `src/char/` | 角色身份、专属动作 `BaseChar.do_perform()` 和切入条件 |
+| `src/char/` | 角色身份、职业、专属动作计划和工坊整段执行入口 |
 | `src/combat/` | `meta.py` 提供默认战斗方案，`registry.py` 管理本地方案、优先级列表与元数据校验。`Combat` 按优先级依次匹配实机队伍，管理战斗生命周期和切人。`CombatState` 保存全队状态，`BaseScheduler` 定义调度接口，`DefaultScheduler` 决定默认行动和轮换，`TeamManager` 与 `CharFactory` 识别和实例化队员 |
 | `src/image/team_portraits.py` | 客户区队伍槽位、出战标记和角色头像提取与匹配 |
 | `src/image/map_location.py`、`src/data/game_map.py` | 地形配准与箭头测向、地图目录、传送点及原图像素与世界 X/Z 的双向换算 |
 | `src/image/world_level.py` | 区域地图左上角世界等级胶囊、星脉难度切换页及锁定状态（环匹配与锁孔连通域）的单帧识别 |
 | `src/data/map_images.py` | 下载社区彩色地图、检查地形对齐并缓存，供巡游编辑器、报告和工坊封面使用 |
 | `src/image/combat_hud.py`、`src/image/element_marks.py` | 战斗与技能 HUD、首领架势状态、全队元素印记计数 |
+| `src/image/abyss.py` | 汐变圜影关卡列表的横向定位、锁定状态及列表、准备和结算画面的星数识别 |
 | `src/data/char_templates.py` | 内置角色头像加载、本机头像与绑定索引 |
 | `src/interaction/` | 窗口与键鼠：`GameInteraction`、`CloudInteraction`、`GameChildSessionInteraction`、`child_session_agent`（子会话独立 Agent 入口：单 STA 线程 WGC 捕获、无边框 1080p 窗口贴合、前台保活与 `SendInput` 相对鼠标）、`ChildSessionLogonGuard`（子会话登录防护：Run/RunOnce 策略、StartupApproved 启动目录与 Run/Run32、UWP 启动项、含隐藏项的登录/会话切换计划任务以及 MuMu/UU 远程服务暂避与崩溃恢复）、`Mouse`、`ScreenPosition`。各输入后端与自动冲刺共用 `key_mapping.py`，任务传入原始键名，由发送端映射一次 |
 | `src/image/` | 图像算法：`rotated_template`（旋转模板匹配）、`stability`（图像指纹）、`frame_processes`、`hsv_config`、`button_detector`（固定 Box 按钮检测，无 OCR）、`glow_target_detector`（可射击光圈，HSV+圆弧拟合）、`treasure_band_detector`（开锁颜色带，HSV+连通域）、`rhythm_detector`（音游音符及长条头尾）、`jenga_detector`（祖赞卡之梯的悬挂图腾与塔顶）、`kibo_pair_detector` 和 `kibo_pair_solver`（奇波好伙伴的棋盘识别和配对规划） |
@@ -78,7 +79,10 @@ Python 模块文件统一用 `snake_case.py`，`tests/` 中的测试文件用 `t
 | `src/image/home_forge.py` | 锻造铺套装竖卡、左对齐难度胶囊、4 格原料与红字及数量控件防呆的单帧识别 |
 | `src/image/home_inventory.py`、`src/image/home_order_board.py` | 背包常规分类与装备 5 部位子页签、按部位全量装备两阶段粗筛与双掩码精验、重叠行去重，以及订单行与卡片的单帧识别 |
 | `src/image/home_hatch.py` | 孵化桩的蛋格位置、特殊标志、右页资质标签、队列占用状态和滚动条 |
-| `src/image/raid_notice.py` | 识别左侧「危机讨伐」通知的倒计时，供孵化桩和种子小铺共用 |
+| `src/image/raid_notice.py` | 识别左侧「危机讨伐」通知的倒计时，供背包、建筑管理、孵化桩和种子小铺共用 |
+| `src/image/crisis_raid.py` | 危机讨伐的等级栏、副本行、评分徽章、通关星数、钥石类型、调查点和宝箱标记的单帧识别 |
+| `src/data/crisis_raid.py` | 解包副本列表、评分顺序和跨难度选择校验 |
+| `src/tasks/crisis_navigation.py` | 危机讨伐的路标测距、分段转向、移动与受阻处理 |
 | `src/data/lang/` | `assets/lang/*.json` 的读取器 |
 | `ok_templates/` | 内置模板页截取的完整游戏画面和源标注 `coco_annotations.json` |
 | `assets/templates/` | 随应用发布的拆分模板，每个 PNG 保存一个标注区域 |
@@ -98,7 +102,7 @@ Python 模块文件统一用 `snake_case.py`，`tests/` 中的测试文件用 `t
 | `tools/extract_char_portraits.py` | 按角色和服装表更新内置透明头像与角色索引 |
 | `tools/extract_home.py` | 家园资产统一入口，选择区服、版本和输出目录，一次更新全部家园资产 |
 | `tools/home/` | 家园表解析、建筑和配方关联、订单和背包索引、纹理导出与文件发布 |
-| `tools/sync_game_text.py` | 按游戏 ID 核对国服、日服和台服文本，更新 gettext、地图名称、奇波进化表和 OCR 回归样本 |
+| `tools/sync_game_text.py` | 按游戏 ID 核对国服、日服和台服文本，更新 gettext、地图名称、周本和危机讨伐列表、奇波图鉴与进化表、调查界面标签和 OCR 回归样本 |
 | `tools/sync_game_update.py` | 一站式同步游戏热更新：解析显式版本或本地游戏目录，预检三服清单与 OCR 规则，更新 `RELEASES` 并按依赖顺序同步家园、规划器预计算、地图、角色头像、三服文本与 i18n |
 | `tests/` | unittest 测试 |
 
@@ -257,8 +261,9 @@ view = self.open_region_map(101000)  # 保持弗利斯城邦的区域地图打�
 以及 `teleport_to(..., world_level=...)` 和 `teleport_world_level(...)`。
 切换页按两格步长直接点击可见光球跳转（无需等待开屏上移动画），并通过光球环匹与锁孔拓扑区分未解锁档位。
 应用设置中的「路线设置 → 自动调整世界等级」默认开启。
-每次路线或巡游的子路线开始传送时，调度器会尝试将目标区域调至最低可用等级
-（如新芽山谷 1 级、弗利斯城邦 2 级，无世界等级区域跳过）。
+每次路线或巡游的子路线开始传送时，调度器会尝试切换至「目标世界等级」。
+默认选择「最低」（如新芽山谷 1 级、弗利斯城邦 2 级），也可选择「最高」（当地已解锁的最高等级）
+或指定 1～7 级。若指定等级不可用，则跳过调整，不改选其他等级。
 发现闪光奇波后，调度器在刷闪暂停或交接前尝试调至最高可用等级。调级失败时记录警告，继续原流程。
 
 ### 从更新 CDN 提取地图、角色头像和家园资产
@@ -297,7 +302,7 @@ uv run --locked python tools/sync_game_update.py `
 
 默认模式不修改仓库文件，会先校验各服 `raw_base_package`、
 `raw_streaming_package`、`default_package` 清单，
-汇总全部不匹配的 OCR 规则、译名变化、奇波进化变化及国服资产摘要。
+汇总全部不匹配的 OCR 规则、译名变化、奇波图鉴与进化变化及国服资产摘要。
 存在任意 OCR 规则失败时即使加上 `--write` 也会在写入前中止；全部通过后才更新
 `tools/game_cdn.py` 的 `RELEASES`，并按依赖顺序通过独立子进程依次执行
 `extract_home` → `build_planner_data` → `extract_maps` →
@@ -463,9 +468,16 @@ uv run --locked python -m unittest discover -s tests -p "test_home*.py"
 - `orders/orders.json` 从 `home_exchange_order`、`home_exchange_item`、
   `common_item` 以及本轮普通与锻造配方生成，一并收录锻造原料与定向材料等可入包常规物品
   （如织造图谱），保留订单等级与需求、背包物品 ID、分类、星级、品质和图标。
+  `orders` 保留每个游戏订单 ID 的等级与需求。
+  `order_details` 将同等级、同材料和数量的重复记录合并到最小 ID，
+  保存订单名与家园币奖励。`ORDER_CATALOG` 以这些 ID 为黑名单配置键。
+  重新提取后用 `uv run --locked python tools/home/build_planner_data.py`
+  更新规划器数据。
   背包物品复用同版本配方、锻造和矿场预览图标，其余物品图标补充到 `items/`。
   更新数据时运行家园订单回归，检查所有中高级需求的产物和图标。
 - 一次性任务和家园终端的「更新背包库存」共用 `HomeInventoryTask`，一键收集后扫描背包，核对入包量并应用补货规则。两个入口都只登记补货请求。
+- 左侧「危机讨伐」通知会遮住背包分类和部分物品。扫描时跳过遮挡帧，等通知消失后重新核对页签和网格。
+  入口和翻页的计时扣除遮挡时间，单次等待最多延长 90 秒。超时仍无法核实库存时，本次扫描失败。
 - `HomeInventory(task).scan()` 从菜单打开背包，返回以常规物品 ID 为键的 `Counter`，不会访问「装备」分类。
   未持有的物品查得 0。默认扫描配方、订单、家园出售涉及的可入包物品，以及材料和食材分类（含种子）。
   传入 ID 集合时只访问相关分类，只对命中格子的数量做批量识别。
@@ -477,6 +489,7 @@ uv run --locked python -m unittest discover -s tests -p "test_home*.py"
   再用 `94×94` 双掩码精确核验并确保每格唯一归属，
   按相邻页网格局部块最大差跳过滚动重叠行，完整翻页后未出现的同部位装备记为 0。
 - 看板每行最多四张。按等级、需求数量和图标读取中高级订单，包括材料齐备的卡片。普通订单独立处理，仅在开启相应选项时提交。
+  黑名单按等级和实际用料匹配，双材料普通单分别读取两侧图标和数量。刷新次数由黑名单和缺料普通单共用，命中黑名单时按黑名单开关处理。
 - [家园每日](home_refactor.md#家园每日)启动先收菜。买种子、调整耕作小屋、家园订单和制作依次执行，出售选项决定新请求的出售策略。
   每次按当前看板选出能完成的整单，以新的 `VirtualRecipe` 替换同账号的旧看板请求。原料齐备后回看板复核，每确认一单就登记对应行。
 - 「一键日常」用[单轮队列](super_queue.md#一键日常的单轮队列)按账号执行清单。默认在最后执行「等待制作出售」。
@@ -1061,7 +1074,7 @@ ok-script 维护安装根目录的 `configs/`（任务参数和界面设置）�
 
 在触发任务里启用「自动战斗」后，手动进入战斗即可接管。实机可从 F4 的「日常委托」选择「结晶萃取」或「首领挑战」，进入单人挑战，再走到调查点。
 
-自动战斗、委托每日和刷闪通过 `Combat(self)`
+自动战斗、委托每日、自动周本、危机讨伐和刷闪通过 `Combat(self)`
 或对应子类按「战斗方案」优先级列表选择方案。
 检测到入战且队伍 HUD 就绪时，从上到下依次将当前队伍与列表中各方案的要求匹配，
 首个命中的方案立即生效并跳过后续方案；均不匹配时由末尾固定的内置调度器（`META`）兜底，本场调度和收尾共用同一份实现。
@@ -1115,8 +1128,11 @@ ok-script 维护安装根目录的 `configs/`（任务参数和界面设置）�
 连招、切人等待和战斗睡眠检查均可触发。
 提示持续时每隔至少 0.35 秒重试，消失后继续原动作。
 
-`DefaultScheduler.step()` 调用出战角色的 `perform()`，动作返回后选择下一位。
-它排除优先级为 `SwitchPriority.NO` 的队员，在最高优先级中优先选择切人冷却已结束、最久未上场的角色。
+`src/combat/default_scheduler/` 实现默认战斗调度器。`run()` 在战斗帧回调中更新视觉快照并处理事件，
+退出时恢复原回调。`step(frame)` 先处理首发和待执行的切人，再按照队伍轴、角色行为的顺序选择动作计划。
+动作队列逐步执行。计划为空时结束本轮，不回调角色的旧连招。
+通用轮换会过滤切人冷却中、需要延后行动或优先级不高于 `SwitchPriority.NO` 的队员，
+再依次按切人优先级、职业顺序、上场时间和槽位选择。
 
 `combat.allies_acted_since(char, since, predicate=None)` 查询其他队友是否全部在指定时间之后完成过行动，
 可用 `predicate=lambda ally: not ally.defer_opening` 只等待先手队友。
@@ -1134,10 +1150,32 @@ ok-script 维护安装根目录的 `configs/`（任务参数和界面设置）�
 | `dodge()`、`jump()`、`block()` | 分别短按左 Shift、空格和鼠标右键。布尔值表示是否向当前出战者发出了输入，格挡是否命中取决于敌人的攻击时机。 |
 | `wait_action(duration=0)` | 等到指定的活跃时长过去，且 HUD 确认仍是当前角色时返回 `True`。适合技能后摇和连招衔接。 |
 
-`BaseChar` 与星临者依次使用就绪的 R、E、Q，根据充能环和冷却秒数确认施放。涂山小玉使用同一套技能顺序。
-在角色管理中将头像绑定为「涂山小玉」后，每轮先由另外两名队员各完成一次行动，再切入小玉。开战时小玉已经在场也会先让队友行动。
-小玉打完技能后用普攻衔接长按重击积攒缘结值。缘结值满 100 点或星决技施放成功都能触发「与君结缘」，蓄能中星决技转为就绪也会施放。
-效果生效后粉色扇面逐渐合拢，小玉持续短按普攻至效果结束。扇子受特效遮挡时，按已确认生效的时间和最后可见的开度等待。整场未触发时，小玉会持续攻击到脱战。[涂山小玉技能说明](https://wiki.biligame.com/ap/涂山小玉)
+内置角色的身份和行为统一放在 `src/char/`。在同一个模块里定义角色类和专属行为类，
+用角色的 `behavior_cls` 指定行为。通用角色直接继承 `src/char/roles.py` 中的职业类。
+`CharFactory` 按稳定类名发现角色，每个角色实例在一场战斗内共用一个 `behavior`。
+默认调度器优先选用 `default_scheduler/axes/` 下的队伍轴，否则执行角色的 `plan_actions()`。
+没有专属行为的角色使用 `BaseBehavior`，依次尝试 R、E、Q，未就绪的技能直接跳过。
+官方微动作只使用角色的技能和输入接口，切人优先级由行为类提供。
+
+### 工坊整段动作兼容
+
+每场战斗只运行所选方案创建的调度器。直接继承 `BaseScheduler` 的方案自行控制执行。
+工坊派生的 `DefaultScheduler`、覆写首发、轮换、破盾、主循环或单帧方法的派生类，
+以及在 `META["chars"]` 提供自定义角色子类的方案，默认使用整段动作。
+只在配队条件中列出内置角色类，不会触发角色适配。
+派生类可用 `use_character_actions = False` 选择官方微动作和队伍轴，
+或用 `use_character_actions = True` 明确选择整段动作。
+
+- 继承默认单帧方法时，`WorkshopBehavior` 把当前角色的 `perform()` 包装成一个队列动作。
+  内置角色的 `do_perform()` 按新帧执行同一套动作计划，临时追加的追击也在本次调用内执行。
+  工坊覆写的 `perform()` 或 `do_perform()` 仍按原入口调用。
+  角色自行记录行动起止时间，调度器在动作完成且角色仍在场时才决定轮换。
+  同槽换成新实例后，下一帧会重新绑定。闪光抢占按当前角色的执行入口分别处理。
+- 整段动作模式保留工坊的事件队列和帧回调，不注册官方队伍轴或主动处理交接请求。
+  自定义 `step()` 可以完全接管单帧逻辑。默认循环也接受 `step(frame=None)`。
+- 工坊角色可通过 `defer_opening`、`get_switch_priority()` 和
+  `should_stay_on_field()` 控制首发、切入优先级和驻场。
+
 自定义打法从 `src.combat` 导入所需的基类。
 
 | 继承的类 | 实现或覆写的方法 | 适用场景 |
@@ -1145,7 +1183,7 @@ ok-script 维护安装根目录的 `configs/`（任务参数和界面设置）�
 | `BaseScheduler` | `run()` | 唯一的抽象方法。接管整场流程，按需迭代 `self.combat.frames()`，自行决定破盾时机 |
 | `DefaultScheduler` | `choose_opener(current)` | 每场第一次行动时选择首发。返回当前队员可直接开打，返回另一名队员则先等待 HUD 确认切换。 |
 | `DefaultScheduler` | `choose_switch_target(current)` | 调整轮换顺序，沿用角色的专属动作和自动破盾 |
-| `DefaultScheduler` | `step()` | 由默认循环优先处理破盾，再逐帧执行自定义技能、按键或切人 |
+| `DefaultScheduler` | `step(frame=None)` | 由默认循环优先处理破盾，再逐帧执行自定义技能、按键或切人 |
 | `DefaultScheduler` | `try_break_shield()` | 自定义破盾响应，返回 `True` 时本帧跳过常规动作 |
 
 旧脚本中直接配置或实例化 `BaseScheduler` 的位置改用 `DefaultScheduler`。
@@ -1166,8 +1204,16 @@ ok-script 维护安装根目录的 `configs/`（任务参数和界面设置）�
 对应的 `combat.flash_red` 或 `combat.flash_yellow` 才会在发键成功后进入事件队列。
 关闭事件收集时，监控线程仍会发送弹反输入，自定义调度器不应等待这两种事件。
 事件表示输入已发送，不能证明游戏内防御成功。
-`DefaultScheduler` 继续当前连招，只有声明 `preempt_on_parry = True` 的角色会因黄光在检查点让出行动。
-游戏取消的动作不会自动重试。
+官方微动作允许红光和黄光抢占可中断的动作。抢占后重新检查出战者和本轮时限，再决定后续动作。
+
+工坊整段模式保留原有首发、轮换和事件归属，同队角色可以使用不同的抢占方式。
+
+- 沿用 `BaseChar.perform()`、`do_perform()` 且复用内置行为类的角色，在每个微动作内接收红黄光抢占。
+  被打断的动作不重放。下一张有效帧核对角色和本轮时限，允许追击的角色优先插入有效的黄光反击，
+  再继续本轮剩余动作。切人、脱战或恢复时已超时则放弃余下动作。关闭事件收集时没有黄光追击。
+- 覆写任一整段入口、提供自定义行为类或没有专属行为类的角色沿用旧机制。
+  红光不打断整段动作，仅在声明 `preempt_on_parry = True` 时允许黄光打断。
+  抢占后本帧不切人，下一帧由角色重新判断行动，无法恢复到自定义函数中间。
 
 自定义调度器用 `with combat.preempt_perform_on_flash() as preempted:` 包裹动作时，
 默认两色都可抢占。传入 `dodge=False, parry=True` 可只允许黄光打断动作，不影响发键和事件。
@@ -1991,8 +2037,20 @@ uv run --locked python -m unittest discover -s tests -p test_game_text.py
   配方和分品质成品分别对照。例如台服「奶香薯泥」的配方叫「乳香薯泥」，成品有「普通奶香薯泥」。
   日服种子商店选项去掉「普通の」，背包中的种子保留完整品质名。
 - 地区、普通传送点和家园路牌分别使用 `world_area`、`world_filter_mark` 和 `world_borthpos`。
-  OCR 文件只自动写入 `assets/lang/map_names.json` 对应语言的 `string`。
-  其他 OCR 规则逐语言核对，遇到不匹配时会指出模块和键名。
+  地图名称自动写入 `assets/lang/map_names.json` 对应语言的 `string`。
+- 奇波调查读取 `pet` 表中 `iconographyshow` 开启的条目，按数字编号和形态后缀排序，
+  生成 `assets/kibo/survey_{cn,jp,tw}.json`。同名的 12 和 12A 各占一格。
+  调查任务按 OCR 语言读取图鉴，用完整编号关联各服名称，保留以国服名称保存的调查进度。
+  同名条目不自动选用。预检三服数据时运行
+  `uv run --locked python tools/sync_game_update.py --steps text`。
+- `abyss` 的挑战、保存和续战按钮按游戏文本表核对，结算标题按画面中的英文美术字去空白并转成大写。
+  `kibo_survey` 和 `abyss_survey` 的完整 OCR 标签取自配置表和对应语言的
+  `ast_staticTextKeyConfig.asset`。国服单队暂停页另取控件原文。
+  试用新表时，若界面资源版本不同，同时指定 `--version` 和 `--texture-version`。
+  `--write` 只同步所选区服的完整标签，短词和正则用客户端原文复核。
+  例如，塑流 IV 的完整关卡名用于校验截图中的「影IV」。
+  默认小队名核对全部十队，技能描述核对五档原文，按各服语序提取奇波名称和目标次数。
+  另用等级任务作为反例，避免计入技能进度。
   手工修正规则时保留已验证的 OCR 字形，按[维护 OCR 匹配文本](#维护-ocr-匹配文本)更新类型桩。
 - `tests/fixtures/{cn,jp,tw}_ocr.json` 记录版本及各服可见文本。动态提示填入示例数量和道具名，
   按键提示去除按键标签。更换星结卡和资源完整性检查是不能自动确认的反例。
@@ -2040,6 +2098,9 @@ OCR 数据在 `assets/lang/commission.json`，下拉菜单的本地化名称在 
 
 - 「活动」单独走 F1 入口。「祖灵战歌」按 `ui_top_bar` 121 核对三服标题，
   国服和日服另核对 `game_events` 10001 的列表名。活动配置只保存活动名。
+  左栏顺序不固定，目标不在当前画面时向下滚动查找，连续三次停回原位后反向找。
+  目标靠近上下渐隐区时先小幅滚动，等列表停稳后重新读取活动名和选中状态。
+  只有目标行已选中时才点击多个活动共用的「前往查看」。
   从关卡详情读取选中章节、当前体力和单次消耗，到编队页再次核对章节。
   活动副本的目标行和开箱体力位置与普通委托不同。结算后须确认仍为同一章节、
   单次消耗相同且体力已下降，才能再次挑战。
@@ -2054,6 +2115,61 @@ OCR 数据在 `assets/lang/commission.json`，下拉菜单的本地化名称在 
   [Game8 日服选关截图](https://img.game8.jp/13279998/6dcb93730b4c3103ded4366ade9ba055.webp/original)
 
 [jp-client]: https://github.com/KiboTL/text/blob/e2f4a7b7e076693e7c54ddc0cec5a2b29aaac31e/official/table/dungeon_material.jsonl
+
+### 往厄残影与周本队列
+
+`tools/sync_game_text.py --write` 按解包表 `dungeon_weekly.sortId` 排序，
+用 `dungeongroup` 合并各档难度。
+同一周本的名称和体力消耗必须一致。三服按分组、顺序和消耗核对，生成
+`assets/data/weekly.json`、`assets/lang/weekly.json`、菜单译名及 OCR 样本。
+新增分组后还需运行 `uv run --locked python tools/gen_lang_stubs.py`。
+
+`CommissionWeeklyTask` 和 `CommissionDailyTask` 共用体力识别及脚本战斗。
+周本只领取一份奖励。队列按位置保存分组 ID，允许重复，`next` 标记下次挑战的条目。
+开托管或手动领取前，`pending` 记录开箱前的周次数。看到对应周本的宝箱奖励结算或确认周次数减少一次后，
+将下一项和清除待核对标记的结果一起写入任务配置。回到列表核对次数后才可再次挑战。
+结果不明时由用户核对后重选起点。战败只选「退出挑战」，保留本次位置。
+
+### 危机讨伐
+
+`uv run --locked python tools/sync_game_text.py --write` 关联
+`dungeon_crisiscrusade`、`dungeon_crisiscrusade_info`、`stamina_chest_drop`
+与各地图的 `worldmap_<id>`，生成 `assets/data/crisis_raid.json` 和各服 OCR 标签。
+关卡按难度、类型和 `sortId` 排序。不同难度可能重名，因此配置保存委托 ID。
+新增关卡后还需执行 `uv run --locked python tools/gen_lang_stubs.py`。
+
+游戏会按通关情况调整列表顺序。`CrisisRaidTask` 每轮重新定位，核对等级、所选行、右侧详情和单人编队。
+只有顶部各惊喜行与第一个常驻行都能对应所选难度，才能确认目标惊喜缺席。
+开箱弹窗与每日委托共用 `_chest_action`。
+根据对应钥石的余额和单份消耗选择最高可领倍数（最多 3 倍），核对倍数和总消耗后领取。
+提交后画面发生变化就停止补发。游戏托管和手动开箱都在返回讨伐列表后结束本局，
+下一次选关时重新读取当前钥石数量。中断后重新运行也从选关开始。
+一键日常通过 `DailyFeature` 在「委托每日」之后调用 `CrisisRaidTask`。任务只读取本轮的讨伐目标，
+运行过程中不写回任务配置、账号覆盖或超级队列方案。旧版选关中的领奖状态在读取时忽略。
+
+`CrisisRaidScoreTask` 与刷奖励任务共用 `CrisisRaidBase` 的选关、编队和移动逻辑。每个难度先读取可见惊喜和全部常驻副本，
+按当时的列表顺序保存委托 ID。每次返回后重新读取评分，避免通关重排导致漏关或重打。未通关的灰色占位圆和无法识别的徽章
+分开处理。退本后等级栏可能只显示四个完整数字，用当前难度和选中项的 Lv. 标签定位可点击的行。
+
+刷评分时不按钥石数量筛选，也不进入领奖流程。每局由 `ScoreTravel` 记录是否见到游戏内托管按钮，
+调查时按需开启，进入战斗后确认已关闭才交给脚本。出现宝箱目标就退回列表，并核实两种钥石数量没有变化。
+首战通关前没有托管、通关后最高评分仍低于所选目标时，先在列表按委托 ID 重新定位。
+连续核对难度、评分、详情标题和三条通关条件的星标，三颗金星都亮起才会补打一次，星数不明时跳过补打。
+补打进本后仍需确认托管入口才开始赶路，入口不可用时退出。所有目标评分均使用这一规则。
+
+没有游戏托管按钮时，按挑战目标切换寻路和战斗。只有刷奖励任务会继续寻找并打开宝箱。战斗计时条在赶路时也可见，
+因此换波、脱战和剧情结束后都要重新识别左上角的挑战目标。
+`RaidNavigator` 根据地图 ID、当前调查点、标记投影和米数调整方向。调查点数量来自
+`worldmap_<id>` 中的 `spawnerId == 6021401`。新增多调查点地图时需复核转弯和障碍位置。
+
+| 地图 ID | 调查点数 | 寻路要点 |
+| --- | ---: | --- |
+| 620 | 3 | 翻越横树根，辨认树干分叉与边缘，坠落后从入口绕回 |
+| 630 | 4 | 对准楼梯中段，贴左墙时向右前跳，退路受阻时绕开柱脚，再沿横廊到转角 |
+| 637 | 4 | 从右侧楼梯上高台，滑落后根据标记高度退回入口，随后从左坡上桥并避开缺口和门柱 |
+| 6902 | 3 | 从房间左侧穿出，右转进入横廊 |
+| 631、6903 | 1 | 接近入口触发战斗，按敌人波次衔接下一场 |
+| 634、635、636、639 | 1 | 沿标记接近调查点，打完后仅刷奖励任务跟随宝箱标记 |
 
 ## 测试
 
